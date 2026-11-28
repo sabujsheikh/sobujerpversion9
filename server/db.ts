@@ -2,6 +2,10 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 dotenv.config();
 import {
+  resolveEffectiveCapabilities,
+  getSyncedTogglesFromOverrides,
+} from '../src/lib/permissions';
+import {
   Product,
   Warehouse,
   InventoryRecord,
@@ -9052,6 +9056,17 @@ export class MirageDB {
     return this.sessions.delete(token);
   }
 
+  public revokeUserSessions(userId: string): number {
+    let revoked = 0;
+    for (const [token, sess] of this.sessions.entries()) {
+      if (sess.userId === userId) {
+        this.sessions.delete(token);
+        revoked++;
+      }
+    }
+    return revoked;
+  }
+
   public recordLoginAttempt(identifier: string, success: boolean): { locked: boolean; remainingMinutes?: number } {
     const key = identifier.toLowerCase().trim();
     const now = Date.now();
@@ -9714,7 +9729,7 @@ export class MirageDB {
     // 3. Initial Users (Section 20.0, 20.0a)
     const ownerPasswordHash = hashPassword(getInitialOwnerPassword());
     const staffPasswordHash = hashPassword(getInitialSeedPassword());
-    const usersData: User[] = [
+    const rawUsersData: User[] = [
       {
         id: 'usr_owner',
         name: 'Sobuj Sehk (Owner)',
@@ -9723,31 +9738,10 @@ export class MirageDB {
         password: ownerPasswordHash,
         tier: 1,
         role: 'Owner',
+        role_key: 'owner',
         active: true,
-        capabilities: [
-          'view_sales_orders',
-          'view_inventory_stock',
-          'view_cost_margin',
-          'view_full_accounting_pnl',
-          'view_salary_data',
-          'create_edit_orders',
-          'cancel_orders',
-          'pack_orders',
-          'dispatch_orders',
-          'edit_product_prices',
-          'create_edit_products',
-          'receive_stock',
-          'transfer_stock',
-          'adjust_stock',
-          'view_accounts',
-          'manage_accounts',
-          'manage_users',
-          'system_settings',
-          'view_audit_log',
-          'view_payment_inbox',
-          'view_payment_needs_review',
-          'manage_payment_email_sync',
-        ],
+        capabilities: [],
+        permission_overrides: {},
         toggles: {},
         created_at: new Date().toISOString(),
       },
@@ -9759,20 +9753,12 @@ export class MirageDB {
         password: staffPasswordHash,
         tier: 2,
         role: 'Accountant',
+        role_key: 'accountant',
         active: true,
-        capabilities: [
-          'view_sales_orders',
-          'view_inventory_stock',
-          'view_cost_margin',
-          'view_full_accounting_pnl',
-          'view_salary_data',
-          'cancel_orders',
-          'view_accounts',
-          'manage_accounts',
-          'view_audit_log',
-          'view_payment_inbox',
-          'view_payment_needs_review',
-        ],
+        capabilities: [],
+        permission_overrides: {
+          cancel_orders: 'allow',
+        },
         toggles: {},
         created_at: new Date().toISOString(),
       },
@@ -9784,15 +9770,12 @@ export class MirageDB {
         password: staffPasswordHash,
         tier: 3,
         role: 'Showroom & Sales',
+        role_key: 'sales',
         active: true,
-        capabilities: [
-          'view_sales_orders',
-          'view_inventory_stock',
-          'create_edit_orders',
-          'cancel_orders',
-          'transfer_stock',
-          'view_payment_inbox',
-        ],
+        capabilities: [],
+        permission_overrides: {
+          transfer_stock: 'allow',
+        },
         toggles: {},
         created_at: new Date().toISOString(),
       },
@@ -9804,18 +9787,25 @@ export class MirageDB {
         password: staffPasswordHash,
         tier: 4,
         role: 'Packing Team',
+        role_key: 'packing',
         active: true,
-        capabilities: [
-          'view_sales_orders',
-          'view_inventory_stock',
-          'pack_orders',
-          'dispatch_orders',
-        ],
+        capabilities: [],
+        permission_overrides: {},
         toggles: {},
         created_at: new Date().toISOString(),
       },
     ];
-    usersData.forEach(u => this.users.set(u.id, u));
+    rawUsersData.forEach(u => {
+      const effective = resolveEffectiveCapabilities(u);
+      const overrides = u.permission_overrides || {};
+      this.users.set(u.id, {
+        ...u,
+        permission_overrides: overrides,
+        effective_capabilities: effective,
+        capabilities: effective,
+        toggles: getSyncedTogglesFromOverrides(overrides, u.toggles),
+      });
+    });
 
     // 4. Initial Customers
     const sampleCusts: Customer[] = [

@@ -22,6 +22,7 @@ import {
   ChevronLeft,
 } from 'lucide-react';
 import { NAV_CONFIG, NavItem, resolveNavPath, findParentNavGroupId } from '../../lib/nav-config';
+import { Capability } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 
@@ -45,18 +46,17 @@ const ICON_MAP: Record<string, React.ReactNode> = {
 };
 
 export const Sidebar: React.FC = () => {
-  const { tier, currentUser, can } = useAuth();
+  const { currentUser, can } = useAuth();
   const { activePath, setActivePath, orders, products, sidebarOpen, setSidebarOpen } = useApp();
   const collapsed = !sidebarOpen;
 
+  const hasAnyCap = (caps?: Capability[]): boolean => {
+    if (!caps || caps.length === 0) return true;
+    return caps.some(cap => can(cap));
+  };
+
   const canAccessSalesFinancialLedger = Boolean(
-    currentUser && (
-      tier === 1 ||
-      tier === 2 ||
-      can('view_sales_financial_ledger') ||
-      currentUser.capabilities?.includes('view_sales_financial_ledger') ||
-      currentUser.toggles?.['view_sales_financial_ledger'] === true
-    )
+    currentUser && can('view_sales_financial_ledger')
   );
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(() =>
     findParentNavGroupId(activePath)
@@ -182,20 +182,25 @@ export const Sidebar: React.FC = () => {
       {/* Nav List */}
       <div className="flex-1 overflow-y-auto py-3 px-2 space-y-1 scrollbar-thin">
         {NAV_CONFIG.map(item => {
-          // Filter by required tier
-          const tierNames: Record<number, string> = {
-            1: 'owner',
-            2: 'general_manager',
-            3: 'manager',
-            4: 'packing_staff',
-          };
-          const currentTierName = tierNames[tier] || 'owner';
-          if (item.requiresTier && !item.requiresTier.includes(currentTierName)) {
+          if (!hasAnyCap(item.requiredCapabilities)) {
+            return null;
+          }
+
+          const visibleChildren = item.children
+            ? item.children.filter(child => {
+                if (child.path === '/accounting/sales-payments' && !canAccessSalesFinancialLedger) {
+                  return false;
+                }
+                return hasAnyCap(child.requiredCapabilities);
+              })
+            : [];
+
+          if (item.children && item.children.length > 0 && visibleChildren.length === 0) {
             return null;
           }
 
           const active = isItemActive(item);
-          const hasChildren = item.children && item.children.length > 0;
+          const hasChildren = visibleChildren.length > 0;
           const isExpanded = expandedGroupId === item.id;
           const badge = getBadgeValue(item);
 
@@ -221,7 +226,10 @@ export const Sidebar: React.FC = () => {
                       !wasExpanded &&
                       !resolveNavPath(activePath.split('?')[0]).startsWith('/accounting')
                     ) {
-                      setActivePath('/accounting/ledger');
+                      const defaultAccountingPath = visibleChildren.some(c => c.path === '/accounting/ledger')
+                        ? '/accounting/ledger'
+                        : visibleChildren[0]?.path || '/accounting/daily-cash';
+                      setActivePath(defaultAccountingPath);
                     }
                   }}
                   aria-expanded={!collapsed ? isExpanded : undefined}
@@ -317,10 +325,7 @@ export const Sidebar: React.FC = () => {
                 >
                   <div className="overflow-hidden min-h-0">
                     <div className="mt-1 ml-4 pl-4 border-l border-[var(--border)] space-y-0.5 py-1">
-                  {item.children?.map(child => {
-                    if (child.path === '/accounting/sales-payments' && !canAccessSalesFinancialLedger) {
-                      return null;
-                    }
+                  {visibleChildren.map(child => {
 
                     if (child.children && child.children.length > 0) {
                       const isChildGroupActive =
@@ -480,7 +485,7 @@ export const Sidebar: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  {item.children?.map(child => {
+                  {visibleChildren.map(child => {
                     if (child.children && child.children.length > 0) {
                       const isChildActive =
                         resolveNavPath(activePath).startsWith('/orders/today') ||

@@ -1,5 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { User, Capability, UserRoleTier } from '../types';
+import {
+  hasEffectiveCapability,
+  resolveEffectiveCapabilities,
+  resolveUserRoleKey,
+  getSyncedTogglesFromOverrides,
+  ROLE_LABELS,
+  TIER_TO_ROLE_KEY,
+} from '../lib/permissions';
 
 interface LoginResult {
   success: boolean;
@@ -221,20 +229,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const tier: UserRoleTier = currentUser?.tier || 4;
 
-  const can = (capability: Capability): boolean => {
-    if (!currentUser) return false;
-    if (currentUser.tier === 1) return true; // Tier 1: Owner (Section 20) has all capabilities
-
-    if (currentUser.capabilities && currentUser.capabilities.includes(capability)) {
-      return true;
-    }
-
-    if (currentUser.toggles && currentUser.toggles[capability] !== undefined) {
-      return currentUser.toggles[capability];
-    }
-
-    return false;
-  };
+  const can = useCallback((capability: Capability): boolean => {
+    return hasEffectiveCapability(currentUser, capability);
+  }, [currentUser]);
 
   const switchUser = (userId: string) => {
     const target = users.find(u => u.id === userId);
@@ -244,69 +241,66 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const setRoleTier = async (userId: string, newTier: UserRoleTier) => {
-    const roleNames: Record<UserRoleTier, string> = {
-      1: 'Owner',
-      2: 'Accountant',
-      3: 'Showroom & Sales',
-      4: 'Packing Team',
+    const nextRoleKey = TIER_TO_ROLE_KEY[newTier] || 'packing';
+    const nextRoleLabel = ROLE_LABELS[nextRoleKey];
+
+    const applyUpdate = (u: User): User => {
+      const updated: User = {
+        ...u,
+        tier: newTier,
+        role_key: nextRoleKey,
+        role: nextRoleLabel || u.role,
+      };
+      const effective = resolveEffectiveCapabilities(updated);
+      return {
+        ...updated,
+        effective_capabilities: effective,
+        capabilities: effective,
+      };
     };
 
     const targetUser = users.find(u => u.id === userId);
     if (!targetUser) return;
 
-    const updatedUsers = users.map(u => {
-      if (u.id === userId) {
-        return {
-          ...u,
-          tier: newTier,
-          role: roleNames[newTier] || u.role,
-        };
-      }
-      return u;
-    });
-    setUsers(updatedUsers);
+    setUsers(prev => prev.map(u => (u.id === userId ? applyUpdate(u) : u)));
     if (currentUser?.id === userId) {
-      setCurrentUser({
-        ...currentUser,
-        tier: newTier,
-        role: roleNames[newTier] || currentUser.role,
-      });
+      setCurrentUser(prev => (prev ? applyUpdate(prev) : prev));
     }
   };
 
   const toggleCapability = async (userId: string, capability: Capability) => {
     const targetUser = users.find(u => u.id === userId);
-    if (!targetUser || targetUser.tier === 1) return;
+    if (!targetUser || resolveUserRoleKey(targetUser) === 'owner' || targetUser.tier === 1) return;
 
-    const currentCaps = targetUser.capabilities || [];
-    const has = currentCaps.includes(capability);
-    const newCaps = has
-      ? currentCaps.filter(c => c !== capability)
-      : [...currentCaps, capability];
+    const currentlyHas = hasEffectiveCapability(targetUser, capability);
+    const nextValue = !currentlyHas;
 
-    const updatedUsers = users.map(u => {
-      if (u.id === userId) {
-        return {
-          ...u,
-          capabilities: newCaps,
-          toggles: {
-            ...u.toggles,
-            [capability]: !has,
-          },
-        };
-      }
-      return u;
-    });
-    setUsers(updatedUsers);
+    const applyToggle = (u: User): User => {
+      const nextOverrides = {
+        ...(u.permission_overrides || {}),
+        [capability]: nextValue ? ('allow' as const) : ('deny' as const),
+      };
+      const nextToggles = {
+        ...getSyncedTogglesFromOverrides(nextOverrides),
+        ...(u.toggles || {}),
+        [capability]: nextValue,
+      };
+      const updated: User = {
+        ...u,
+        permission_overrides: nextOverrides,
+        toggles: nextToggles,
+      };
+      const effective = resolveEffectiveCapabilities(updated);
+      return {
+        ...updated,
+        effective_capabilities: effective,
+        capabilities: effective,
+      };
+    };
+
+    setUsers(prev => prev.map(u => (u.id === userId ? applyToggle(u) : u)));
     if (currentUser?.id === userId) {
-      setCurrentUser({
-        ...currentUser,
-        capabilities: newCaps,
-        toggles: {
-          ...currentUser.toggles,
-          [capability]: !has,
-        },
-      });
+      setCurrentUser(prev => (prev ? applyToggle(prev) : prev));
     }
   };
 
@@ -323,6 +317,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }),
       });
       if (res.ok) {
+        const updated = await res.json();
+        setUsers(prev => prev.map(u => (u.id === userId ? updated : u)));
+        if (currentUser?.id === userId) {
+          setCurrentUser(updated);
+        }
         await fetchUsers();
       }
     } catch (err) {

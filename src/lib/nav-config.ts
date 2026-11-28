@@ -2,11 +2,13 @@
  * Literal implementation of Section 36.4a NAV_CONFIG
  * The single source of truth for sidebar navigation
  */
+import type { Capability } from '../types';
 
 export interface NavChild {
   label: string;
   path: string;
   badgeKey?: string;
+  requiredCapabilities?: Capability[];
   children?: NavChild[];
 }
 
@@ -16,7 +18,7 @@ export interface NavItem {
   icon: string;
   path?: string;
   children?: NavChild[];
-  requiresTier?: string[];
+  requiredCapabilities?: Capability[];
   badgeKey?: string;
 }
 
@@ -134,12 +136,14 @@ export const NAV_CONFIG: NavItem[] = [
     id: 'orders',
     label: 'Orders',
     icon: 'ShoppingCart',
+    requiredCapabilities: ['view_sales_orders', 'create_edit_orders', 'cancel_orders'],
     children: [
-      { label: 'New Order', path: '/orders/new' },
-      { label: 'Walk-in Sale', path: '/orders/walk-in' },
+      { label: 'New Order', path: '/orders/new', requiredCapabilities: ['create_edit_orders'] },
+      { label: 'Walk-in Sale', path: '/orders/walk-in', requiredCapabilities: ['create_edit_orders'] },
       {
         label: "Today's Orders",
         path: '/orders/today',
+        requiredCapabilities: ['view_sales_orders', 'create_edit_orders'],
         children: [
           { label: 'Steadfast Courier', path: '/orders/today/steadfast' },
           { label: "Today's Combined Sales", path: '/orders/today/all' },
@@ -148,11 +152,11 @@ export const NAV_CONFIG: NavItem[] = [
           { label: 'Dropship Fulfillment', path: '/orders/today/dropship' },
         ],
       },
-      { label: 'Scheduled Orders', path: '/orders/scheduled', badgeKey: 'scheduled_orders' },
-      { label: 'Pre-Orders', path: '/orders/pre-orders', badgeKey: 'pre_orders' },
-      { label: 'All Sales & Orders', path: '/orders' },
-      { label: 'Cancelled Orders', path: '/orders/cancelled' },
-      { label: 'Returns & RTO', path: '/orders/returns' },
+      { label: 'Scheduled Orders', path: '/orders/scheduled', badgeKey: 'scheduled_orders', requiredCapabilities: ['view_sales_orders', 'create_edit_orders'] },
+      { label: 'Pre-Orders', path: '/orders/pre-orders', badgeKey: 'pre_orders', requiredCapabilities: ['view_sales_orders', 'create_edit_orders'] },
+      { label: 'All Sales & Orders', path: '/orders', requiredCapabilities: ['view_sales_orders'] },
+      { label: 'Cancelled Orders', path: '/orders/cancelled', requiredCapabilities: ['cancel_orders', 'view_sales_orders'] },
+      { label: 'Returns & RTO', path: '/orders/returns', requiredCapabilities: ['process_returns', 'view_sales_orders'] },
     ],
   },
   {
@@ -160,16 +164,16 @@ export const NAV_CONFIG: NavItem[] = [
     label: 'Payment Inbox',
     icon: 'Inbox',
     path: '/payment-inbox',
-    requiresTier: ['owner', 'general_manager', 'manager'],
+    requiredCapabilities: ['view_payment_inbox', 'view_payment_needs_review', 'manage_payment_email_sync'],
   },
   {
     id: 'contacts',
     label: 'Contacts',
     icon: 'Users',
-    requiresTier: ['owner', 'general_manager', 'manager', 'packing_staff'],
+    requiredCapabilities: ['view_customers', 'view_crm', 'view_purchasing', 'manage_suppliers'],
     children: [
-      { label: 'Customers', path: '/customers' },
-      { label: 'Suppliers', path: '/purchasing/suppliers' },
+      { label: 'Customers', path: '/customers', requiredCapabilities: ['view_customers', 'view_crm'] },
+      { label: 'Suppliers', path: '/purchasing/suppliers', requiredCapabilities: ['view_purchasing', 'manage_suppliers'] },
     ],
   },
   {
@@ -178,80 +182,122 @@ export const NAV_CONFIG: NavItem[] = [
     icon: 'PackageCheck',
     path: '/packing',
     badgeKey: 'pending_packing',
-    requiresTier: ['owner', 'general_manager', 'manager', 'packing_staff'],
+    requiredCapabilities: ['pack_orders', 'dispatch_orders'],
   },
   {
     id: 'staff',
     label: 'Staff',
     icon: 'UserCheck',
     path: '/staff',
-    requiresTier: ['owner', 'general_manager', 'manager', 'packing_staff'],
+    requiredCapabilities: ['view_hr_module', 'manage_hr', 'view_own_employee_portal'],
   },
   {
     id: 'inventory',
     label: 'Inventory',
     icon: 'Boxes',
+    requiredCapabilities: [
+      'view_inventory_stock',
+      'view_inventory_reports',
+      'create_edit_products',
+      'view_packaging',
+      'adjust_stock',
+      'transfer_stock',
+      'receive_stock',
+    ],
     children: [
-      { label: 'Products', path: '/inventory/products' },
-      { label: 'Stock Report', path: '/inventory/stock-report' },
-      { label: 'Locations', path: '/inventory/locations' },
-      { label: 'Stock Movements', path: '/inventory/movements' },
-      { label: 'Stock Transfer', path: '/inventory/transfer' },
-      { label: 'Batches', path: '/inventory/batches' },
-      { label: 'Testers', path: '/inventory/testers' },
-      { label: 'Packaging Materials', path: '/inventory/packaging' },
-      { label: 'Fragrance Notes', path: '/inventory/fragrance-notes' },
+      { label: 'Products', path: '/inventory/products', requiredCapabilities: ['view_inventory_stock', 'create_edit_products'] },
+      { label: 'Stock Report', path: '/inventory/stock-report', requiredCapabilities: ['view_inventory_reports', 'view_inventory_stock'] },
+      { label: 'Locations', path: '/inventory/locations', requiredCapabilities: ['view_inventory_stock'] },
+      { label: 'Stock Movements', path: '/inventory/movements', requiredCapabilities: ['view_inventory_reports', 'adjust_stock', 'transfer_stock', 'receive_stock'] },
+      { label: 'Stock Transfer', path: '/inventory/transfer', requiredCapabilities: ['transfer_stock'] },
+      { label: 'Batches', path: '/inventory/batches', requiredCapabilities: ['view_inventory_reports', 'receive_stock', 'adjust_stock'] },
+      { label: 'Testers', path: '/inventory/testers', requiredCapabilities: ['adjust_stock'] },
+      { label: 'Packaging Materials', path: '/inventory/packaging', requiredCapabilities: ['view_packaging', 'manage_packaging', 'pack_orders'] },
+      { label: 'Fragrance Notes', path: '/inventory/fragrance-notes', requiredCapabilities: ['view_inventory_stock', 'create_edit_products'] },
     ],
   },
   {
     id: 'purchasing',
     label: 'Purchasing',
     icon: 'Truck',
-    requiresTier: ['owner', 'general_manager', 'manager'],
+    requiredCapabilities: ['view_purchasing', 'manage_purchases', 'receive_inventory'],
     children: [
-      { label: 'Purchase Orders', path: '/purchasing/orders' },
-      { label: 'Purchase Returns', path: '/purchasing/returns' },
+      { label: 'Purchase Orders', path: '/purchasing/orders', requiredCapabilities: ['view_purchasing', 'manage_purchases', 'receive_inventory'] },
+      { label: 'Purchase Returns', path: '/purchasing/returns', requiredCapabilities: ['view_purchasing', 'manage_purchases'] },
     ],
   },
   {
     id: 'courier',
     label: 'Courier',
     icon: 'Send',
-    requiresTier: ['owner', 'general_manager', 'manager', 'packing_staff'],
+    requiredCapabilities: ['view_courier', 'manage_courier', 'reconcile_courier'],
     children: [
-      { label: 'Booking History', path: '/courier/bookings' },
-      { label: 'Live Tracking', path: '/courier/tracking' },
-      { label: 'RTO Tracking', path: '/courier/rto' },
+      { label: 'Booking History', path: '/courier/bookings', requiredCapabilities: ['view_courier', 'manage_courier', 'reconcile_courier'] },
+      { label: 'Live Tracking', path: '/courier/tracking', requiredCapabilities: ['view_courier', 'manage_courier'] },
+      { label: 'RTO Tracking', path: '/courier/rto', requiredCapabilities: ['view_courier', 'manage_courier', 'reconcile_courier'] },
     ],
   },
   {
     id: 'accounting',
     label: 'Accounting',
     icon: 'Landmark',
-    requiresTier: ['owner', 'general_manager'],
+    requiredCapabilities: [
+      'view_accounts',
+      'manage_accounts',
+      'manage_accounting',
+      'view_full_accounting_pnl',
+      'manage_cashier_closing',
+      'manage_payroll',
+      'view_salary_data',
+      'view_sales_financial_ledger',
+    ],
     children: [
-      { label: 'Daily Cash', path: '/accounting/daily-cash' },
-      { label: 'Income & Sales', path: '/accounting/income' },
-      { label: 'Expenses', path: '/accounting/expenses' },
-      { label: 'Payment Accounts', path: '/accounting/payments' },
-      { label: 'Payable & Receivable', path: '/accounting/payable-receivable' },
-      { label: 'Payroll', path: '/accounting/payroll' },
-      { label: 'Financial Reports', path: '/accounting/reports' },
-      { label: 'Journal (Advanced)', path: '/accounting/ledger' },
+      { label: 'Daily Cash', path: '/accounting/daily-cash', requiredCapabilities: ['manage_cashier_closing', 'view_accounts', 'manage_accounts', 'manage_accounting'] },
+      { label: 'Income & Sales', path: '/accounting/income', requiredCapabilities: ['view_accounts', 'view_sales_financial_ledger', 'manage_accounting'] },
+      { label: 'Expenses', path: '/accounting/expenses', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
+      { label: 'Payment Accounts', path: '/accounting/payments', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
+      { label: 'Payable & Receivable', path: '/accounting/payable-receivable', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
+      { label: 'Payroll', path: '/accounting/payroll', requiredCapabilities: ['view_salary_data', 'manage_payroll'] },
+      { label: 'Financial Reports', path: '/accounting/reports', requiredCapabilities: ['view_full_accounting_pnl', 'view_accounts', 'manage_accounting'] },
+      { label: 'Journal (Advanced)', path: '/accounting/ledger', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
     ],
   },
   {
     id: 'pricing',
     label: 'Pricing',
     icon: 'Tag',
-    requiresTier: ['owner', 'general_manager', 'manager'],
+    requiredCapabilities: ['view_pricing', 'manage_pricing', 'manage_campaigns'],
     children: [
-      { label: 'Pricing Engine', path: '/pricing/engine' },
-      { label: 'Market/Competitor Data', path: '/pricing/market' },
+      { label: 'Pricing Engine', path: '/pricing/engine', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
+      { label: 'Market/Competitor Data', path: '/pricing/market', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
     ],
   },
-  { id: 'reports', label: 'Reports', icon: 'FileBarChart', path: '/reports', requiresTier: ['owner', 'general_manager', 'manager'] },
-  { id: 'users', label: 'Users & Roles', icon: 'ShieldCheck', path: '/settings/users', requiresTier: ['owner', 'general_manager'] },
-  { id: 'audit', label: 'Audit Log', icon: 'History', path: '/audit-log', requiresTier: ['owner', 'general_manager'] },
-  { id: 'settings', label: 'Settings', icon: 'Settings', path: '/settings', requiresTier: ['owner', 'general_manager'] },
+  {
+    id: 'reports',
+    label: 'Reports',
+    icon: 'FileBarChart',
+    path: '/reports',
+    requiredCapabilities: ['view_reports', 'view_inventory_reports', 'view_full_accounting_pnl'],
+  },
+  {
+    id: 'users',
+    label: 'Users & Roles',
+    icon: 'ShieldCheck',
+    path: '/settings/users',
+    requiredCapabilities: ['manage_users'],
+  },
+  {
+    id: 'audit',
+    label: 'Audit Log',
+    icon: 'History',
+    path: '/audit-log',
+    requiredCapabilities: ['view_audit_log'],
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    icon: 'Settings',
+    path: '/settings',
+    requiredCapabilities: ['system_settings'],
+  },
 ];

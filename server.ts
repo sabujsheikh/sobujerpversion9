@@ -12,7 +12,36 @@ import { crmService } from './server/crmService';
 import { parseMessengerOrder } from './server/parser';
 import { getPaymentInboxDb } from './server/paymentInboxDb';
 import { createPaymentInboxRouter } from './server/paymentInboxRoutes';
-import { User, UserRoleTier, Capability, PackagingMaterial } from './src/types';
+import {
+  User,
+  UserRoleTier,
+  Capability,
+  PackagingMaterial,
+  RoleKey,
+  PermissionOverride,
+  PermissionOverrideMap,
+} from './src/types';
+import {
+  ALL_CAPABILITIES,
+  ROLE_KEY_TO_TIER,
+  ROLE_LABELS,
+  ROLE_TEMPLATES,
+  TIER_TO_ROLE_KEY,
+  derivePermissionOverridesFromLegacy,
+  getSyncedTogglesFromOverrides,
+  hasEffectiveCapability,
+  isValidCapability,
+  isValidRoleKey,
+  resolveEffectiveCapabilities,
+  resolveUserRoleKey,
+} from './src/lib/permissions';
+import {
+  ROUTE_PERMISSION_MAP,
+  evaluateRouteAccess,
+  resolveRouteRule,
+} from './server/routePermissions';
+
+export { ROUTE_PERMISSION_MAP };
 
 dotenv.config();
 
@@ -31,9 +60,35 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 export type SafeUser = Omit<User, 'password' | 'two_factor_secret' | 'backup_codes'>;
 
+export function syncUserAuthFields(user: User): User {
+  const role_key = resolveUserRoleKey(user);
+  const permission_overrides = derivePermissionOverridesFromLegacy(user);
+  const effective_capabilities = resolveEffectiveCapabilities({
+    ...user,
+    role_key,
+    permission_overrides,
+  });
+  const toggles = getSyncedTogglesFromOverrides(permission_overrides, user.toggles);
+  user.role_key = role_key;
+  user.tier = user.tier || ROLE_KEY_TO_TIER[role_key];
+  user.permission_overrides = permission_overrides;
+  user.effective_capabilities = effective_capabilities;
+  user.capabilities = effective_capabilities;
+  user.toggles = toggles;
+  return user;
+}
+
 export function sanitizeUser(user: User): SafeUser {
+  syncUserAuthFields(user);
   const { password: _password, two_factor_secret: _twoFactorSecret, backup_codes: _backupCodes, ...safeUser } = user;
-  return safeUser;
+  return {
+    ...safeUser,
+    role_key: user.role_key,
+    permission_overrides: { ...(user.permission_overrides || {}) },
+    effective_capabilities: [...(user.effective_capabilities || [])],
+    capabilities: [...(user.effective_capabilities || [])],
+    toggles: { ...(user.toggles || {}) },
+  };
 }
 
 function extractBearerOrSessionToken(req: express.Request): string {
@@ -97,14 +152,24 @@ export function createApp() {
   };
 
   // Resolve operation attribution strictly from the verified session user.
-  const getAuthenticatedActor = (req: express.Request): { id: string; name: string; tier: number; capabilities: Capability[] } => {
+  const getAuthenticatedActor = (req: express.Request): {
+    id: string;
+    name: string;
+    tier: number;
+    roleKey: RoleKey;
+    capabilities: Capability[];
+    user: User;
+  } => {
     const user = getAuthenticatedUser(req);
     if (!user) throw new Error('Authenticated user is required');
+    syncUserAuthFields(user);
     return {
       id: user.id,
       name: user.name,
       tier: user.tier,
-      capabilities: Array.isArray(user.capabilities) ? user.capabilities : [],
+      roleKey: resolveUserRoleKey(user),
+      capabilities: user.effective_capabilities || [],
+      user,
     };
   };
 
@@ -152,50 +217,83 @@ export function createApp() {
     next();
   });
 
-  // RBAC Permission Middlewares (Section 19, 20)
-  const requireAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const user = getAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    }
-    next();
+  // Central fail-closed authorization wrapper for every registered /api route
+  const wrapMethodWithAuthorization = (methodName: 'get' | 'post' | 'put' | 'patch' | 'delete') => {
+    const originalMethod = (app[methodName] as any).bind(app);
+    (app as any)[methodName] = (pathArg: any, ...handlers: any[]) => {
+      // Express app.get('setting') overload has no handler arguments
+      if (methodName === 'get' && handlers.length === 0) {
+        return originalMethod(pathArg);
+      }
+
+      const paths: string[] = Array.isArray(pathArg)
+        ? pathArg.filter((p): p is string => typeof p === 'string')
+        : typeof pathArg === 'string'
+        ? [pathArg]
+        : [];
+
+      const hasApiPath = paths.some((p) => p.startsWith('/api'));
+      if (!hasApiPath) {
+        return originalMethod(pathArg, ...handlers);
+      }
+
+      const centralAuthzMiddleware: express.RequestHandler = (req, res, next) => {
+        const matchedRoutePath =
+          typeof req.route?.path === 'string'
+            ? req.route.path
+            : Array.isArray(req.route?.path)
+            ? (req.route.path[0] as string)
+            : paths[0];
+        const rule = resolveRouteRule(methodName.toUpperCase(), matchedRoutePath);
+        const user = getAuthenticatedUser(req);
+        const decision = evaluateRouteAccess(rule, user, req);
+        if (!decision.allowed) {
+          return res.status(decision.status).json({ error: decision.error || 'Access denied.' });
+        }
+        next();
+      };
+
+      return originalMethod(pathArg, centralAuthzMiddleware, ...handlers);
+    };
   };
 
-  const requireNotTier4 = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const user = getAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    }
-    if (user.tier === 4) {
-      return res.status(403).json({
-        error: 'Access denied: Packing Team members are restricted from viewing financial, payroll, or margin data.',
-      });
-    }
-    next();
-  };
+  wrapMethodWithAuthorization('get');
+  wrapMethodWithAuthorization('post');
+  wrapMethodWithAuthorization('put');
+  wrapMethodWithAuthorization('patch');
+  wrapMethodWithAuthorization('delete');
 
-  const requireTier1Or2 = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const user = getAuthenticatedUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    }
-    if (user.tier > 2) {
-      return res.status(403).json({
-        error: 'Access denied: Requires Manager or Owner access (Tier 1-2).',
-      });
-    }
-    next();
-  };
-
+  // Owner-only middleware retained as defense-in-depth for /api/security
   const requireOwner = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const user = getAuthenticatedUser(req);
     if (!user) {
       return res.status(401).json({ error: 'Authentication required. Please sign in.' });
     }
-    if (user.tier !== 1) {
-      return res.status(403).json({ error: 'Access denied: Requires Tier 1 (Owner) authorization.' });
+    if (resolveUserRoleKey(user) !== 'owner' && user.tier !== 1) {
+      return res.status(403).json({ error: 'Access denied: Requires Owner authorization.' });
     }
     next();
+  };
+
+  // Helper for HR employee linkage & self-service scoping
+  const resolveLinkedEmployee = (user: User) => {
+    for (const emp of db.employees.values()) {
+      if (emp.user_id === user.id) return emp;
+    }
+    for (const emp of db.employees.values()) {
+      if (
+        (emp.email && user.email && emp.email.toLowerCase() === user.email.toLowerCase()) ||
+        (emp.name && user.name && emp.name.toLowerCase() === user.name.toLowerCase())
+      ) {
+        return emp;
+      }
+    }
+    return null;
+  };
+
+  const hasHrScope = (user: User, caps: Capability[]): boolean => {
+    if (resolveUserRoleKey(user) === 'owner' || user.tier === 1) return true;
+    return caps.some((cap) => hasEffectiveCapability(user, cap));
   };
 
   // API Routes (Mounted first)
@@ -319,7 +417,37 @@ export function createApp() {
     }
   });
 
-  // 2. Auth & Current User / Users
+  // 2. Auth & Current User / Users (with Privilege Escalation Rules 9-16)
+  const getActiveOwnerCount = (): number => {
+    let count = 0;
+    for (const u of db.users.values()) {
+      if (u.active && (resolveUserRoleKey(u) === 'owner' || u.tier === 1)) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  const snapshotUserAuth = (u: User) => {
+    syncUserAuthFields(u);
+    return {
+      role_key: u.role_key,
+      tier: u.tier,
+      role: u.role,
+      active: u.active,
+      permission_overrides: { ...(u.permission_overrides || {}) },
+      effective_capabilities: [...(u.effective_capabilities || [])],
+    };
+  };
+
+  const revokeSseTicketsForUser = (userId: string) => {
+    for (const [ticket, entry] of sseTickets.entries()) {
+      if (entry.userId === userId) {
+        sseTickets.delete(ticket);
+      }
+    }
+  };
+
   app.get('/api/users', (req, res) => {
     res.json(Array.from(db.users.values()).map(sanitizeUser));
   });
@@ -327,58 +455,418 @@ export function createApp() {
   app.post('/api/users', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      if (actor.tier !== 1 && !actor.capabilities.includes('manage_users')) {
-        return res.status(403).json({ error: 'Access denied: Manage Users permission required.' });
-      }
-      const { name, email, phone, tier, role, capabilities, password } = req.body;
-      if (!name || !email || !tier) {
-        return res.status(400).json({ error: 'Name, email, and tier are required' });
-      }
-
-      const id = `usr_${Date.now()}`;
-      const numericTier: UserRoleTier = (typeof tier === 'number' && [1, 2, 3, 4].includes(tier)) ? (tier as UserRoleTier) : 3;
-      const roleName = role || (numericTier === 1 ? 'Owner' : numericTier === 2 ? 'Accountant' : numericTier === 3 ? 'Showroom & Sales' : 'Packing Team');
-      const rawPassword = typeof password === 'string' && password.trim()
-        ? password.trim()
-        : crypto.randomBytes(16).toString('hex');
-
-      const newUser: User = {
-        id,
+      const actorIsOwner = actor.roleKey === 'owner' || actor.tier === 1;
+      const {
         name,
         email,
-        phone: phone || '',
-        password: hashPassword(rawPassword),
-        tier: numericTier,
-        role: roleName,
+        phone,
+        tier,
+        role,
+        role_key,
+        capabilities,
+        permission_overrides,
+        toggles,
+        password,
+      } = req.body;
+
+      if (!name || !email || (!tier && !role_key)) {
+        return res.status(400).json({ error: 'Name, email, and role_key (or tier) are required' });
+      }
+
+      // Resolve target role_key
+      let targetRoleKey: RoleKey;
+      if (role_key !== undefined) {
+        if (!isValidRoleKey(role_key)) {
+          return res.status(400).json({ error: `Invalid role_key: ${String(role_key)}` });
+        }
+        targetRoleKey = role_key;
+      } else {
+        const parsedTier = Number(tier);
+        if (![1, 2, 3, 4].includes(parsedTier)) {
+          return res.status(400).json({ error: 'Invalid tier value. Must be 1, 2, 3, or 4.' });
+        }
+        if (parsedTier === 2 && typeof role === 'string' && role.trim().toLowerCase() === 'manager') {
+          targetRoleKey = 'manager';
+        } else if (parsedTier === 3 && typeof role === 'string' && role.toLowerCase().includes('inventory')) {
+          targetRoleKey = 'inventory';
+        } else {
+          targetRoleKey = TIER_TO_ROLE_KEY[parsedTier as UserRoleTier];
+        }
+      }
+
+      // Rule 11: Only Owner can create an Owner or assign the manager role
+      if ((targetRoleKey === 'owner' || targetRoleKey === 'manager' || Number(tier) === 1) && !actorIsOwner) {
+        return res.status(403).json({
+          error: 'Access denied: Only Owner can create an Owner or assign the Manager role.',
+        });
+      }
+
+      // Validate overrides / toggles / capabilities
+      const normalizedOverrides: PermissionOverrideMap = {};
+      if (permission_overrides !== undefined) {
+        if (!permission_overrides || typeof permission_overrides !== 'object' || Array.isArray(permission_overrides)) {
+          return res.status(400).json({ error: 'permission_overrides must be an object map.' });
+        }
+        for (const [k, v] of Object.entries(permission_overrides)) {
+          if (!isValidCapability(k)) {
+            return res.status(400).json({ error: `Unknown capability: ${k}` });
+          }
+          if (v !== 'allow' && v !== 'deny') {
+            return res.status(400).json({ error: `Invalid override value for ${k}; must be 'allow' or 'deny'.` });
+          }
+          normalizedOverrides[k] = v;
+        }
+      }
+      if (toggles !== undefined && toggles && typeof toggles === 'object' && !Array.isArray(toggles)) {
+        for (const [k, v] of Object.entries(toggles)) {
+          if (!isValidCapability(k)) {
+            return res.status(400).json({ error: `Unknown capability in toggles: ${k}` });
+          }
+          if (typeof v === 'boolean' && normalizedOverrides[k] === undefined) {
+            normalizedOverrides[k] = v ? 'allow' : 'deny';
+          }
+        }
+      }
+      if (Array.isArray(capabilities)) {
+        const baseTemplate = new Set<Capability>(ROLE_TEMPLATES[targetRoleKey] || []);
+        for (const cap of capabilities) {
+          if (!isValidCapability(cap)) {
+            return res.status(400).json({ error: `Unknown capability in capabilities: ${String(cap)}` });
+          }
+          if (!baseTemplate.has(cap) && normalizedOverrides[cap] === undefined) {
+            normalizedOverrides[cap] = 'allow';
+          }
+        }
+      }
+
+      const candidateUser: User = {
+        id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: String(name).trim(),
+        email: String(email).trim(),
+        phone: phone ? String(phone).trim() : '',
+        password: hashPassword(
+          typeof password === 'string' && password.trim()
+            ? password.trim()
+            : crypto.randomBytes(16).toString('hex')
+        ),
+        tier: ROLE_KEY_TO_TIER[targetRoleKey],
+        role: (typeof role === 'string' && role.trim()) ? role.trim() : ROLE_LABELS[targetRoleKey],
+        role_key: targetRoleKey,
         active: true,
-        capabilities: (capabilities as Capability[]) || ['view_sales_orders', 'view_inventory_stock', 'create_edit_orders'],
+        capabilities: [],
+        permission_overrides: normalizedOverrides,
         toggles: {},
         created_at: new Date().toISOString(),
       };
+      syncUserAuthFields(candidateUser);
 
-      db.users.set(id, newUser);
-      db.logAudit(actor.id, actor.name, 'user_created', 'user', id, { name, role: roleName });
+      // Rule 10: Grant ceiling — non-Owner actor cannot grant any capability they do not hold
+      if (!actorIsOwner) {
+        const actorCaps = new Set<Capability>(actor.capabilities);
+        const disallowed = (candidateUser.effective_capabilities || []).filter((c) => !actorCaps.has(c));
+        if (disallowed.length > 0) {
+          return res.status(403).json({
+            error: `Access denied: Cannot grant capabilities outside your own permissions (${disallowed.join(', ')}).`,
+          });
+        }
+      }
 
-      res.json(sanitizeUser(newUser));
+      db.users.set(candidateUser.id, candidateUser);
+      db.logAudit(actor.id, actor.name, 'user_created', 'user', candidateUser.id, {
+        before: null,
+        after: snapshotUserAuth(candidateUser),
+      });
+
+      res.json(sanitizeUser(candidateUser));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  app.put('/api/users/:id/toggles', (req, res) => {
+  const handlePermissionOverrideUpdate = (req: express.Request, res: express.Response) => {
     try {
       const actor = getAuthenticatedActor(req);
-      if (actor.tier !== 1 && !actor.capabilities.includes('manage_users')) {
-        return res.status(403).json({ error: 'Access denied: Manage Users permission required.' });
-      }
+      const actorIsOwner = actor.roleKey === 'owner' || actor.tier === 1;
       const { id } = req.params;
-      const { toggles } = req.body;
-      const user = db.users.get(id);
-      if (!user) return res.status(404).json({ error: 'User not found' });
 
-      user.toggles = { ...user.toggles, ...toggles };
-      db.logAudit(actor.id, actor.name, 'user_toggles_updated', 'user', id, `Updated toggles for ${user.name}`);
-      res.json(sanitizeUser(user));
+      // Rule 9: Self-modification lock
+      if (actor.id === id) {
+        return res.status(403).json({
+          error: 'Access denied: You cannot modify your own permissions.',
+        });
+      }
+
+      const targetUser = db.users.get(id);
+      if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+      const targetRoleKey = resolveUserRoleKey(targetUser);
+      // Rule 12: Protect Owner accounts unless actor is Owner
+      if ((targetRoleKey === 'owner' || targetUser.tier === 1) && !actorIsOwner) {
+        return res.status(403).json({
+          error: 'Access denied: Only an Owner can modify an Owner account.',
+        });
+      }
+
+      const incoming = req.body.permission_overrides ?? req.body.overrides ?? req.body.toggles;
+      if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+        return res.status(400).json({ error: 'permission_overrides or toggles object is required.' });
+      }
+
+      const beforeState = snapshotUserAuth(targetUser);
+      const nextOverrides: PermissionOverrideMap = { ...(targetUser.permission_overrides || {}) };
+      const actorCaps = new Set<Capability>(actor.capabilities);
+
+      for (const [k, rawVal] of Object.entries(incoming)) {
+        if (!isValidCapability(k)) {
+          return res.status(400).json({ error: `Unknown capability: ${k}` });
+        }
+        if (rawVal === null || rawVal === 'inherit' || rawVal === 'unset') {
+          delete nextOverrides[k];
+        } else if (rawVal === 'allow' || rawVal === true) {
+          // Rule 10: Grant ceiling on explicit allow
+          if (!actorIsOwner && !actorCaps.has(k)) {
+            return res.status(403).json({
+              error: `Access denied: Cannot grant '${k}' because you do not hold this capability.`,
+            });
+          }
+          nextOverrides[k] = 'allow';
+        } else if (rawVal === 'deny' || rawVal === false) {
+          nextOverrides[k] = 'deny';
+        } else {
+          return res.status(400).json({
+            error: `Invalid override for ${k}: expected 'allow', 'deny', null, boolean, or 'inherit'.`,
+          });
+        }
+      }
+
+      const nextEffective = resolveEffectiveCapabilities({
+        ...targetUser,
+        permission_overrides: nextOverrides,
+        toggles: {},
+      });
+
+      // Rule 10: Also block clearing a deny if the role template restores a capability actor doesn't hold
+      if (!actorIsOwner) {
+        const beforeSet = new Set<Capability>(beforeState.effective_capabilities);
+        const newlyGained = nextEffective.filter((c) => !beforeSet.has(c));
+        const outsideCeiling = newlyGained.filter((c) => !actorCaps.has(c));
+        if (outsideCeiling.length > 0) {
+          return res.status(403).json({
+            error: `Access denied: Cannot grant capabilities outside your own permissions (${outsideCeiling.join(', ')}).`,
+          });
+        }
+      }
+
+      targetUser.permission_overrides = nextOverrides;
+      targetUser.toggles = getSyncedTogglesFromOverrides(nextOverrides);
+      syncUserAuthFields(targetUser);
+
+      // Rule 15: Immediate session revocation
+      db.revokeUserSessions(targetUser.id);
+      revokeSseTicketsForUser(targetUser.id);
+
+      // Rule 16: Structured before/after audit log with real session actor
+      db.logAudit(actor.id, actor.name, 'user_permissions_updated', 'user', id, {
+        before: beforeState,
+        after: snapshotUserAuth(targetUser),
+      });
+
+      broadcastEvent('user_updated', { id: targetUser.id });
+      res.json(sanitizeUser(targetUser));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
+  app.put('/api/users/:id/toggles', handlePermissionOverrideUpdate);
+  app.put('/api/users/:id/permissions', handlePermissionOverrideUpdate);
+
+  app.put('/api/users/:id/role', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const actorIsOwner = actor.roleKey === 'owner' || actor.tier === 1;
+      const { id } = req.params;
+
+      // Rule 9: Self-modification lock
+      if (actor.id === id) {
+        return res.status(403).json({ error: 'Access denied: You cannot change your own role.' });
+      }
+
+      const targetUser = db.users.get(id);
+      if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+      const currentRoleKey = resolveUserRoleKey(targetUser);
+      // Rule 12: Owner account protection
+      if ((currentRoleKey === 'owner' || targetUser.tier === 1) && !actorIsOwner) {
+        return res.status(403).json({ error: 'Access denied: Only an Owner can change an Owner account role.' });
+      }
+
+      const { role_key, tier, role } = req.body;
+      let nextRoleKey: RoleKey;
+      if (role_key !== undefined) {
+        if (!isValidRoleKey(role_key)) {
+          return res.status(400).json({ error: `Invalid role_key: ${String(role_key)}` });
+        }
+        nextRoleKey = role_key;
+      } else if (tier !== undefined && [1, 2, 3, 4].includes(Number(tier))) {
+        const parsedTier = Number(tier) as UserRoleTier;
+        if (parsedTier === 2 && typeof role === 'string' && role.trim().toLowerCase() === 'manager') {
+          nextRoleKey = 'manager';
+        } else if (parsedTier === 3 && typeof role === 'string' && role.toLowerCase().includes('inventory')) {
+          nextRoleKey = 'inventory';
+        } else {
+          nextRoleKey = TIER_TO_ROLE_KEY[parsedTier];
+        }
+      } else {
+        return res.status(400).json({ error: 'Valid role_key or tier is required.' });
+      }
+
+      // Rule 11: Only Owner can promote/demote Owner or assign manager
+      if (
+        (nextRoleKey === 'owner' || currentRoleKey === 'owner' || nextRoleKey === 'manager') &&
+        !actorIsOwner
+      ) {
+        return res.status(403).json({
+          error: 'Access denied: Only Owner can promote/demote an Owner or assign the Manager role.',
+        });
+      }
+
+      // Rule 13: Last active Owner cannot be demoted
+      if (currentRoleKey === 'owner' && nextRoleKey !== 'owner' && targetUser.active && getActiveOwnerCount() <= 1) {
+        return res.status(400).json({ error: 'Cannot demote the last active Owner.' });
+      }
+
+      const beforeState = snapshotUserAuth(targetUser);
+      const nextEffective = resolveEffectiveCapabilities({
+        ...targetUser,
+        role_key: nextRoleKey,
+        tier: ROLE_KEY_TO_TIER[nextRoleKey],
+      });
+
+      // Rule 10: Grant ceiling
+      if (!actorIsOwner) {
+        const actorCaps = new Set<Capability>(actor.capabilities);
+        const disallowed = nextEffective.filter((c) => !actorCaps.has(c));
+        if (disallowed.length > 0) {
+          return res.status(403).json({
+            error: `Access denied: Role '${nextRoleKey}' grants capabilities outside your permissions (${disallowed.join(', ')}).`,
+          });
+        }
+      }
+
+      targetUser.role_key = nextRoleKey;
+      targetUser.tier = ROLE_KEY_TO_TIER[nextRoleKey];
+      targetUser.role = (typeof role === 'string' && role.trim()) ? role.trim() : ROLE_LABELS[nextRoleKey];
+      syncUserAuthFields(targetUser);
+
+      // Rule 15: Immediate session revocation
+      db.revokeUserSessions(targetUser.id);
+      revokeSseTicketsForUser(targetUser.id);
+
+      // Rule 16: Structured audit log
+      db.logAudit(actor.id, actor.name, 'user_role_updated', 'user', id, {
+        before: beforeState,
+        after: snapshotUserAuth(targetUser),
+      });
+
+      broadcastEvent('user_updated', { id: targetUser.id });
+      res.json(sanitizeUser(targetUser));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/users/:id/active', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const actorIsOwner = actor.roleKey === 'owner' || actor.tier === 1;
+      const { id } = req.params;
+
+      // Rule 9: Self-modification lock
+      if (actor.id === id) {
+        return res.status(403).json({ error: 'Access denied: You cannot change your own active status.' });
+      }
+
+      const targetUser = db.users.get(id);
+      if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+      const targetRoleKey = resolveUserRoleKey(targetUser);
+      // Rule 12: Owner account protection
+      if ((targetRoleKey === 'owner' || targetUser.tier === 1) && !actorIsOwner) {
+        return res.status(403).json({ error: 'Access denied: Only an Owner can change an Owner active status.' });
+      }
+
+      if (typeof req.body.active !== 'boolean') {
+        return res.status(400).json({ error: 'Boolean active field is required.' });
+      }
+      const nextActive = req.body.active;
+
+      // Rule 13: Last active Owner cannot be deactivated
+      if (targetRoleKey === 'owner' && targetUser.active && !nextActive && getActiveOwnerCount() <= 1) {
+        return res.status(400).json({ error: 'Cannot deactivate the last active Owner.' });
+      }
+
+      const beforeState = snapshotUserAuth(targetUser);
+      targetUser.active = nextActive;
+
+      // Rule 15: Immediate session revocation on active status change
+      db.revokeUserSessions(targetUser.id);
+      revokeSseTicketsForUser(targetUser.id);
+
+      // Rule 16: Structured audit log
+      db.logAudit(actor.id, actor.name, 'user_active_updated', 'user', id, {
+        before: beforeState,
+        after: snapshotUserAuth(targetUser),
+      });
+
+      broadcastEvent('user_updated', { id: targetUser.id });
+      res.json(sanitizeUser(targetUser));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Rule 14: DELETE /api/users/:id deactivates user instead of deleting, preserving audit history
+  app.delete('/api/users/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const actorIsOwner = actor.roleKey === 'owner' || actor.tier === 1;
+      const { id } = req.params;
+
+      // Rule 9: Self-modification lock
+      if (actor.id === id) {
+        return res.status(403).json({ error: 'Access denied: You cannot deactivate your own account.' });
+      }
+
+      const targetUser = db.users.get(id);
+      if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+      const targetRoleKey = resolveUserRoleKey(targetUser);
+      // Rule 12: Owner account protection
+      if ((targetRoleKey === 'owner' || targetUser.tier === 1) && !actorIsOwner) {
+        return res.status(403).json({ error: 'Access denied: Only an Owner can deactivate an Owner account.' });
+      }
+
+      // Rule 13: Last active Owner cannot be deactivated/deleted
+      if (targetRoleKey === 'owner' && targetUser.active && getActiveOwnerCount() <= 1) {
+        return res.status(400).json({ error: 'Cannot deactivate the last active Owner.' });
+      }
+
+      const beforeState = snapshotUserAuth(targetUser);
+      targetUser.active = false;
+
+      // Rule 15: Immediate session revocation
+      db.revokeUserSessions(targetUser.id);
+      revokeSseTicketsForUser(targetUser.id);
+
+      // Rule 16: Structured audit log
+      db.logAudit(actor.id, actor.name, 'user_deactivated', 'user', id, {
+        before: beforeState,
+        after: snapshotUserAuth(targetUser),
+      });
+
+      broadcastEvent('user_updated', { id: targetUser.id });
+      res.json({ success: true, deactivated: true, user: sanitizeUser(targetUser) });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -388,9 +876,29 @@ export function createApp() {
     try {
       const actor = getAuthenticatedActor(req);
       const { id } = req.params;
-      if (actor.id !== id && actor.tier !== 1) {
+      if (actor.id !== id && actor.roleKey !== 'owner' && actor.tier !== 1) {
         return res.status(403).json({ error: 'Access denied: You may only update your own profile.' });
       }
+
+      // Block privilege escalation fields on profile endpoint
+      const forbiddenFields = [
+        'tier',
+        'role',
+        'role_key',
+        'capabilities',
+        'effective_capabilities',
+        'toggles',
+        'permission_overrides',
+        'active',
+      ];
+      for (const field of forbiddenFields) {
+        if (field in req.body) {
+          return res.status(403).json({
+            error: `Access denied: '${field}' cannot be modified via profile endpoint.`,
+          });
+        }
+      }
+
       const { name, email, phone, profile_photo_url, password } = req.body;
       const user = db.users.get(id);
       if (!user) return res.status(404).json({ error: 'User not found' });
@@ -538,6 +1046,11 @@ export function createApp() {
       if (!prod) return res.status(404).json({ error: 'Product not found' });
 
       const actor = getAuthenticatedActor(req);
+      const canEditMetadata = hasEffectiveCapability(actor.user, 'create_edit_products');
+      const canEditPrice =
+        hasEffectiveCapability(actor.user, 'edit_product_prices') ||
+        hasEffectiveCapability(actor.user, 'manage_pricing');
+
       const {
         brand,
         name,
@@ -560,6 +1073,51 @@ export function createApp() {
         gross_weight,
         active,
       } = req.body;
+
+      // Fine-grained price-edit guard: modifying selling/wholesale price requires edit_product_prices or manage_pricing
+      const isSellingPriceChanged =
+        selling_price !== undefined && Number(selling_price) !== Number(prod.selling_price);
+      const isWholesalePriceChanged =
+        wholesale_price !== undefined && Number(wholesale_price) !== Number(prod.wholesale_price ?? 0);
+      const isWholesaleTypeChanged =
+        (wholesale_type === 'separate' || wholesale_type === 'same_as_retail') &&
+        wholesale_type !== prod.wholesale_type;
+      const isPriceScopeMutating = req.body.price_scope === 'all_active_stock';
+
+      if (
+        (isSellingPriceChanged || isWholesalePriceChanged || isWholesaleTypeChanged || isPriceScopeMutating) &&
+        !canEditPrice
+      ) {
+        return res.status(403).json({
+          error: 'Access denied: edit_product_prices or manage_pricing capability required to modify product prices.',
+        });
+      }
+
+      const metadataKeys = [
+        'brand',
+        'name',
+        'concentration',
+        'size_variant',
+        'category_name',
+        'gender',
+        'low_stock_threshold',
+        'photo_url',
+        'location_shop',
+        'location_main',
+        'perfume_type',
+        'top_notes',
+        'heart_notes',
+        'base_notes',
+        'main_accords',
+        'gross_weight',
+        'active',
+      ];
+      const hasMetadataChanges = metadataKeys.some((k) => k in req.body && req.body[k] !== undefined);
+      if (hasMetadataChanges && !canEditMetadata) {
+        return res.status(403).json({
+          error: 'Access denied: create_edit_products capability required to modify product metadata.',
+        });
+      }
 
       if (brand) prod.brand = brand;
       if (name) prod.name = name;
@@ -1584,8 +2142,7 @@ export function createApp() {
     }
   });
 
-  // Protect accounting & finance routes from unauthorized tiers (e.g. Packing Team Tier 4)
-  app.use('/api/accounting', requireNotTier4);
+  // Accounting & finance routes are enforced via central capability rules in ROUTE_PERMISSION_MAP
 
   app.get('/api/accounting/reconciliation', (req, res) => {
     const summary = db.getReconciliationSummary();
@@ -3554,8 +4111,14 @@ export function createApp() {
     }
   });
 
-  // Employees (Enhanced HR search & directory)
+  // Employees (Enhanced HR search & directory — scoped to self for portal-only users)
   app.get('/api/hr/employees', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_leave', 'approve_attendance']);
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      return res.json(linkedEmp ? [linkedEmp] : []);
+    }
     const { search, department_id, branch_id, status, employment_type, page, limit } = req.query;
     res.json(hrService.getEmployees({
       search: search as string,
@@ -3569,6 +4132,14 @@ export function createApp() {
   });
 
   app.get('/api/hr/employees/:id', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_leave', 'approve_attendance']);
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp || req.params.id !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own employee record.' });
+      }
+    }
     const emp = hrService.getEmployeeById(req.params.id);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
     res.json(emp);
@@ -3618,9 +4189,22 @@ export function createApp() {
 
   // Attendance
   app.get('/api/hr/attendance', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_attendance']);
     const { employee_id, start_date, end_date, date, month } = req.query;
+    let scopedEmployeeId = employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) {
+        return res.status(403).json({ error: 'Access denied: No linked employee record for this user.' });
+      }
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own attendance.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
     res.json(hrService.getAttendance({
-      employee_id: employee_id as string,
+      employee_id: scopedEmployeeId,
       start_date: start_date as string,
       end_date: end_date as string,
       date: date as string,
@@ -3630,32 +4214,16 @@ export function createApp() {
 
   app.post('/api/hr/attendance/punch', (req, res) => {
     try {
-      const user = getAuthenticatedUser(req);
-      if (!user) {
-        return res.status(401).json({ error: 'Authentication required' });
-      }
-
+      const actor = getAuthenticatedActor(req);
+      const hasFullHr = hasHrScope(actor.user, ['manage_hr', 'approve_attendance']);
       let targetEmployeeId = req.body.employee_id;
-      if (user.tier === 4) {
-        // Find employee linked to this user session
-        let linkedEmp: any = null;
-        for (const emp of db.employees.values()) {
-          if (emp.user_id === user.id) {
-            linkedEmp = emp;
-            break;
-          }
-        }
+      if (!hasFullHr) {
+        const linkedEmp = resolveLinkedEmployee(actor.user);
         if (!linkedEmp) {
-          // Fallback match by email or name
-          for (const emp of db.employees.values()) {
-            if (emp.email?.toLowerCase() === user.email.toLowerCase() || emp.name.toLowerCase() === user.name.toLowerCase()) {
-              linkedEmp = emp;
-              break;
-            }
-          }
+          return res.status(403).json({ error: 'Access denied: No employee record linked to this account.' });
         }
-        if (!linkedEmp) {
-          return res.status(403).json({ error: 'Access denied: No employee record linked to this Packing Staff account.' });
+        if (targetEmployeeId && targetEmployeeId !== linkedEmp.id) {
+          return res.status(403).json({ error: 'Access denied: You may only punch attendance for yourself.' });
         }
         targetEmployeeId = linkedEmp.id;
       }
@@ -3685,17 +4253,38 @@ export function createApp() {
   });
 
   app.get('/api/hr/attendance/regularizations', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_attendance']);
     const { employee_id, status } = req.query;
+    let scopedEmployeeId = employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own regularizations.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
     res.json(hrService.getRegularizations({
-      employee_id: employee_id as string,
+      employee_id: scopedEmployeeId,
       status: status as string,
     }));
   });
 
   app.post('/api/hr/attendance/regularizations', (req, res) => {
     try {
-      getAuthenticatedActor(req);
-      const reg = hrService.requestRegularization(req.body);
+      const actor = getAuthenticatedActor(req);
+      const hasFullHr = hasHrScope(actor.user, ['manage_hr', 'approve_attendance']);
+      let targetEmployeeId = req.body.employee_id;
+      if (!hasFullHr) {
+        const linkedEmp = resolveLinkedEmployee(actor.user);
+        if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+        if (targetEmployeeId && targetEmployeeId !== linkedEmp.id) {
+          return res.status(403).json({ error: 'Access denied: You may only submit regularizations for yourself.' });
+        }
+        targetEmployeeId = linkedEmp.id;
+      }
+      const reg = hrService.requestRegularization({ ...req.body, employee_id: targetEmployeeId });
       res.json(reg);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3744,9 +4333,20 @@ export function createApp() {
   });
 
   app.get('/api/hr/leaves/requests', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_leave']);
     const { employee_id, status } = req.query;
+    let scopedEmployeeId = employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own leave requests.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
     res.json(hrService.getLeaveRequests({
-      employee_id: employee_id as string,
+      employee_id: scopedEmployeeId,
       status: status as string,
     }));
   });
@@ -3754,7 +4354,22 @@ export function createApp() {
   app.post('/api/hr/leaves/requests', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const lr = hrService.applyLeave({ ...req.body, actor_id: actor.id, actor_name: actor.name });
+      const hasFullHr = hasHrScope(actor.user, ['manage_hr', 'approve_leave']);
+      let targetEmployeeId = req.body.employee_id;
+      if (!hasFullHr) {
+        const linkedEmp = resolveLinkedEmployee(actor.user);
+        if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+        if (targetEmployeeId && targetEmployeeId !== linkedEmp.id) {
+          return res.status(403).json({ error: 'Access denied: You may only apply leave for yourself.' });
+        }
+        targetEmployeeId = linkedEmp.id;
+      }
+      const lr = hrService.applyLeave({
+        ...req.body,
+        employee_id: targetEmployeeId,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
       res.json(lr);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3796,14 +4411,39 @@ export function createApp() {
 
   // Salary Advances (with real accounting integration)
   app.get('/api/hr/advances', (req, res) => {
-    const { employee_id } = req.query;
-    res.json(hrService.getSalaryAdvances(employee_id as string));
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'manage_payroll', 'view_salary_data']);
+    let scopedEmployeeId = req.query.employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own salary advances.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
+    res.json(hrService.getSalaryAdvances(scopedEmployeeId));
   });
 
   app.post('/api/hr/advances/request', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const adv = hrService.requestSalaryAdvance({ ...req.body, actor_id: actor.id, actor_name: actor.name });
+      const hasFullHr = hasHrScope(actor.user, ['manage_hr', 'manage_payroll']);
+      let targetEmployeeId = req.body.employee_id;
+      if (!hasFullHr) {
+        const linkedEmp = resolveLinkedEmployee(actor.user);
+        if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+        if (targetEmployeeId && targetEmployeeId !== linkedEmp.id) {
+          return res.status(403).json({ error: 'Access denied: You may only request a salary advance for yourself.' });
+        }
+        targetEmployeeId = linkedEmp.id;
+      }
+      const adv = hrService.requestSalaryAdvance({
+        ...req.body,
+        employee_id: targetEmployeeId,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
       res.json(adv);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3938,8 +4578,18 @@ export function createApp() {
 
   // Performance
   app.get('/api/hr/performance/goals', (req, res) => {
-    const { employee_id } = req.query;
-    res.json(hrService.getGoals(employee_id as string));
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr']);
+    let scopedEmployeeId = req.query.employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own goals.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
+    res.json(hrService.getGoals(scopedEmployeeId));
   });
 
   app.post('/api/hr/performance/goals', (req, res) => {
@@ -3963,8 +4613,18 @@ export function createApp() {
   });
 
   app.get('/api/hr/performance/reviews', (req, res) => {
-    const { employee_id } = req.query;
-    res.json(hrService.getPerformanceReviews(employee_id as string));
+    const actor = getAuthenticatedActor(req);
+    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr']);
+    let scopedEmployeeId = req.query.employee_id as string | undefined;
+    if (!hasFullHr) {
+      const linkedEmp = resolveLinkedEmployee(actor.user);
+      if (!linkedEmp) return res.status(403).json({ error: 'Access denied: No linked employee record.' });
+      if (scopedEmployeeId && scopedEmployeeId !== linkedEmp.id) {
+        return res.status(403).json({ error: 'Access denied: You may only view your own performance reviews.' });
+      }
+      scopedEmployeeId = linkedEmp.id;
+    }
+    res.json(hrService.getPerformanceReviews(scopedEmployeeId));
   });
 
   app.post('/api/hr/performance/reviews', (req, res) => {
@@ -4338,10 +4998,10 @@ export function createApp() {
   });
 
   // 10. Packaging Materials (Operations)
-  app.get('/api/packaging/materials', requireAuth, (req, res) => {
+  app.get('/api/packaging/materials', (req, res) => {
     try {
       const user = getAuthenticatedUser(req);
-      const isTier4 = user && user.tier === 4;
+      const stripCostFields = !user || !hasEffectiveCapability(user, 'view_cost_margin');
       const mats = Array.from(db.packagingMaterials.values()) as PackagingMaterial[];
       const enriched = mats.map(m => {
         const grams_per_piece = m.grams_per_piece || 0;
@@ -4353,7 +5013,7 @@ export function createApp() {
           grams_per_piece,
           pieces_per_kg,
         };
-        if (isTier4) {
+        if (stripCostFields) {
           // Omit unit_cost and every cost or value field
           for (const key of Object.keys(copy)) {
             if (key.includes('cost') || key.includes('value') || key === 'unit_cost') {
@@ -4369,11 +5029,14 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/materials', requireNotTier4, (req, res) => {
+  app.post('/api/packaging/materials', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      if (actor.tier > 2 && (req.body.grams_per_piece !== undefined || req.body.conversion !== undefined)) {
-        return res.status(403).json({ error: 'Access denied: Setting conversion is restricted to Managers or Owners (Tier 1-2).' });
+      if (
+        !hasEffectiveCapability(actor.user, 'manage_packaging_rules') &&
+        (req.body.grams_per_piece !== undefined || req.body.conversion !== undefined)
+      ) {
+        return res.status(403).json({ error: 'Access denied: Setting conversion rules requires manage_packaging_rules capability.' });
       }
       const {
         name,
@@ -4414,12 +5077,15 @@ export function createApp() {
     }
   });
 
-  app.put('/api/packaging/materials/:id', requireNotTier4, (req, res) => {
+  app.put('/api/packaging/materials/:id', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
-      if (actor.tier > 2 && (req.body.grams_per_piece !== undefined || req.body.conversion !== undefined)) {
-        return res.status(403).json({ error: 'Access denied: Modifying conversion settings is restricted to Managers or Owners (Tier 1-2).' });
+      if (
+        !hasEffectiveCapability(actor.user, 'manage_packaging_rules') &&
+        (req.body.grams_per_piece !== undefined || req.body.conversion !== undefined)
+      ) {
+        return res.status(403).json({ error: 'Access denied: Modifying conversion rules requires manage_packaging_rules capability.' });
       }
       const {
         name,
@@ -4461,7 +5127,7 @@ export function createApp() {
     }
   });
 
-  app.delete('/api/packaging/materials/:id', requireNotTier4, (req, res) => {
+  app.delete('/api/packaging/materials/:id', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4473,7 +5139,7 @@ export function createApp() {
     }
   });
 
-  app.put('/api/packaging/materials/:id/restore', requireNotTier4, (req, res) => {
+  app.put('/api/packaging/materials/:id/restore', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4485,7 +5151,7 @@ export function createApp() {
     }
   });
 
-  app.get('/api/packaging/convert', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/convert', (req, res) => {
     try {
       const material_id = req.query.material_id as string;
       const kg = Number(req.query.kg) || 0;
@@ -4530,7 +5196,7 @@ export function createApp() {
     }
   });
 
-  app.get('/api/packaging/movements', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/movements', (req, res) => {
     try {
       const { material_id, reason, date_from, date_to, from, to } = req.query;
       let movements = [...db.packagingStockMovements];
@@ -4548,11 +5214,11 @@ export function createApp() {
   });
 
   // Packaging Rules
-  app.get('/api/packaging/rules', requireTier1Or2, (req, res) => {
+  app.get('/api/packaging/rules', (req, res) => {
     res.json(db.getPackagingRules());
   });
 
-  app.post('/api/packaging/rules', requireTier1Or2, (req, res) => {
+  app.post('/api/packaging/rules', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const { name, min_pieces, max_pieces, material_id, quantity, active } = req.body;
@@ -4575,7 +5241,7 @@ export function createApp() {
     }
   });
 
-  app.put('/api/packaging/rules/:id', requireTier1Or2, (req, res) => {
+  app.put('/api/packaging/rules/:id', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4600,7 +5266,7 @@ export function createApp() {
     }
   });
 
-  app.delete('/api/packaging/rules/:id', requireTier1Or2, (req, res) => {
+  app.delete('/api/packaging/rules/:id', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4613,11 +5279,11 @@ export function createApp() {
   });
 
   // Packaging Counts
-  app.get('/api/packaging/counts', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/counts', (req, res) => {
     res.json(db.getPackagingCounts());
   });
 
-  app.post('/api/packaging/counts', requireAuth, (req, res) => {
+  app.post('/api/packaging/counts', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const { counted_at, notes, items } = req.body;
@@ -4637,7 +5303,7 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/counts/:id/void', requireAuth, (req, res) => {
+  app.post('/api/packaging/counts/:id/void', (req, res) => {
     try {
       const { id } = req.params;
       const { reason } = req.body;
@@ -4654,11 +5320,11 @@ export function createApp() {
   });
 
   // Packaging Settings
-  app.get('/api/packaging/settings', requireTier1Or2, (req, res) => {
+  app.get('/api/packaging/settings', (req, res) => {
     res.json(db.getPackagingSettings());
   });
 
-  app.put('/api/packaging/settings', requireTier1Or2, (req, res) => {
+  app.put('/api/packaging/settings', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const { cover_days } = req.body;
@@ -4670,7 +5336,7 @@ export function createApp() {
   });
 
   // Packaging Reports & Buy-List
-  app.get('/api/packaging/reports/usage', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/reports/usage', (req, res) => {
     try {
       const { month, start_date } = req.query;
       const targetMonth = (month as string) || (start_date ? (start_date as string).slice(0, 7) : new Date().toISOString().slice(0, 7));
@@ -4684,7 +5350,7 @@ export function createApp() {
   });
 
   // Explicit mapping for /api/packaging/report as per prompt
-  app.get('/api/packaging/report', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/report', (req, res) => {
     try {
       const month = req.query.month as string || new Date().toISOString().slice(0, 7);
       const report = db.getPackagingUsageReport({
@@ -4696,7 +5362,7 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/report/close', requireTier1Or2, (req, res) => {
+  app.post('/api/packaging/report/close', (req, res) => {
     try {
       const { month } = req.body;
       if (!month) {
@@ -4714,7 +5380,7 @@ export function createApp() {
     }
   });
 
-  app.get('/api/packaging/buy-list', requireAuth, (req, res) => {
+  app.get('/api/packaging/buy-list', (req, res) => {
     try {
       const { cover_days } = req.query;
       const buyList = db.getPackagingBuyList({
@@ -4727,7 +5393,7 @@ export function createApp() {
   });
 
   // Packaging Purchases
-  app.get('/api/packaging/purchases', requireNotTier4, (req, res) => {
+  app.get('/api/packaging/purchases', (req, res) => {
     try {
       const { from, to, status } = req.query;
       const purchases = db.listPurchases({
@@ -4741,7 +5407,7 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/purchases', requireNotTier4, (req, res) => {
+  app.post('/api/packaging/purchases', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const purchase = db.createPurchase(req.body, actor);
@@ -4752,7 +5418,7 @@ export function createApp() {
     }
   });
 
-  app.put('/api/packaging/purchases/:id', requireNotTier4, (req, res) => {
+  app.put('/api/packaging/purchases/:id', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4764,7 +5430,7 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/purchases/:id/void', requireNotTier4, (req, res) => {
+  app.post('/api/packaging/purchases/:id/void', (req, res) => {
     try {
       const { id } = req.params;
       const { reason } = req.body;
@@ -4781,7 +5447,7 @@ export function createApp() {
   });
 
   // Packaging Adjustments
-  app.post('/api/packaging/adjustments', requireNotTier4, (req, res) => {
+  app.post('/api/packaging/adjustments', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const movement = db.createAdjustment(req.body, actor);
@@ -4792,7 +5458,7 @@ export function createApp() {
     }
   });
 
-  app.post('/api/packaging/movements/:id/reverse', requireNotTier4, (req, res) => {
+  app.post('/api/packaging/movements/:id/reverse', (req, res) => {
     try {
       const { id } = req.params;
       const actor = getAuthenticatedActor(req);
@@ -4805,7 +5471,7 @@ export function createApp() {
   });
 
   // Ledger Invariant Verification
-  app.get('/api/packaging/ledger-check', requireTier1Or2, (req, res) => {
+  app.get('/api/packaging/ledger-check', (req, res) => {
     try {
       const mismatched = db.verifyLedger();
       res.json({ mismatched });

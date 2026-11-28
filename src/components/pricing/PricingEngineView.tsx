@@ -120,7 +120,7 @@ export const PricingEngineView: React.FC = () => {
           title="Pricing Decisions & Actions"
           desc="Weighted-average landed costs, minimum price guardrails, and authorized price review"
         />
-        {can('create_edit_products') && (
+        {can('manage_pricing') && (
           <button
             onClick={() => setShowRuleModal(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-hover)] shadow-2xs cursor-pointer"
@@ -293,7 +293,7 @@ export const PricingEngineView: React.FC = () => {
                     </td>
 
                     <td className="px-4 py-3 text-right">
-                      {s.current_price !== s.suggested_price && can('create_edit_products') ? (
+                      {s.current_price !== s.suggested_price && (can('manage_pricing') || can('edit_product_prices')) ? (
                         <button
                           onClick={() => handleApplyReprice(s)}
                           disabled={applyingProductId === s.product_id}

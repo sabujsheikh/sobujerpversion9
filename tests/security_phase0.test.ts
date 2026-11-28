@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'node:http';
-import { createApp } from '../server';
+import { createApp } from '../server.ts';
 import {
   db,
   MirageDB,
@@ -293,13 +293,37 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
 
   it('6. Mutating handlers ignore spoofed req.body.actor_id / actor_name and record session actor', async () => {
     const seedStaffPw = process.env.INITIAL_SEED_PASSWORD || 'mirage2026';
-    const mgrSession = await loginAs(baseUrl, 'tanvir@mirageperfume.com', seedStaffPw); // usr_mgr
-    const gmSession = await loginAs(baseUrl, 'arif@mirageperfume.com', seedStaffPw); // usr_gm
+    const ownerSession = await loginAs(
+      baseUrl,
+      'sobuj@mirageperfume.com',
+      process.env.INITIAL_OWNER_PASSWORD || 'mirage2026'
+    );
+    const mgrSession = await loginAs(baseUrl, 'tanvir@mirageperfume.com', seedStaffPw); // usr_mgr (sales)
+    const gmSession = await loginAs(baseUrl, 'arif@mirageperfume.com', seedStaffPw); // usr_gm (accountant)
+
+    // Create a Manager-role user to exercise authorized HR & Pricing mutations in Phase 0.5
+    const managerEmail = `phase0mgr_${Date.now()}@mirageperfume.com`;
+    const createManagerRes = await fetch(`${baseUrl}/api/users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession.token}`,
+      },
+      body: JSON.stringify({
+        name: 'Phase0 Manager',
+        email: managerEmail,
+        phone: '01700008888',
+        role_key: 'manager',
+        password: 'ManagerPassword123!',
+      }),
+    });
+    expect(createManagerRes.status).toBe(200);
+    const managerSession = await loginAs(baseUrl, managerEmail, 'ManagerPassword123!');
 
     const firstProduct = Array.from(db.products.values())[0];
     expect(firstProduct).toBeTruthy();
 
-    // 6a. Order creation as usr_mgr with spoofed usr_owner in body
+    // 6a. Order creation as usr_mgr (sales) with spoofed usr_owner in body
     const auditCountBeforeOrder = db.auditLogs.length;
     const orderRes = await fetch(`${baseUrl}/api/orders/create`, {
       method: 'POST',
@@ -331,13 +355,23 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
     }
     expect(createdOrder.id).toBeTruthy();
 
-    // 6b. HR department creation as usr_mgr with spoofed usr_owner in body
+    // 6b. Sales user cannot create HR departments (403); Manager succeeds and records Manager as actor
+    const salesDeptForbidden = await fetch(`${baseUrl}/api/hr/departments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mgrSession.token}`,
+      },
+      body: JSON.stringify({ name: 'Unauthorized Dept' }),
+    });
+    expect(salesDeptForbidden.status).toBe(403);
+
     const auditCountBeforeDept = db.auditLogs.length;
     const deptRes = await fetch(`${baseUrl}/api/hr/departments`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${mgrSession.token}`,
+        Authorization: `Bearer ${managerSession.token}`,
       },
       body: JSON.stringify({
         name: `Security Audit Dept ${Date.now()}`,
@@ -348,9 +382,9 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
     expect(deptRes.status).toBe(200);
     const deptLogs = db.auditLogs.slice(0, db.auditLogs.length - auditCountBeforeDept);
     expect(deptLogs.length).toBeGreaterThan(0);
-    expect(deptLogs.every((l) => l.user_id === mgrSession.user.id && l.user_name === mgrSession.user.name)).toBe(true);
+    expect(deptLogs.every((l) => l.user_id === managerSession.user.id && l.user_name === managerSession.user.name)).toBe(true);
 
-    // 6c. Expense creation as usr_gm with spoofed usr_owner in body
+    // 6c. Expense creation as usr_gm (accountant) with spoofed usr_owner in body
     const expRes = await fetch(`${baseUrl}/api/accounting/expenses`, {
       method: 'POST',
       headers: {
@@ -372,13 +406,27 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
     expect(createdExp.created_by).toBe(gmSession.user.id);
     expect(createdExp.created_by_name).toBe(gmSession.user.name);
 
-    // 6d. Pricing competitor price logging as usr_gm with spoofed usr_owner in body
+    // 6d. Accountant user cannot log competitor pricing (403); Manager succeeds and records Manager as actor
+    const accPricingForbidden = await fetch(`${baseUrl}/api/pricing/competitors`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${gmSession.token}`,
+      },
+      body: JSON.stringify({
+        product_id: firstProduct.id,
+        competitor_name: 'Competitor X',
+        competitor_price: firstProduct.selling_price + 100,
+      }),
+    });
+    expect(accPricingForbidden.status).toBe(403);
+
     const auditCountBeforePricing = db.auditLogs.length;
     const compRes = await fetch(`${baseUrl}/api/pricing/competitors`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${gmSession.token}`,
+        Authorization: `Bearer ${managerSession.token}`,
       },
       body: JSON.stringify({
         product_id: firstProduct.id,
@@ -391,7 +439,7 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
     expect(compRes.status).toBe(200);
     const pricingLogs = db.auditLogs.slice(0, db.auditLogs.length - auditCountBeforePricing);
     expect(pricingLogs.length).toBeGreaterThan(0);
-    expect(pricingLogs.every((l) => l.user_id === gmSession.user.id && l.user_name === gmSession.user.name)).toBe(true);
+    expect(pricingLogs.every((l) => l.user_id === managerSession.user.id && l.user_name === managerSession.user.name)).toBe(true);
   });
 
   it('7. Production startup checks fail when APP_ENCRYPTION_KEY or INITIAL_OWNER_PASSWORD is missing and succeed when set', () => {

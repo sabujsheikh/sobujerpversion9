@@ -91,7 +91,7 @@ export const MarketIntelligenceView: React.FC = () => {
           title="Competitor Data & Observations"
           desc="Competitor price tracking, market price observations, and product matching"
         />
-        {can('create_edit_products') && (
+        {can('manage_pricing') && (
           <button
             onClick={() => setShowCompModal(true)}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-[var(--accent)] text-white hover:opacity-90 shadow-2xs cursor-pointer"
@@ -246,7 +246,7 @@ export const MarketIntelligenceView: React.FC = () => {
                       </td>
 
                       <td className="px-4 py-3 text-right">
-                        {can('create_edit_products') && (
+                        {can('manage_pricing') && (
                           <button
                             onClick={() => deleteCompetitorPrice(cp.id)}
                             className="p-1.5 text-[var(--status-red)] hover:bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] rounded transition-colors cursor-pointer"

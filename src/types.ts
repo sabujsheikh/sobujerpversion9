@@ -5,6 +5,8 @@
 
 export type UserRoleTier = 1 | 2 | 3 | 4;
 export type UserTier = 'owner' | 'general_manager' | 'manager' | 'packing_staff';
+export type RoleKey = 'owner' | 'manager' | 'accountant' | 'sales' | 'packing' | 'inventory';
+export type PermissionOverride = 'allow' | 'deny';
 
 export type Capability =
   | 'view_sales_orders'
@@ -14,6 +16,10 @@ export type Capability =
   | 'view_salary_data'
   | 'create_edit_orders'
   | 'cancel_orders'
+  | 'delete_orders'
+  | 'record_order_payment'
+  | 'process_returns'
+  | 'manage_cashier_closing'
   | 'pack_orders'
   | 'dispatch_orders'
   | 'edit_product_prices'
@@ -21,15 +27,31 @@ export type Capability =
   | 'receive_stock'
   | 'transfer_stock'
   | 'adjust_stock'
-  | 'view_accounts'
-  | 'manage_accounts'
-  | 'manage_users'
+  | 'view_inventory_reports'
+  | 'view_packaging'
+  | 'manage_packaging'
+  | 'manage_packaging_rules'
+  | 'view_purchasing'
   | 'manage_purchases'
   | 'manage_suppliers'
-  | 'manage_accounting'
   | 'receive_inventory'
+  | 'view_courier'
+  | 'manage_courier'
+  | 'reconcile_courier'
+  | 'view_pricing'
+  | 'manage_pricing'
+  | 'manage_campaigns'
+  | 'view_customers'
+  | 'manage_customers'
+  | 'view_accounts'
+  | 'manage_accounts'
+  | 'manage_accounting'
+  | 'manage_users'
   | 'system_settings'
   | 'view_audit_log'
+  | 'view_approvals'
+  | 'manage_approvals'
+  | 'view_reports'
   | 'view_hr_module'
   | 'manage_hr'
   | 'manage_payroll'
@@ -48,6 +70,7 @@ export type Capability =
   | 'manage_payment_email_sync';
 
 export type PermissionToggle = Capability;
+export type PermissionOverrideMap = Partial<Record<Capability, PermissionOverride>>;
 
 export interface User {
   id: string;
@@ -58,6 +81,7 @@ export interface User {
   password?: string;
   tier: UserRoleTier;
   role: string;
+  role_key?: RoleKey;
   active: boolean;
   totp_enabled?: boolean;
   two_factor_enabled?: boolean;
@@ -65,7 +89,9 @@ export interface User {
   backup_codes?: string[];
   last_login_at?: string;
   capabilities: Capability[];
+  effective_capabilities?: Capability[];
   toggles: Record<string, boolean>;
+  permission_overrides?: PermissionOverrideMap;
   created_at: string;
 }
 
