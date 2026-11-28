@@ -125,9 +125,6 @@ export const StockReportView: React.FC = () => {
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
-      if (currentUser?.id) {
-        headers['x-authenticated-user-id'] = currentUser.id;
-      }
 
       const res = await fetch(`/api/reports/stock?${params.toString()}`, { headers });
       if (!res.ok) {

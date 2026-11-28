@@ -78,21 +78,51 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   }, []);
 
+  // Listen for global 401 unauthorized events from central fetch interceptor
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      try {
+        localStorage.removeItem(TOKEN_KEY);
+      } catch {
+        // ignore
+      }
+      setSessionToken(null);
+      setCurrentUser(null);
+      setUsers([]);
+    };
+
+    window.addEventListener('mirage:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('mirage:unauthorized', handleUnauthorized);
+    };
+  }, []);
+
   // Validate session on mount
   useEffect(() => {
     let isMounted = true;
     const initAuth = async () => {
       setIsLoading(true);
+      let isValid = false;
       if (sessionToken) {
-        const isValid = await verifySession(sessionToken);
+        isValid = await verifySession(sessionToken);
         if (!isValid && isMounted) {
-          localStorage.removeItem(TOKEN_KEY);
+          try {
+            localStorage.removeItem(TOKEN_KEY);
+          } catch {
+            // ignore
+          }
           setSessionToken(null);
           setCurrentUser(null);
+          setUsers([]);
         }
+      } else if (isMounted) {
+        setCurrentUser(null);
+        setUsers([]);
+      }
+      if (isMounted && isValid) {
+        await fetchUsers();
       }
       if (isMounted) {
-        await fetchUsers();
         setIsLoading(false);
       }
     };
@@ -183,12 +213,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setSessionToken(null);
     setCurrentUser(null);
+    setUsers([]);
     try {
       localStorage.removeItem(TOKEN_KEY);
     } catch {}
   };
 
-  const tier: UserRoleTier = currentUser?.tier || 1;
+  const tier: UserRoleTier = currentUser?.tier || 4;
 
   const can = (capability: Capability): boolean => {
     if (!currentUser) return false;
@@ -289,8 +320,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
         body: JSON.stringify({
           toggles,
-          actor_id: currentUser?.id,
-          actor_name: currentUser?.name,
         }),
       });
       if (res.ok) {
@@ -338,8 +367,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
         body: JSON.stringify({
           ...data,
-          actor_id: currentUser?.id,
-          actor_name: currentUser?.name,
         }),
       });
       if (res.ok) {

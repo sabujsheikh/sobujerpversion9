@@ -65,13 +65,9 @@ export const ExpensesView: React.FC = () => {
     const headers: Record<string, string> = {};
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
-      headers['x-session-token'] = token;
-    }
-    if (currentUser?.id) {
-      headers['x-authenticated-user-id'] = currentUser.id;
     }
     return headers;
-  }, [sessionToken, currentUser]);
+  }, [sessionToken]);
 
   const loadAuxiliaryData = useCallback(async () => {
     try {

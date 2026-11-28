@@ -167,7 +167,7 @@ export interface AppContextType {
   verifyAndEnable2FA: (data: any) => Promise<User>;
   disable2FA: (userId: string) => Promise<User>;
   createBackup: () => Promise<BackupSnapshot>;
-  downloadBackup: (id: string) => void;
+  downloadBackup: (id: string) => Promise<void>;
   restoreBackup: (snapshotData: any) => Promise<any>;
   updateSecuritySettings: (data: Partial<SecuritySettings>) => Promise<SecuritySettings>;
   fetchSystemHealth: () => Promise<SystemHealthStatus>;
@@ -315,13 +315,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const headers: Record<string, string> = {};
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
-      headers['x-session-token'] = token;
-    }
-    if (currentUser?.id) {
-      headers['x-authenticated-user-id'] = currentUser.id;
     }
     return headers;
-  }, [sessionToken, currentUser]);
+  }, [sessionToken]);
 
   const authFetch = useCallback(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const authHeaders = getAuthHeaders();
@@ -333,6 +329,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [getAuthHeaders]);
 
   const fetchAllData = useCallback(async () => {
+    if (!sessionToken || !currentUser?.id) {
+      setIsLoading(false);
+      setIsInitialized(true);
+      return;
+    }
     try {
       const authH = getAuthHeaders();
       const safeFetch = (url: string) =>
@@ -484,39 +485,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsLoading(false);
       setIsInitialized(true);
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, sessionToken, currentUser?.id]);
 
 
 
 
   useEffect(() => {
-    fetchAllData();
+    if (sessionToken && currentUser?.id) {
+      fetchAllData();
+    } else {
+      setIsLoading(false);
+      setIsInitialized(true);
+    }
   }, [fetchAllData, sessionToken, currentUser?.id]);
 
   useEffect(() => {
-
-    // SSE connection for immediate real-time packing & new order broadcasts
-    let eventSource: EventSource | null = null;
-    try {
-      eventSource = new EventSource('/api/events');
-      eventSource.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data);
-          if (parsed.type === 'order_created') {
-            sound.playNewOrderAlert();
-            fetchAllData();
-          } else if (parsed.type === 'order_packed' || parsed.type === 'order_dispatched' || parsed.type === 'price_updated') {
-            // price_updated: refresh so the notification bell badge + product
-            // highlight appear promptly (Point 3.2) \u2014 no sound for price changes.
-            fetchAllData();
-          }
-        } catch (e) {
-          // ignore parse errors
-        }
-      };
-    } catch (e) {
-      console.warn('SSE connection not available, falling back to polling');
+    if (!sessionToken || !currentUser?.id) {
+      return;
     }
+
+    let isDisposed = false;
+    let eventSource: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connectSse = async () => {
+      if (isDisposed) return;
+      try {
+        const ticketRes = await fetch('/api/events/ticket', { method: 'POST' });
+        if (!ticketRes.ok || isDisposed) return;
+        const { ticket } = await ticketRes.json();
+        if (!ticket || isDisposed) return;
+
+        eventSource = new EventSource(`/api/events?ticket=${encodeURIComponent(ticket)}`);
+        eventSource.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            if (parsed.type === 'order_created') {
+              sound.playNewOrderAlert();
+              fetchAllData();
+            } else if (parsed.type === 'order_packed' || parsed.type === 'order_dispatched' || parsed.type === 'price_updated') {
+              // price_updated: refresh so the notification bell badge + product
+              // highlight appear promptly (Point 3.2) — no sound for price changes.
+              fetchAllData();
+            }
+          } catch {
+            // ignore parse errors
+          }
+        };
+        eventSource.onerror = () => {
+          if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+          }
+          if (!isDisposed && !reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              connectSse();
+            }, 5000);
+          }
+        };
+      } catch {
+        // ignore and rely on polling fallback
+      }
+    };
+
+    connectSse();
 
     // Polling interval fallback (Section 4: 10-15 seconds)
     const interval = setInterval(() => {
@@ -527,11 +560,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('focus', handleFocus);
 
     return () => {
+      isDisposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (eventSource) eventSource.close();
       clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [fetchAllData]);
+  }, [fetchAllData, sessionToken, currentUser?.id]);
 
   const parseMessenger = async (rawText: string) => {
     const res = await fetch('/api/orders/parse-messenger', {
@@ -554,7 +589,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch('/api/orders/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -574,7 +609,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch(`/api/orders/${orderId}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -589,7 +624,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const movePreOrderToToday = async (orderId: string): Promise<Order> => {
     const res = await fetch(`/api/orders/${orderId}/move-to-today`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
     });
     if (!res.ok) {
       const err = await res.json();
@@ -603,7 +638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkMovePreOrdersToToday = async (orderIds: string[]): Promise<{ moved_count: number; failed_count: number; errors: string[] }> => {
     const res = await fetch('/api/orders/bulk-move-to-today', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_ids: orderIds }),
     });
     if (!res.ok) {
@@ -618,7 +653,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelOrder = async (orderId: string, reason: string): Promise<Order> => {
     const res = await fetch(`/api/orders/${orderId}/cancel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
     });
     if (!res.ok) {
@@ -638,7 +673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch('/api/inventory/receive', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -658,7 +693,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch('/api/inventory/opening-stock', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -676,7 +711,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch('/api/accounting/opening-balance', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -694,7 +729,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const res = await fetch('/api/inventory/transfer', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -734,15 +769,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tracking_code: trackingCode,
       actual_charge: actualCharge,
       force_steadfast: true,
-      actor_id: currentUser?.id || 'usr_owner',
-      actor_name: currentUser?.name || 'Staff',
     };
     const res = await fetch(`/api/orders/${orderId}/book-courier`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(),
-        'x-authenticated-user-id': currentUser?.id || 'usr_owner',
       },
       body: JSON.stringify(payload),
     });
@@ -769,7 +801,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': currentUser?.id || '',
       },
       body: JSON.stringify(data),
     });
@@ -783,14 +814,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const recordLabelPrinted = async (orderId: string): Promise<Order> => {
-    const payload = {
-      actor_id: currentUser?.id || 'system',
-      actor_name: currentUser?.name || 'Staff',
-    };
     const res = await fetch(`/api/orders/${orderId}/label-printed`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
     if (!res.ok) {
       const err = await res.json();
@@ -802,15 +829,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const verifyTrackingBarcode = async (orderId: string, scannedBarcode: string): Promise<Order> => {
-    const payload = {
-      scanned_barcode: scannedBarcode,
-      actor_id: currentUser?.id || 'system',
-      actor_name: currentUser?.name || 'Staff',
-    };
     const res = await fetch(`/api/orders/${orderId}/verify-tracking`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scanned_barcode: scannedBarcode }),
     });
     if (!res.ok) {
       const err = await res.json();
@@ -822,14 +844,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const dispatchOrder = async (orderId: string): Promise<Order> => {
-    const payload = {
-      actor_id: currentUser?.id || 'system',
-      actor_name: currentUser?.name || 'Staff',
-    };
     const res = await fetch(`/api/orders/${orderId}/dispatch`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-authenticated-user-id': currentUser?.id || '' },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
     if (!res.ok) {
       const err = await res.json();
@@ -1018,15 +1036,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const reverseJournalEntry = async (id: string, reason: string): Promise<JournalEntry> => {
-    const payload = {
-      reason,
-      actor_id: currentUser?.id || 'usr_owner',
-      actor_name: currentUser?.name || 'Staff',
-    };
     const res = await fetch(`/api/accounting/journal/${id}/reverse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ reason }),
     });
     if (!res.ok) {
       const err = await res.json();
@@ -2273,13 +2286,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return snapshot;
   };
 
-  const downloadBackup = (id: string) => {
+  const downloadBackup = async (id: string) => {
+    const res = await fetch(`/api/backups/${encodeURIComponent(id)}/download`);
+    if (!res.ok) {
+      throw new Error('Failed to download backup');
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = `/api/backups/${id}/download`;
+    link.href = objectUrl;
     link.download = `mirage_backup_${id}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(objectUrl);
   };
 
   const restoreBackup = async (snapshotData: any): Promise<any> => {
@@ -2339,7 +2359,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const res = await fetch(`/api/orders/${orderId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor_id: currentUser?.id || 'usr_owner', actor_name: currentUser?.name || 'Staff' }),
+      body: JSON.stringify({}),
     });
     if (!res.ok) throw new Error((await res.json()).error || 'Delete failed');
     setOrders(prev => prev.filter(o => o.id !== orderId));
@@ -2349,7 +2369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const res = await fetch('/api/orders/bulk-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ order_ids: orderIds, actor_id: currentUser?.id || 'usr_owner', actor_name: currentUser?.name || 'Staff' }),
+      body: JSON.stringify({ order_ids: orderIds }),
     });
     if (!res.ok) throw new Error((await res.json()).error || 'Bulk delete failed');
     setOrders(prev => prev.filter(o => !orderIds.includes(o.id)));

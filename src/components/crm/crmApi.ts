@@ -30,7 +30,6 @@ function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<strin
   const headers: Record<string, string> = { ...extraHeaders };
   if (token) {
     headers["Authorization"] = "Bearer " + token;
-    headers["x-session-token"] = token;
   }
   return headers;
 }
@@ -76,12 +75,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createLead(data: Partial<Lead>, actorId = 'usr_owner', _actorName?: string): Promise<Lead> {
+  async createLead(data: Partial<Lead>, _actorId?: string, _actorName?: string): Promise<Lead> {
     const res = await apiFetch('/api/crm/leads', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -89,12 +87,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateLead(id: string, updates: Partial<Lead>, actorId = 'usr_owner', _actorName?: string): Promise<Lead> {
+  async updateLead(id: string, updates: Partial<Lead>, _actorId?: string, _actorName?: string): Promise<Lead> {
     const res = await apiFetch(`/api/crm/leads/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });
@@ -106,14 +103,13 @@ export const crmApi = {
     id: string,
     stage: LeadStage,
     lost_reason?: string,
-    actorId = 'usr_owner',
+    _actorId?: string,
     _actorName?: string
   ): Promise<Lead> {
     const res = await apiFetch(`/api/crm/leads/${id}/stage`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ stage, lost_reason }),
     });
@@ -124,14 +120,13 @@ export const crmApi = {
   async convertLeadToOrder(
     leadId: string,
     orderPayload: any,
-    actorId = 'usr_owner',
+    _actorId?: string,
     _actorName?: string
   ): Promise<{ order: any; lead: Lead }> {
     const res = await apiFetch(`/api/crm/leads/${leadId}/convert`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(orderPayload),
     });
@@ -152,14 +147,13 @@ export const crmApi = {
 
   async logInteraction(
     data: Partial<CRMInteraction>,
-    actorId = 'usr_owner',
+    _actorId?: string,
     _actorName?: string
   ): Promise<CRMInteraction> {
     const res = await apiFetch('/api/crm/interactions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -187,12 +181,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createTask(data: Partial<CRMTask>, actorId = 'usr_owner'): Promise<CRMTask> {
+  async createTask(data: Partial<CRMTask>, _actorId?: string): Promise<CRMTask> {
     const res = await apiFetch('/api/crm/tasks', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -200,12 +193,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateTask(id: string, updates: Partial<CRMTask>, actorId = 'usr_owner'): Promise<CRMTask> {
+  async updateTask(id: string, updates: Partial<CRMTask>, _actorId?: string): Promise<CRMTask> {
     const res = await apiFetch(`/api/crm/tasks/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });
@@ -213,12 +205,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async completeTask(id: string, notes?: string, actorId = 'usr_owner'): Promise<CRMTask> {
+  async completeTask(id: string, notes?: string, _actorId?: string): Promise<CRMTask> {
     const res = await apiFetch(`/api/crm/tasks/${id}/complete`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ notes }),
     });
@@ -226,12 +217,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async snoozeTask(id: string, snoozed_until: string, actorId = 'usr_owner'): Promise<CRMTask> {
+  async snoozeTask(id: string, snoozed_until: string, _actorId?: string): Promise<CRMTask> {
     const res = await apiFetch(`/api/crm/tasks/${id}/snooze`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ snoozed_until }),
     });
@@ -256,13 +246,12 @@ export const crmApi = {
     customerId: string,
     status: CustomerLifecycleStatus,
     reason: string,
-    actorId = 'usr_owner'
+    _actorId?: string
   ): Promise<CustomerLifecycleRecord> {
     const res = await apiFetch(`/api/crm/customers/${customerId}/lifecycle/override`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ status, reason }),
     });
@@ -270,12 +259,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async clearLifecycleOverride(customerId: string, actorId = 'usr_owner'): Promise<CustomerLifecycleRecord> {
+  async clearLifecycleOverride(customerId: string, _actorId?: string): Promise<CustomerLifecycleRecord> {
     const res = await apiFetch(`/api/crm/customers/${customerId}/lifecycle/clear`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
     });
     if (!res.ok) throw new Error(await res.text());
@@ -291,13 +279,12 @@ export const crmApi = {
   async updatePreferences(
     customerId: string,
     data: Partial<CustomerPreferences>,
-    actorId = 'usr_owner'
+    _actorId?: string
   ): Promise<CustomerPreferences> {
     const res = await apiFetch(`/api/crm/customers/${customerId}/preferences`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -312,12 +299,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createTag(name: string, color: string, actorId = 'usr_owner', _actorName?: string): Promise<CRMTag> {
+  async createTag(name: string, color: string, _actorId?: string, _actorName?: string): Promise<CRMTag> {
     const res = await apiFetch('/api/crm/tags', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ name, color }),
     });
@@ -325,12 +311,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async addTagToCustomer(customerId: string, tag_id: string, actorId = 'usr_owner') {
+  async addTagToCustomer(customerId: string, tag_id: string, _actorId?: string) {
     const res = await apiFetch(`/api/crm/customers/${customerId}/tags`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ tag_id }),
     });
@@ -338,23 +323,19 @@ export const crmApi = {
     return res.json();
   },
 
-  async removeTagFromCustomer(customerId: string, tag_id: string, actorId = 'usr_owner') {
+  async removeTagFromCustomer(customerId: string, tag_id: string, _actorId?: string) {
     const res = await apiFetch(`/api/crm/customers/${customerId}/tags/${tag_id}`, {
       method: 'DELETE',
-      headers: {
-        'x-authenticated-user-id': actorId,
-      },
     });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   },
 
-  async bulkTagCustomers(customer_ids: string[], tag_ids: string[], actorId = 'usr_owner') {
+  async bulkTagCustomers(customer_ids: string[], tag_ids: string[], _actorId?: string) {
     const res = await apiFetch('/api/crm/customers/bulk-tag', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ customer_ids, tag_ids }),
     });
@@ -394,12 +375,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createTicket(data: Partial<CRMTicket>, actorId = 'usr_owner', _actorName?: string): Promise<CRMTicket> {
+  async createTicket(data: Partial<CRMTicket>, _actorId?: string, _actorName?: string): Promise<CRMTicket> {
     const res = await apiFetch('/api/crm/tickets', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -407,12 +387,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateTicket(id: string, updates: Partial<CRMTicket>, actorId = 'usr_owner'): Promise<CRMTicket> {
+  async updateTicket(id: string, updates: Partial<CRMTicket>, _actorId?: string): Promise<CRMTicket> {
     const res = await apiFetch(`/api/crm/tickets/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });
@@ -420,12 +399,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async resolveTicket(id: string, resolution_notes: string, actorId = 'usr_owner'): Promise<CRMTicket> {
+  async resolveTicket(id: string, resolution_notes: string, _actorId?: string): Promise<CRMTicket> {
     const res = await apiFetch(`/api/crm/tickets/${id}/resolve`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify({ resolution_notes }),
     });
@@ -441,12 +419,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async recordFeedback(data: Partial<CRMFeedback>, actorId = 'usr_owner'): Promise<CRMFeedback> {
+  async recordFeedback(data: Partial<CRMFeedback>, _actorId?: string): Promise<CRMFeedback> {
     const res = await apiFetch('/api/crm/feedback', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -454,8 +431,8 @@ export const crmApi = {
     return res.json();
   },
 
-  async submitFeedback(data: Partial<CRMFeedback>, actorId = 'usr_owner'): Promise<CRMFeedback> {
-    return this.recordFeedback(data, actorId);
+  async submitFeedback(data: Partial<CRMFeedback>, _actorId?: string): Promise<CRMFeedback> {
+    return this.recordFeedback(data, _actorId);
   },
 
   // Special Dates
@@ -472,12 +449,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async addSpecialDate(data: Partial<SpecialDate>, actorId = 'usr_owner'): Promise<SpecialDate> {
+  async addSpecialDate(data: Partial<SpecialDate>, _actorId?: string): Promise<SpecialDate> {
     const res = await apiFetch('/api/crm/special-dates', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -485,10 +461,9 @@ export const crmApi = {
     return res.json();
   },
 
-  async deleteSpecialDate(id: string, actorId = 'usr_owner'): Promise<{ success: boolean }> {
+  async deleteSpecialDate(id: string, _actorId?: string): Promise<{ success: boolean }> {
     const res = await apiFetch(`/api/crm/special-dates/${id}`, {
       method: 'DELETE',
-      headers: { 'x-authenticated-user-id': actorId },
     });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
@@ -501,12 +476,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createOpportunity(data: Partial<Opportunity>, actorId = 'usr_owner', _actorName?: string): Promise<Opportunity> {
+  async createOpportunity(data: Partial<Opportunity>, _actorId?: string, _actorName?: string): Promise<Opportunity> {
     const res = await apiFetch('/api/crm/opportunities', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -514,12 +488,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateOpportunity(id: string, updates: Partial<Opportunity>, actorId = 'usr_owner'): Promise<Opportunity> {
+  async updateOpportunity(id: string, updates: Partial<Opportunity>, _actorId?: string): Promise<Opportunity> {
     const res = await apiFetch(`/api/crm/opportunities/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });
@@ -534,12 +507,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async createCampaign(data: Partial<CRMCampaign>, actorId = 'usr_owner'): Promise<CRMCampaign> {
+  async createCampaign(data: Partial<CRMCampaign>, _actorId?: string): Promise<CRMCampaign> {
     const res = await apiFetch('/api/crm/campaigns', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(data),
     });
@@ -547,12 +519,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateCampaign(id: string, updates: Partial<CRMCampaign>, actorId = 'usr_owner'): Promise<CRMCampaign> {
+  async updateCampaign(id: string, updates: Partial<CRMCampaign>, _actorId?: string): Promise<CRMCampaign> {
     const res = await apiFetch(`/api/crm/campaigns/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });
@@ -574,12 +545,11 @@ export const crmApi = {
     return res.json();
   },
 
-  async updateAutomation(id: string, updates: Partial<CRMAutomationRule>, actorId = 'usr_owner'): Promise<CRMAutomationRule> {
+  async updateAutomation(id: string, updates: Partial<CRMAutomationRule>, _actorId?: string): Promise<CRMAutomationRule> {
     const res = await apiFetch(`/api/crm/automations/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'x-authenticated-user-id': actorId,
       },
       body: JSON.stringify(updates),
     });

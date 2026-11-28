@@ -270,7 +270,6 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         method,
         headers: {
           'Content-Type': 'application/json',
-          'x-authenticated-user-id': currentUser?.id || '',
         },
         body: JSON.stringify(payload),
       });
@@ -343,7 +342,6 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-authenticated-user-id': currentUser?.id || '',
           },
           body: JSON.stringify(payload),
         });
@@ -362,7 +360,6 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-authenticated-user-id': currentUser?.id || '',
         },
         body: JSON.stringify({
           deposit_account_id: depositAccountId,
@@ -394,7 +391,6 @@ export const CourierSettlementBatchesTab: React.FC = () => {
     try {
       const res = await fetch(`/api/courier/settlement-batches/${batchId}`, {
         method: 'DELETE',
-        headers: { 'x-authenticated-user-id': currentUser?.id || '' },
       });
       if (res.ok) {
         await fetchBatches();

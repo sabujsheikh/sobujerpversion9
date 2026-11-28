@@ -139,7 +139,6 @@ export const SalesPaymentsAccountingView: React.FC = () => {
         const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
         const q = buildQueryParams();
         const res = await fetch(`/api/accounting/financial-feed-aggregated?${q}`, { headers });
@@ -165,7 +164,6 @@ export const SalesPaymentsAccountingView: React.FC = () => {
       const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
       const q = buildQueryParams();
       const res = await fetch(`/api/accounting/financial-transactions?${q}`, { headers });

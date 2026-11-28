@@ -115,9 +115,6 @@ export const ProductStockHistoryView: React.FC<ProductStockHistoryViewProps> = (
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
-      if (currentUser?.id) {
-        headers['x-authenticated-user-id'] = currentUser.id;
-      }
 
       const res = await fetch(`/api/reports/stock/${selectedProductId}/history?${params.toString()}`, { headers });
       if (!res.ok) {

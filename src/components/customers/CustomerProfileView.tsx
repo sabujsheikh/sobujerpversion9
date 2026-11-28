@@ -66,7 +66,6 @@ export const CustomerProfileView: React.FC = () => {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
-      if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
       const res = await fetch(`/api/customers/${customer.id}/type`, {
         method: 'PUT',
@@ -95,7 +94,6 @@ export const CustomerProfileView: React.FC = () => {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
-      if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
       const res = await fetch(`/api/customers/${customer.id}/rating`, {
         method: 'PUT',

@@ -2,9 +2,10 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
-import { db, hashPassword, verifyPassword } from './server/db';
+import { db, hashPassword, verifyPassword, validateStartupSecurityEnv } from './server/db';
 import { courierService } from './server/courierService';
 import { hrService } from './server/hrService';
 import { crmService } from './server/crmService';
@@ -28,18 +29,48 @@ function timingSafeEqual(a: string, b: string): boolean {
   }
 }
 
-async function startServer() {
+export type SafeUser = Omit<User, 'password' | 'two_factor_secret' | 'backup_codes'>;
+
+export function sanitizeUser(user: User): SafeUser {
+  const { password: _password, two_factor_secret: _twoFactorSecret, backup_codes: _backupCodes, ...safeUser } = user;
+  return safeUser;
+}
+
+function extractBearerOrSessionToken(req: express.Request): string {
+  const authHeader = req.headers['authorization'];
+  const bearerToken =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  return bearerToken || String(req.headers['x-session-token'] || '').trim();
+}
+
+export function createApp() {
+  validateStartupSecurityEnv();
   const app = express();
-  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
   const sseClients = new Map<string, express.Response>();
+  const sseTickets = new Map<string, { sessionToken: string; userId: string; expiresAt: number }>();
 
-  const broadcastEvent = (type: string, data: any) => {
-    const payload = `data: ${JSON.stringify({ type, data, timestamp: new Date().toISOString() })}\n\n`;
+  const pruneExpiredSseTickets = () => {
+    const now = Date.now();
+    for (const [ticket, entry] of sseTickets.entries()) {
+      if (entry.expiresAt <= now) {
+        sseTickets.delete(ticket);
+      }
+    }
+  };
+
+  // SSE broadcasts only non-sensitive invalidation signals (no PII, financial, or credential payloads).
+  const broadcastEvent = (type: string, data?: any) => {
+    const entityId = data && typeof data === 'object' ? (data.id ?? data.product_id ?? undefined) : undefined;
+    const payload = `data: ${JSON.stringify({
+      type,
+      ...(entityId !== undefined ? { entity_id: entityId } : {}),
+      timestamp: new Date().toISOString(),
+    })}\n\n`;
     for (const [clientId, res] of sseClients.entries()) {
       try {
         res.write(payload);
-      } catch (err) {
+      } catch (_err) {
         sseClients.delete(clientId);
       }
     }
@@ -47,36 +78,79 @@ async function startServer() {
 
   app.use(express.json({ limit: '10mb' }));
 
-  // Resolve active authenticated user from Bearer token, session header, or fallback dev header
+  // Resolve active authenticated user strictly from verified session token (no spoofable header or default Owner fallback)
   const getAuthenticatedUser = (req: express.Request): User | null => {
-    const authHeader = req.headers['authorization'];
-    const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const sessionToken = bearerToken || String(req.headers['x-session-token'] || '').trim();
-
-    if (sessionToken) {
-      const { valid, user } = db.validateSession(sessionToken);
-      if (valid && user) return user;
+    const cachedUser = (req as any).user as User | undefined;
+    if (cachedUser && cachedUser.active) {
+      return cachedUser;
     }
 
-    const fallbackUserId = String(req.headers['x-authenticated-user-id'] || '').trim();
-    if (fallbackUserId) {
-      const user = db.users.get(fallbackUserId);
-      if (user && user.active) return user;
+    const sessionToken = extractBearerOrSessionToken(req);
+    if (!sessionToken) return null;
+
+    const { valid, user } = db.validateSession(sessionToken);
+    if (valid && user && user.active) {
+      (req as any).user = user;
+      return user;
     }
-
-    // Internal ERP fallback: default to active owner for operational endpoints if not set
-    const defaultOwner = db.users.get('usr_owner') || Array.from(db.users.values()).find((u) => u.active);
-    if (defaultOwner) return defaultOwner;
-
     return null;
   };
 
-  // Resolve order-operation attribution from the active app user.
-  const getAuthenticatedActor = (req: express.Request): { id: string; name: string; tier: number } => {
+  // Resolve operation attribution strictly from the verified session user.
+  const getAuthenticatedActor = (req: express.Request): { id: string; name: string; tier: number; capabilities: Capability[] } => {
     const user = getAuthenticatedUser(req);
     if (!user) throw new Error('Authenticated user is required');
-    return { id: user.id, name: user.name, tier: user.tier };
+    return {
+      id: user.id,
+      name: user.name,
+      tier: user.tier,
+      capabilities: Array.isArray(user.capabilities) ? user.capabilities : [],
+    };
   };
+
+  // Global /api authentication middleware with explicit allowlist
+  app.use('/api', (req, res, next) => {
+    // Allowlisted public / self-authenticated endpoints
+    if (req.method === 'GET' && req.path === '/health') return next();
+    if (req.method === 'POST' && req.path === '/auth/login') return next();
+    if (req.method === 'POST' && req.path === '/webhooks/steadfast') return next();
+
+    // Payment Inbox router enforces its own strict session middleware + audit logging
+    if (
+      req.path === '/payment-inbox' ||
+      req.path.startsWith('/payment-inbox/') ||
+      req.path === '/integrations/payment-email' ||
+      req.path.startsWith('/integrations/payment-email/')
+    ) {
+      return next();
+    }
+
+    // EventSource cannot set Authorization headers; support short-lived single-use tickets alongside Bearer auth
+    if (req.method === 'GET' && req.path === '/events') {
+      pruneExpiredSseTickets();
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+      if (ticket) {
+        const entry = sseTickets.get(ticket);
+        sseTickets.delete(ticket); // single-use
+        if (entry && entry.expiresAt > Date.now()) {
+          const { valid, user } = db.validateSession(entry.sessionToken);
+          if (valid && user && user.active && user.id === entry.userId) {
+            (req as any).user = user;
+            return next();
+          }
+        }
+      }
+      const headerUser = getAuthenticatedUser(req);
+      if (headerUser) return next();
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    next();
+  });
 
   // RBAC Permission Middlewares (Section 19, 20)
   const requireAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -189,8 +263,8 @@ async function startServer() {
         return res.status(401).json({ error: 'Invalid credentials. User not found.' });
       }
 
-      // Verify password
-      const isPasswordValid = verifyPassword(password, foundUser.password || hashPassword('mirage2026'));
+      // Verify password (never fall back to a hardcoded password when stored hash is missing)
+      const isPasswordValid = foundUser.password ? verifyPassword(password, foundUser.password) : false;
       if (!isPasswordValid) {
         const lockStatus = db.recordLoginAttempt(attemptKey, false);
         if (lockStatus.locked) {
@@ -208,10 +282,9 @@ async function startServer() {
       const token = db.createSession(foundUser.id, ip, req.headers['user-agent']);
       db.logAudit(foundUser.id, foundUser.name, 'user_login', 'auth', foundUser.id, `User logged in from ${ip}`);
 
-      const { password: _p, ...safeUser } = foundUser;
       res.json({
         token,
-        user: safeUser,
+        user: sanitizeUser(foundUser),
         expires_in_minutes: db.securitySettings.session_timeout_minutes || 30,
       });
     } catch (err: any) {
@@ -240,8 +313,7 @@ async function startServer() {
       if (!user) {
         return res.status(401).json({ error: 'Unauthorized or session expired', authenticated: false });
       }
-      const { password: _p, ...safeUser } = user;
-      res.json({ authenticated: true, user: safeUser });
+      res.json({ authenticated: true, user: sanitizeUser(user) });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -249,12 +321,16 @@ async function startServer() {
 
   // 2. Auth & Current User / Users
   app.get('/api/users', (req, res) => {
-    res.json(Array.from(db.users.values()));
+    res.json(Array.from(db.users.values()).map(sanitizeUser));
   });
 
   app.post('/api/users', (req, res) => {
     try {
-      const { name, email, phone, tier, role, capabilities, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      if (actor.tier !== 1 && !actor.capabilities.includes('manage_users')) {
+        return res.status(403).json({ error: 'Access denied: Manage Users permission required.' });
+      }
+      const { name, email, phone, tier, role, capabilities, password } = req.body;
       if (!name || !email || !tier) {
         return res.status(400).json({ error: 'Name, email, and tier are required' });
       }
@@ -262,12 +338,16 @@ async function startServer() {
       const id = `usr_${Date.now()}`;
       const numericTier: UserRoleTier = (typeof tier === 'number' && [1, 2, 3, 4].includes(tier)) ? (tier as UserRoleTier) : 3;
       const roleName = role || (numericTier === 1 ? 'Owner' : numericTier === 2 ? 'Accountant' : numericTier === 3 ? 'Showroom & Sales' : 'Packing Team');
+      const rawPassword = typeof password === 'string' && password.trim()
+        ? password.trim()
+        : crypto.randomBytes(16).toString('hex');
 
       const newUser: User = {
         id,
         name,
         email,
         phone: phone || '',
+        password: hashPassword(rawPassword),
         tier: numericTier,
         role: roleName,
         active: true,
@@ -277,9 +357,9 @@ async function startServer() {
       };
 
       db.users.set(id, newUser);
-      db.logAudit(actor_id || 'system', actor_name || 'Admin', 'user_created', 'user', id, { name, role: roleName });
+      db.logAudit(actor.id, actor.name, 'user_created', 'user', id, { name, role: roleName });
 
-      res.json(newUser);
+      res.json(sanitizeUser(newUser));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -287,14 +367,18 @@ async function startServer() {
 
   app.put('/api/users/:id/toggles', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
+      if (actor.tier !== 1 && !actor.capabilities.includes('manage_users')) {
+        return res.status(403).json({ error: 'Access denied: Manage Users permission required.' });
+      }
       const { id } = req.params;
-      const { toggles, actor_id, actor_name } = req.body;
+      const { toggles } = req.body;
       const user = db.users.get(id);
       if (!user) return res.status(404).json({ error: 'User not found' });
 
       user.toggles = { ...user.toggles, ...toggles };
-      db.logAudit(actor_id || 'system', actor_name || 'Admin', 'user_toggles_updated', 'user', id, `Updated toggles for ${user.name}`);
-      res.json(user);
+      db.logAudit(actor.id, actor.name, 'user_toggles_updated', 'user', id, `Updated toggles for ${user.name}`);
+      res.json(sanitizeUser(user));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -302,7 +386,11 @@ async function startServer() {
 
   app.put('/api/users/:id/profile', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const { id } = req.params;
+      if (actor.id !== id && actor.tier !== 1) {
+        return res.status(403).json({ error: 'Access denied: You may only update your own profile.' });
+      }
       const { name, email, phone, profile_photo_url, password } = req.body;
       const user = db.users.get(id);
       if (!user) return res.status(404).json({ error: 'User not found' });
@@ -311,16 +399,18 @@ async function startServer() {
       if (email && typeof email === 'string' && email.trim()) user.email = email.trim();
       if (phone !== undefined) user.phone = String(phone).trim();
       if (profile_photo_url !== undefined) user.profile_photo_url = profile_photo_url;
-      if (password && typeof password === 'string' && password.trim()) user.password = password.trim();
+      if (password && typeof password === 'string' && password.trim()) {
+        user.password = hashPassword(password.trim());
+      }
 
-      db.logAudit(id, user.name, 'profile_updated', 'user', id, {
+      db.logAudit(actor.id, actor.name, 'profile_updated', 'user', id, {
         name: user.name,
         email: user.email,
         phone: user.phone,
-        password_changed: !!password,
+        password_changed: !!(password && typeof password === 'string' && password.trim()),
       });
-      broadcastEvent('user_updated', user);
-      res.json(user);
+      broadcastEvent('user_updated', { id: user.id });
+      res.json(sanitizeUser(user));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -343,6 +433,7 @@ async function startServer() {
 
   app.post('/api/products', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const {
         brand,
         name,
@@ -368,8 +459,6 @@ async function startServer() {
         gross_weight,
         is_bundle,
         bundle_components,
-        actor_id,
-        actor_name,
       } = req.body;
 
       if (!brand || !name || !selling_price) {
@@ -434,7 +523,7 @@ async function startServer() {
         });
       });
 
-      db.logAudit(actor_id || 'system', actor_name || 'Staff', 'product_created', 'product', id, `Created product ${displayName}`);
+      db.logAudit(actor.id, actor.name, 'product_created', 'product', id, `Created product ${displayName}`);
 
       res.json(newProd);
     } catch (err: any) {
@@ -448,6 +537,7 @@ async function startServer() {
       const prod = db.products.get(id);
       if (!prod) return res.status(404).json({ error: 'Product not found' });
 
+      const actor = getAuthenticatedActor(req);
       const {
         brand,
         name,
@@ -469,8 +559,6 @@ async function startServer() {
         main_accords,
         gross_weight,
         active,
-        actor_id,
-        actor_name,
       } = req.body;
 
       if (brand) prod.brand = brand;
@@ -522,7 +610,7 @@ async function startServer() {
           product_name: prod.display_name,
           old_price: prevSellingPrice,
           new_price: prod.selling_price,
-          actor_name: actor_name || 'Staff',
+          actor_name: actor.name,
         });
         broadcastEvent('price_updated', {
           product_id: prod.id,
@@ -563,7 +651,7 @@ async function startServer() {
 
       prod.display_name = prod.is_bundle ? prod.name : `${prod.brand} ${prod.name} ${prod.concentration} ${prod.size_variant}`;
 
-      db.logAudit(actor_id || 'system', actor_name || 'Staff', 'product_updated', 'product', id, `Updated product details for ${prod.display_name}`);
+      db.logAudit(actor.id, actor.name, 'product_updated', 'product', id, `Updated product details for ${prod.display_name}`);
       res.json(prod);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -573,8 +661,9 @@ async function startServer() {
   // DELETE product (soft-delete, per Section 31 \u2014 never hard-delete)
   app.delete('/api/products/:id', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const { id } = req.params;
-      const { confirm_step, reason, actor_id, actor_name } = req.body;
+      const { confirm_step, reason } = req.body;
       const prod = db.products.get(id);
       if (!prod) return res.status(404).json({ error: 'Product not found' });
 
@@ -602,8 +691,8 @@ async function startServer() {
       db.products.set(id, prod);
 
       db.logAudit(
-        actor_id || 'system',
-        actor_name || 'Staff',
+        actor.id,
+        actor.name,
         'product_deleted',
         'product',
         id,
@@ -619,7 +708,8 @@ async function startServer() {
   // Bulk CSV Import (Section 41.3)
   app.post('/api/products/bulk-csv', (req, res) => {
     try {
-      const { rows, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { rows } = req.body;
       if (!Array.isArray(rows) || rows.length === 0) {
         return res.status(400).json({ error: 'Valid rows array required' });
       }
@@ -696,7 +786,7 @@ async function startServer() {
         imported++;
       }
 
-      db.logAudit(actor_id || 'system', actor_name || 'Staff', 'bulk_products_imported', 'product', 'bulk', `Imported ${imported} products via CSV`);
+      db.logAudit(actor.id, actor.name, 'bulk_products_imported', 'product', 'bulk', `Imported ${imported} products via CSV`);
       res.json({ success: true, count: imported });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -783,7 +873,8 @@ async function startServer() {
 
   app.post('/api/inventory/receive', (req, res) => {
     try {
-      const { product_id, warehouse_id, qty_received, qty_damaged, damage_severity, damage_notes, landed_cost_per_unit, supplier_name, batch_code, manufacturing_date, import_date, best_before_date, expiry_date, actor_id, actor_name, notes } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { product_id, warehouse_id, qty_received, qty_damaged, damage_severity, damage_notes, landed_cost_per_unit, supplier_name, batch_code, manufacturing_date, import_date, best_before_date, expiry_date, notes } = req.body;
       const result = db.receiveImportedStock({
         product_id,
         warehouse_id: warehouse_id || 'wh_shop',
@@ -798,8 +889,8 @@ async function startServer() {
         import_date,
         best_before_date,
         expiry_date,
-        actor_id: actor_id || 'usr_mgr',
-        actor_name: actor_name || 'Manager',
+        actor_id: actor.id,
+        actor_name: actor.name,
         notes,
       });
       if (result.batch || (qty_damaged && Number(qty_damaged) > 0)) {
@@ -823,15 +914,16 @@ async function startServer() {
 
   app.post('/api/inventory/opening-stock', (req, res) => {
     try {
-      const { product_id, warehouse_id, quantity, unit_cost, date, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { product_id, warehouse_id, quantity, unit_cost, date } = req.body;
       db.setOpeningStock({
         product_id,
         warehouse_id: warehouse_id || 'wh_shop',
         quantity: Number(quantity),
         unit_cost: Number(unit_cost),
         date: date || new Date().toISOString().slice(0, 10),
-        actor_id: actor_id || 'usr_owner',
-        actor_name: actor_name || 'Owner',
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json({ success: true });
     } catch (err: any) {
@@ -1008,9 +1100,12 @@ async function startServer() {
   // Edit Order (Section 35.1c)
   app.put('/api/orders/:id', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const order = db.editOrder({
-        order_id: req.params.id,
         ...req.body,
+        order_id: req.params.id,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('order_updated', order);
       res.json(order);
@@ -1101,8 +1196,8 @@ async function startServer() {
   // Delete Order
   app.delete('/api/orders/:id', (req, res) => {
     try {
-      const { actor_id, actor_name } = req.body;
-      db.deleteOrder(req.params.id, actor_id || 'usr_owner', actor_name || 'Staff');
+      const actor = getAuthenticatedActor(req);
+      db.deleteOrder(req.params.id, actor.id, actor.name);
       broadcastEvent('order_deleted', { id: req.params.id });
       res.json({ success: true });
     } catch (err: any) {
@@ -1113,12 +1208,13 @@ async function startServer() {
   // Bulk Delete Orders
   app.post('/api/orders/bulk-delete', (req, res) => {
     try {
-      const { order_ids, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { order_ids } = req.body;
       if (!Array.isArray(order_ids) || order_ids.length === 0) {
         return res.status(400).json({ error: 'order_ids array required' });
       }
       for (const id of order_ids) {
-        db.deleteOrder(id, actor_id || 'usr_owner', actor_name || 'Staff');
+        db.deleteOrder(id, actor.id, actor.name);
       }
       broadcastEvent('orders_bulk_deleted', { ids: order_ids });
       res.json({ success: true, count: order_ids.length });
@@ -1309,13 +1405,14 @@ async function startServer() {
 
   app.post('/api/courier/sync-status', (req, res) => {
     try {
-      const { booking_id, new_status, actual_charge_override, actor_id, actor_name, notes } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { booking_id, new_status, actual_charge_override, notes } = req.body;
       const booking = db.syncCourierStatus({
         booking_id,
         new_status,
         actual_charge_override: actual_charge_override !== undefined ? Number(actual_charge_override) : undefined,
-        actor_id: actor_id || 'system',
-        actor_name: actor_name || 'System / Steadfast Webhook',
+        actor_id: actor.id,
+        actor_name: actor.name,
         notes,
       });
       broadcastEvent('courier_status_updated', booking);
@@ -1327,13 +1424,14 @@ async function startServer() {
 
   app.post('/api/courier/reconcile-payout', (req, res) => {
     try {
-      const { booking_id, actual_payout, payment_account_id, actor_id, actor_name, notes } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { booking_id, actual_payout, payment_account_id, notes } = req.body;
       const booking = db.reconcileCourierPayout({
         booking_id,
         actual_payout: actual_payout !== undefined ? Number(actual_payout) : undefined,
         payment_account_id: payment_account_id || 'acc_bank',
-        actor_id: actor_id || 'usr_owner',
-        actor_name: actor_name || 'Sobuj Sehk',
+        actor_id: actor.id,
+        actor_name: actor.name,
         notes,
       });
       broadcastEvent('courier_payout_reconciled', booking);
@@ -1542,6 +1640,7 @@ async function startServer() {
 
   app.post('/api/accounting/reconcile-bank', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const { account_id, statement_date, statement_balance, bank_charges, notes } = req.body;
       const acc = db.accounts.get(account_id || 'acc_bank');
       if (!acc) return res.status(404).json({ error: 'Bank account not found' });
@@ -1557,15 +1656,15 @@ async function startServer() {
             { account_id: 'acc_office_exp', debit: fee, credit: 0, line_desc: `Bank service charges` },
             { account_id: acc.id, debit: 0, credit: fee, line_desc: `Bank fee deduction` },
           ],
-          'System',
+          actor.name,
           'Bank Reconciliation',
           'expense'
         );
       }
 
       db.logAudit(
-        'system',
-        'System Accountant',
+        actor.id,
+        actor.name,
         'BANK_RECONCILE',
         'bank_reconciliation',
         acc.id,
@@ -1584,6 +1683,7 @@ async function startServer() {
 
   app.post('/api/accounting/reconcile-mfs', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const { account_id, statement_date, statement_balance, cashout_fees, notes } = req.body;
       const acc = db.accounts.get(account_id || 'acc_bkash');
       if (!acc) return res.status(404).json({ error: 'MFS account not found' });
@@ -1599,15 +1699,15 @@ async function startServer() {
             { account_id: 'acc_office_exp', debit: fee, credit: 0, line_desc: `MFS transaction charges` },
             { account_id: acc.id, debit: 0, credit: fee, line_desc: `MFS wallet fee deduction` },
           ],
-          'System',
+          actor.name,
           'MFS Reconciliation',
           'expense'
         );
       }
 
       db.logAudit(
-        'system',
-        'System Accountant',
+        actor.id,
+        actor.name,
         'MFS_RECONCILE',
         'mfs_reconciliation',
         acc.id,
@@ -1692,7 +1792,7 @@ async function startServer() {
   // Batch Sync from Steadfast API Gateway
   app.post('/api/courier/sync-all', async (req, res) => {
     try {
-      const { actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
       const activeBookings = Array.from(db.courierBookings.values()).filter(
         b => b.status === 'booked' || b.status === 'in_transit'
       );
@@ -1733,8 +1833,8 @@ async function startServer() {
 
       db.courierApiConfig.last_sync_at = new Date().toISOString();
       db.logAudit(
-        actor_id || 'usr_mgr',
-        actor_name || 'Courier Sync Bot',
+        actor.id,
+        actor.name,
         'courier_api_batch_synced',
         'courier_gateway',
         'steadfast',
@@ -1756,14 +1856,15 @@ async function startServer() {
 
   // Courier API Settings & Connection
   app.get('/api/courier/config', (req, res) => {
-    // Never return plaintext secrets (Section 39.1) \u2014 only masked values.
+    // Never return plaintext secrets (Section 39.1) — only masked values.
     res.json(db.getCourierApiConfig());
   });
 
   app.put('/api/courier/config', (req, res) => {
     try {
-      const { actor_id, actor_name, ...configData } = req.body;
-      const config = db.updateCourierApiConfig(configData, actor_id, actor_name);
+      const actor = getAuthenticatedActor(req);
+      const { actor_id: _aid, actor_name: _aname, ...configData } = req.body;
+      db.updateCourierApiConfig(configData, actor.id, actor.name);
       broadcastEvent('courier_config_updated', db.getCourierApiConfig());
       res.json(db.getCourierApiConfig());
     } catch (err: any) {
@@ -1783,9 +1884,31 @@ async function startServer() {
     }
   });
 
+  // Short-lived single-use SSE ticket endpoint (protected by global auth middleware)
+  app.post('/api/events/ticket', (req, res) => {
+    const actor = getAuthenticatedActor(req);
+    const sessionToken = extractBearerOrSessionToken(req);
+    if (!sessionToken) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    pruneExpiredSseTickets();
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const ttlSeconds = 60;
+    sseTickets.set(ticket, {
+      sessionToken,
+      userId: actor.id,
+      expiresAt: Date.now() + ttlSeconds * 1000,
+    });
+    res.json({ ticket, expires_in_seconds: ttlSeconds });
+  });
 
   // Server-Sent Events for Real-Time Packing Broadcasts (Section 40.2)
   app.get('/api/events', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -1853,16 +1976,16 @@ async function startServer() {
 
   app.put('/api/customers/:id/type', (req, res) => {
     try {
-      const { customer_type, business_name, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { customer_type, business_name } = req.body;
       const cust = db.customers.get(req.params.id);
       if (!cust) return res.status(404).json({ error: 'Customer not found' });
-      const oldState = { ...cust };
       cust.customer_type = customer_type || undefined;
       if (business_name !== undefined) cust.business_name = business_name;
       db.customers.set(cust.id, cust);
       db.logAudit(
-        actor_id || 'usr_mgr',
-        actor_name || 'Manager',
+        actor.id,
+        actor.name,
         'UPDATE_CUSTOMER_TYPE',
         'customer',
         cust.id,
@@ -1876,19 +1999,19 @@ async function startServer() {
 
   app.put('/api/customers/:id/rating', (req, res) => {
     try {
-      const { rating, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { rating } = req.body;
       const numRating = Number(rating);
       if (isNaN(numRating) || numRating < 1 || numRating > 5) {
         return res.status(400).json({ error: 'Rating must be between 1 and 5' });
       }
       const cust = db.customers.get(req.params.id);
       if (!cust) return res.status(404).json({ error: 'Customer not found' });
-      const oldState = { ...cust };
       cust.rating = numRating;
       db.customers.set(cust.id, cust);
       db.logAudit(
-        actor_id || 'usr_mgr',
-        actor_name || 'Manager',
+        actor.id,
+        actor.name,
         'UPDATE_CUSTOMER_RATING',
         'customer',
         cust.id,
@@ -2188,7 +2311,8 @@ async function startServer() {
 
   app.post('/api/suppliers', (req, res) => {
     try {
-      const supplier = db.createSupplier(req.body);
+      const actor = getAuthenticatedActor(req);
+      const supplier = db.createSupplier({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('supplier_created', supplier);
       res.json(supplier);
     } catch (err: any) {
@@ -2198,7 +2322,8 @@ async function startServer() {
 
   app.put('/api/suppliers/:id', (req, res) => {
     try {
-      const supplier = db.updateSupplier(req.params.id, req.body);
+      const actor = getAuthenticatedActor(req);
+      const supplier = db.updateSupplier(req.params.id, { ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('supplier_updated', supplier);
       res.json(supplier);
     } catch (err: any) {
@@ -2208,6 +2333,7 @@ async function startServer() {
 
   app.post('/api/suppliers/:id/pay', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const payment = db.recordSupplierPayment({
         supplier_id: req.params.id,
         amount_bdt: Number(req.body.amount_bdt),
@@ -2216,8 +2342,8 @@ async function startServer() {
         payment_date: req.body.payment_date,
         reference_no: req.body.reference_no,
         notes: req.body.notes,
-        actor_id: req.body.actor_id || 'usr_owner',
-        actor_name: req.body.actor_name || 'Sobuj Sehk',
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('supplier_payment_recorded', payment);
       res.json(payment);
@@ -2263,7 +2389,8 @@ async function startServer() {
 
   app.post('/api/purchasing/orders', (req, res) => {
     try {
-      const po = db.createPurchaseOrder(req.body);
+      const actor = getAuthenticatedActor(req);
+      const po = db.createPurchaseOrder({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('purchase_order_created', po);
       res.json(po);
     } catch (err: any) {
@@ -2273,8 +2400,9 @@ async function startServer() {
 
   app.put('/api/purchasing/orders/:id/status', (req, res) => {
     try {
-      const { status, actor_id, actor_name } = req.body;
-      const po = db.updatePurchaseOrderStatus(req.params.id, status, actor_id || 'usr_owner', actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const { status } = req.body;
+      const po = db.updatePurchaseOrderStatus(req.params.id, status, actor.id, actor.name);
       broadcastEvent('purchase_order_status_updated', po);
       res.json(po);
     } catch (err: any) {
@@ -2284,13 +2412,14 @@ async function startServer() {
 
   app.post('/api/purchasing/orders/:id/receive', (req, res) => {
     try {
-      const { received_items, warehouse_id, actor_id, actor_name, notes } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { received_items, warehouse_id, notes } = req.body;
       const po = db.receivePurchaseOrderItems({
         po_id: req.params.id,
         received_items: received_items || [],
         warehouse_id,
-        actor_id: actor_id || 'usr_mgr',
-        actor_name: actor_name || 'Showroom / Purchase Staff',
+        actor_id: actor.id,
+        actor_name: actor.name,
         notes,
       });
       broadcastEvent('po_items_received', po);
@@ -2307,10 +2436,11 @@ async function startServer() {
 
   app.post('/api/purchasing/returns', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const pr = db.createPurchaseReturn({
         ...req.body,
-        actor_id: req.body.actor_id || 'usr_owner',
-        actor_name: req.body.actor_name || 'Sobuj Sehk',
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('purchase_return_created', pr);
       res.json(pr);
@@ -2331,13 +2461,14 @@ async function startServer() {
   // Step 1.5: Manual Journal Entry endpoint
   app.post('/api/accounting/journal', (req, res) => {
     try {
+      const actor = getAuthenticatedActor(req);
       const entry = db.createManualJournalEntry({
         date: req.body.date,
         reference_id: req.body.reference_id,
         reason: req.body.reason || req.body.description,
         lines: req.body.lines,
-        actor_id: req.body.actor_id || 'usr_owner',
-        actor_name: req.body.actor_name || 'Sobuj Sehk',
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('journal_entry_created', entry);
       res.json(entry);
@@ -2349,12 +2480,13 @@ async function startServer() {
   // Step 1.4: Reverse Journal Entry endpoint
   app.post('/api/accounting/journal/:id/reverse', (req, res) => {
     try {
-      const { reason, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { reason } = req.body;
       const revEntry = db.reverseJournalEntry(
         req.params.id,
         reason,
-        actor_id || 'usr_owner',
-        actor_name || 'Sobuj Sehk'
+        actor.id,
+        actor.name
       );
       broadcastEvent('journal_entry_reversed', revEntry);
       res.json(revEntry);
@@ -2629,7 +2761,8 @@ async function startServer() {
 
   app.post('/api/accounting/opening-balance', (req, res) => {
     try {
-      const { account_id, amount, date, actor_id, actor_name, description } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { account_id, amount, date, description } = req.body;
       const acc = db.accounts.get(account_id);
       if (!acc) return res.status(404).json({ error: 'Account not found' });
 
@@ -2651,12 +2784,12 @@ async function startServer() {
         account_id,
         description || `Opening Balance Entry for ${acc.name}`,
         lines,
-        actor_name || 'Owner',
+        actor.name,
         undefined,
         'general_journal'
       );
 
-      db.logAudit(actor_id || 'system', actor_name || 'Owner', 'opening_balance_set', 'account', account_id, `Set opening balance for ${acc.name}: \u09F3${amt}`);
+      db.logAudit(actor.id, actor.name, 'opening_balance_set', 'account', account_id, `Set opening balance for ${acc.name}: \u09F3${amt}`);
 
       res.json(entry);
     } catch (err: any) {
@@ -2742,7 +2875,8 @@ async function startServer() {
 
   app.post('/api/returns', (req, res) => {
     try {
-      const customerReturn = db.processCustomerReturn(req.body);
+      const actor = getAuthenticatedActor(req);
+      const customerReturn = db.processCustomerReturn({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('customer_return_processed', customerReturn);
       res.json(customerReturn);
     } catch (err: any) {
@@ -2882,7 +3016,7 @@ async function startServer() {
       if (!amt || amt <= 0) return res.status(400).json({ error: 'Valid deposit amount required' });
       if (!chalan_number) return res.status(400).json({ error: 'Treasury chalan number required' });
 
-      const actor = (req as any).user || { id: 'usr_owner', name: 'Owner' };
+      const actor = getAuthenticatedActor(req);
       const liabilityAccountId = tax_type === 'payroll' ? 'acc_tax_payable' : tax_type === 'ait' ? 'acc_ait_payable' : 'acc_vat_payable';
       const liabilityAccount = db.accounts.get(liabilityAccountId) || db.accounts.get('acc_tax_payable');
       const pmtAcc = db.paymentAccounts.get(payment_account_id || 'pacc_bank_brac') || db.paymentAccounts.get('pacc_cash_till');
@@ -2932,7 +3066,8 @@ async function startServer() {
 
   app.post('/api/accounting/cash-register/reconcile', (req, res) => {
     try {
-      const log = db.reconcileDailyCashRegister(req.body);
+      const actor = getAuthenticatedActor(req);
+      const log = db.reconcileDailyCashRegister({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('cash_register_reconciled', log);
       res.json(log);
     } catch (err: any) {
@@ -3081,7 +3216,8 @@ async function startServer() {
 
   app.post('/api/accounting/expenses', (req, res) => {
     try {
-      const exp = db.recordExpense(req.body);
+      const actor = getAuthenticatedActor(req);
+      const exp = db.recordExpense({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('expense_recorded', exp);
       res.json(exp);
     } catch (err: any) {
@@ -3110,7 +3246,8 @@ async function startServer() {
 
   app.post('/api/accounting/expense-categories', (req, res) => {
     try {
-      const cat = db.createExpenseCategory(req.body);
+      const actor = getAuthenticatedActor(req);
+      const cat = db.createExpenseCategory({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(cat);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3119,9 +3256,8 @@ async function startServer() {
 
   app.put('/api/accounting/expense-categories/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const cat = db.updateExpenseCategory(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const cat = db.updateExpenseCategory(req.params.id, req.body, actor.id, actor.name);
       res.json(cat);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3130,9 +3266,8 @@ async function startServer() {
 
   app.delete('/api/accounting/expense-categories/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const result = db.deleteExpenseCategory(req.params.id, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const result = db.deleteExpenseCategory(req.params.id, actor.id, actor.name);
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3155,7 +3290,8 @@ async function startServer() {
 
   app.post('/api/accounting/expense-templates', (req, res) => {
     try {
-      const tpl = db.createExpenseTemplate(req.body);
+      const actor = getAuthenticatedActor(req);
+      const tpl = db.createExpenseTemplate({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(tpl);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3164,9 +3300,8 @@ async function startServer() {
 
   app.put('/api/accounting/expense-templates/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const tpl = db.updateExpenseTemplate(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const tpl = db.updateExpenseTemplate(req.params.id, req.body, actor.id, actor.name);
       res.json(tpl);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3175,9 +3310,8 @@ async function startServer() {
 
   app.delete('/api/accounting/expense-templates/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const result = db.deleteExpenseTemplate(req.params.id, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const result = db.deleteExpenseTemplate(req.params.id, actor.id, actor.name);
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3197,7 +3331,8 @@ async function startServer() {
 
   app.post('/api/accounting/expense-budgets', (req, res) => {
     try {
-      const budget = db.createExpenseBudget(req.body);
+      const actor = getAuthenticatedActor(req);
+      const budget = db.createExpenseBudget({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(budget);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3206,9 +3341,8 @@ async function startServer() {
 
   app.put('/api/accounting/expense-budgets/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const budget = db.updateExpenseBudget(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const budget = db.updateExpenseBudget(req.params.id, req.body, actor.id, actor.name);
       res.json(budget);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3217,9 +3351,8 @@ async function startServer() {
 
   app.delete('/api/accounting/expense-budgets/:id', (req, res) => {
     try {
-      const actorId = req.body.actor_id || 'usr_owner';
-      const actorName = req.body.actor_name || 'Sobuj Sehk';
-      const result = db.deleteExpenseBudget(req.params.id, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const result = db.deleteExpenseBudget(req.params.id, actor.id, actor.name);
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3239,7 +3372,8 @@ async function startServer() {
 
   app.post('/api/employees', (req, res) => {
     try {
-      const emp = db.createEmployee(req.body);
+      const actor = getAuthenticatedActor(req);
+      const emp = db.createEmployee({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(emp);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3248,7 +3382,8 @@ async function startServer() {
 
   app.put('/api/employees/:id', (req, res) => {
     try {
-      const emp = db.updateEmployee(req.params.id, req.body, req.body.actor_id || 'usr_owner', req.body.actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const emp = db.updateEmployee(req.params.id, req.body, actor.id, actor.name);
       res.json(emp);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3262,7 +3397,8 @@ async function startServer() {
 
   app.post('/api/accounting/payroll', (req, res) => {
     try {
-      const pr = db.processPayroll(req.body);
+      const actor = getAuthenticatedActor(req);
+      const pr = db.processPayroll({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('payroll_processed', pr);
       res.json(pr);
     } catch (err: any) {
@@ -3285,9 +3421,8 @@ async function startServer() {
 
   app.put('/api/hr/settings', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const settings = hrService.updateSettings(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const settings = hrService.updateSettings(req.body, actor.id, actor.name);
       res.json(settings);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3301,9 +3436,8 @@ async function startServer() {
 
   app.post('/api/hr/departments', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const dept = hrService.createDepartment(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const dept = hrService.createDepartment(req.body, actor.id, actor.name);
       res.json(dept);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3312,9 +3446,8 @@ async function startServer() {
 
   app.put('/api/hr/departments/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const dept = hrService.updateDepartment(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const dept = hrService.updateDepartment(req.params.id, req.body, actor.id, actor.name);
       res.json(dept);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3328,9 +3461,8 @@ async function startServer() {
 
   app.post('/api/hr/designations', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const des = hrService.createDesignation(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const des = hrService.createDesignation(req.body, actor.id, actor.name);
       res.json(des);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3339,9 +3471,8 @@ async function startServer() {
 
   app.put('/api/hr/designations/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const des = hrService.updateDesignation(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const des = hrService.updateDesignation(req.params.id, req.body, actor.id, actor.name);
       res.json(des);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3355,9 +3486,8 @@ async function startServer() {
 
   app.post('/api/hr/branches', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const branch = hrService.createBranch(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const branch = hrService.createBranch(req.body, actor.id, actor.name);
       res.json(branch);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3366,9 +3496,8 @@ async function startServer() {
 
   app.put('/api/hr/branches/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const branch = hrService.updateBranch(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const branch = hrService.updateBranch(req.params.id, req.body, actor.id, actor.name);
       res.json(branch);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3382,9 +3511,8 @@ async function startServer() {
 
   app.post('/api/hr/shifts', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const shift = hrService.createShift(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const shift = hrService.createShift(req.body, actor.id, actor.name);
       res.json(shift);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3393,9 +3521,8 @@ async function startServer() {
 
   app.put('/api/hr/shifts/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const shift = hrService.updateShift(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const shift = hrService.updateShift(req.params.id, req.body, actor.id, actor.name);
       res.json(shift);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3409,9 +3536,8 @@ async function startServer() {
 
   app.post('/api/hr/holidays', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const holiday = hrService.createHoliday(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const holiday = hrService.createHoliday(req.body, actor.id, actor.name);
       res.json(holiday);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3420,9 +3546,8 @@ async function startServer() {
 
   app.delete('/api/hr/holidays/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      hrService.deleteHoliday(req.params.id, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      hrService.deleteHoliday(req.params.id, actor.id, actor.name);
       res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3451,9 +3576,8 @@ async function startServer() {
 
   app.post('/api/hr/employees', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const emp = hrService.createEmployee(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const emp = hrService.createEmployee(req.body, actor.id, actor.name);
       broadcastEvent('employee_created', emp);
       res.json(emp);
     } catch (err: any) {
@@ -3463,9 +3587,8 @@ async function startServer() {
 
   app.put('/api/hr/employees/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const emp = hrService.updateEmployee(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const emp = hrService.updateEmployee(req.params.id, req.body, actor.id, actor.name);
       broadcastEvent('employee_updated', emp);
       res.json(emp);
     } catch (err: any) {
@@ -3475,9 +3598,8 @@ async function startServer() {
 
   app.post('/api/hr/employees/:id/documents', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const doc = hrService.addEmployeeDocument(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const doc = hrService.addEmployeeDocument(req.params.id, req.body, actor.id, actor.name);
       res.json(doc);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3486,9 +3608,8 @@ async function startServer() {
 
   app.delete('/api/hr/employees/:id/documents/:docId', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      hrService.removeEmployeeDocument(req.params.id, req.params.docId, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      hrService.removeEmployeeDocument(req.params.id, req.params.docId, actor.id, actor.name);
       res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3551,12 +3672,11 @@ async function startServer() {
 
   app.post('/api/hr/attendance/manual', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const record = hrService.manualAttendance({
         ...req.body,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(record);
     } catch (err: any) {
@@ -3574,6 +3694,7 @@ async function startServer() {
 
   app.post('/api/hr/attendance/regularizations', (req, res) => {
     try {
+      getAuthenticatedActor(req);
       const reg = hrService.requestRegularization(req.body);
       res.json(reg);
     } catch (err: any) {
@@ -3583,14 +3704,13 @@ async function startServer() {
 
   app.put('/api/hr/attendance/regularizations/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const reg = hrService.reviewRegularization({
         id: req.params.id,
         status: req.body.status,
         review_notes: req.body.review_notes || req.body.review_note,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(reg);
     } catch (err: any) {
@@ -3605,9 +3725,8 @@ async function startServer() {
 
   app.post('/api/hr/leaves/types', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const lt = hrService.createLeaveType(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const lt = hrService.createLeaveType(req.body, actor.id, actor.name);
       res.json(lt);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3616,9 +3735,8 @@ async function startServer() {
 
   app.put('/api/hr/leaves/types/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const lt = hrService.updateLeaveType(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const lt = hrService.updateLeaveType(req.params.id, req.body, actor.id, actor.name);
       res.json(lt);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3635,7 +3753,8 @@ async function startServer() {
 
   app.post('/api/hr/leaves/requests', (req, res) => {
     try {
-      const lr = hrService.applyLeave(req.body);
+      const actor = getAuthenticatedActor(req);
+      const lr = hrService.applyLeave({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(lr);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3644,14 +3763,13 @@ async function startServer() {
 
   app.put('/api/hr/leaves/requests/:id/review', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const lr = hrService.reviewLeave({
         id: req.params.id,
         action: req.body.action || (req.body.status === 'approved' ? 'manager_approve' : 'manager_reject'),
         notes: req.body.notes || req.body.review_note,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(lr);
     } catch (err: any) {
@@ -3661,15 +3779,14 @@ async function startServer() {
 
   app.post('/api/hr/leaves/adjust-balance', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const bal = hrService.adjustLeaveBalance({
         employee_id: req.body.employee_id,
         leave_type_id: req.body.leave_type_id || req.body.leave_type_code,
         adjustment_days: req.body.adjustment_days,
         reason: req.body.reason,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(bal);
     } catch (err: any) {
@@ -3685,7 +3802,8 @@ async function startServer() {
 
   app.post('/api/hr/advances/request', (req, res) => {
     try {
-      const adv = hrService.requestSalaryAdvance(req.body);
+      const actor = getAuthenticatedActor(req);
+      const adv = hrService.requestSalaryAdvance({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(adv);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3694,14 +3812,13 @@ async function startServer() {
 
   app.post('/api/hr/advances/:id/disburse', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const adv = hrService.disburseSalaryAdvance({
         advance_id: req.params.id,
         payment_account_id: req.body.payment_account_id || req.body.payment_method_id || 'acc_cash',
         payment_date: req.body.payment_date,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('advance_disbursed', adv);
       res.json(adv);
@@ -3723,16 +3840,15 @@ async function startServer() {
 
   app.post('/api/hr/payroll/override', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const pr = hrService.manualOverridePayrollLine({
         payroll_month: req.body.payroll_month || req.body.month,
         employee_id: req.body.employee_id,
         bonus_commission: Number(req.body.bonus_commission || 0),
         extra_deductions: Number(req.body.extra_deductions || 0),
         override_reason: req.body.override_reason || req.body.reason || 'Manual line adjustment',
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(pr);
     } catch (err: any) {
@@ -3742,15 +3858,14 @@ async function startServer() {
 
   app.post('/api/hr/payroll/finalize', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const month = req.body.month;
       const paymentMethodId = req.body.payment_method_id || req.body.payment_account_id || 'acc_cash';
       const results = hrService.finalizePayrollRun({
         payroll_month: month,
         payment_account_id: paymentMethodId,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
         notes: req.body.notes,
       });
       broadcastEvent('payroll_batch_finalized', { month, run: results });
@@ -3767,9 +3882,8 @@ async function startServer() {
 
   app.post('/api/hr/recruitment/jobs', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const job = hrService.createJobRequisition(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const job = hrService.createJobRequisition(req.body, actor.id, actor.name);
       res.json(job);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3778,9 +3892,8 @@ async function startServer() {
 
   app.put('/api/hr/recruitment/jobs/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const job = hrService.updateJobRequisition(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const job = hrService.updateJobRequisition(req.params.id, req.body, actor.id, actor.name);
       res.json(job);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3794,9 +3907,8 @@ async function startServer() {
 
   app.post('/api/hr/recruitment/candidates', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const cand = hrService.createJobCandidate(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const cand = hrService.createJobCandidate(req.body, actor.id, actor.name);
       res.json(cand);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3805,9 +3917,8 @@ async function startServer() {
 
   app.put('/api/hr/recruitment/candidates/:id/stage', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const cand = hrService.updateCandidateStage(req.params.id, req.body.stage, req.body.notes, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const cand = hrService.updateCandidateStage(req.params.id, req.body.stage, req.body.notes, actor.id, actor.name);
       res.json(cand);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3816,9 +3927,8 @@ async function startServer() {
 
   app.post('/api/hr/recruitment/candidates/:id/hire', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const emp = hrService.hireCandidate(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const emp = hrService.hireCandidate(req.params.id, req.body, actor.id, actor.name);
       broadcastEvent('employee_created', emp);
       res.json(emp);
     } catch (err: any) {
@@ -3834,9 +3944,8 @@ async function startServer() {
 
   app.post('/api/hr/performance/goals', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const goal = hrService.createGoal(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const goal = hrService.createGoal(req.body, actor.id, actor.name);
       res.json(goal);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3845,9 +3954,8 @@ async function startServer() {
 
   app.put('/api/hr/performance/goals/:id', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const goal = hrService.updateGoal(req.params.id, req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const goal = hrService.updateGoal(req.params.id, req.body, actor.id, actor.name);
       res.json(goal);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3861,9 +3969,8 @@ async function startServer() {
 
   app.post('/api/hr/performance/reviews', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
-      const review = hrService.createPerformanceReview(req.body, actorId, actorName);
+      const actor = getAuthenticatedActor(req);
+      const review = hrService.createPerformanceReview(req.body, actor.id, actor.name);
       res.json(review);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3877,7 +3984,8 @@ async function startServer() {
 
   app.post('/api/hr/exits/initiate', (req, res) => {
     try {
-      const exit = hrService.initiateExit(req.body);
+      const actor = getAuthenticatedActor(req);
+      const exit = hrService.initiateExit({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       res.json(exit);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -3886,15 +3994,14 @@ async function startServer() {
 
   app.put('/api/hr/exits/:id/clearance', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const exit = hrService.updateExitClearance({
         exit_id: req.params.id,
         item_index: req.body.item_index !== undefined ? Number(req.body.item_index) : 0,
         cleared: Boolean(req.body.cleared ?? true),
         notes: req.body.notes || req.body.remarks,
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       res.json(exit);
     } catch (err: any) {
@@ -3904,8 +4011,7 @@ async function startServer() {
 
   app.post('/api/hr/exits/:id/settle', (req, res) => {
     try {
-      const actorId = (req.body.actor_id as string) || 'usr_owner';
-      const actorName = (req.body.actor_name as string) || 'Sobuj Sehk';
+      const actor = getAuthenticatedActor(req);
       const exit = hrService.settleExit({
         exit_id: req.params.id,
         unpaid_salary: Number(req.body.unpaid_salary || 0),
@@ -3914,8 +4020,8 @@ async function startServer() {
         loan_deductions: Number(req.body.loan_deductions || 0),
         other_adjustments: Number(req.body.other_adjustments || 0),
         payment_account_id: req.body.payment_account_id || req.body.payment_method_id || 'acc_cash',
-        actor_id: actorId,
-        actor_name: actorName,
+        actor_id: actor.id,
+        actor_name: actor.name,
       });
       broadcastEvent('employee_settled', exit);
       res.json(exit);
@@ -3951,7 +4057,8 @@ async function startServer() {
 
   app.post('/api/approvals', (req, res) => {
     try {
-      const request = db.createApprovalRequest(req.body);
+      const actor = getAuthenticatedActor(req);
+      const request = db.createApprovalRequest({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('approval_request_created', request);
       res.json(request);
     } catch (err: any) {
@@ -3961,8 +4068,9 @@ async function startServer() {
 
   app.post('/api/approvals/:id/review', (req, res) => {
     try {
-      const { decision, review_notes, actor_id, actor_name } = req.body;
-      const request = db.reviewApprovalRequest(req.params.id, decision, review_notes, actor_id, actor_name);
+      const actor = getAuthenticatedActor(req);
+      const { decision, review_notes } = req.body;
+      const request = db.reviewApprovalRequest(req.params.id, decision, review_notes, actor.id, actor.name);
       broadcastEvent('approval_request_reviewed', request);
       res.json(request);
     } catch (err: any) {
@@ -3979,7 +4087,8 @@ async function startServer() {
 
   app.post('/api/pricing/rules', (req, res) => {
     try {
-      const rule = db.createOrUpdatePricingRule(req.body, req.body.actor_id || 'usr_owner', req.body.actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const rule = db.createOrUpdatePricingRule(req.body, actor.id, actor.name);
       broadcastEvent('pricing_rule_updated', rule);
       res.json(rule);
     } catch (err: any) {
@@ -3994,7 +4103,8 @@ async function startServer() {
 
   app.post('/api/pricing/competitors', (req, res) => {
     try {
-      const rec = db.recordCompetitorPrice(req.body);
+      const actor = getAuthenticatedActor(req);
+      const rec = db.recordCompetitorPrice({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('competitor_price_logged', rec);
       res.json(rec);
     } catch (err: any) {
@@ -4004,7 +4114,8 @@ async function startServer() {
 
   app.delete('/api/pricing/competitors/:id', (req, res) => {
     try {
-      db.deleteCompetitorPrice(req.params.id, req.body.actor_id || 'usr_owner', req.body.actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      db.deleteCompetitorPrice(req.params.id, actor.id, actor.name);
       res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -4018,7 +4129,8 @@ async function startServer() {
 
   app.post('/api/pricing/campaigns', (req, res) => {
     try {
-      const campaign = db.createPricingCampaign(req.body);
+      const actor = getAuthenticatedActor(req);
+      const campaign = db.createPricingCampaign({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('pricing_campaign_created', campaign);
       res.json(campaign);
     } catch (err: any) {
@@ -4028,7 +4140,8 @@ async function startServer() {
 
   app.put('/api/pricing/campaigns/:id/toggle', (req, res) => {
     try {
-      const cmp = db.togglePricingCampaign(req.params.id, req.body.active, req.body.actor_id || 'usr_owner', req.body.actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const cmp = db.togglePricingCampaign(req.params.id, req.body.active, actor.id, actor.name);
       broadcastEvent('pricing_campaign_toggled', cmp);
       res.json(cmp);
     } catch (err: any) {
@@ -4043,13 +4156,14 @@ async function startServer() {
 
   app.post('/api/pricing/apply', (req, res) => {
     try {
-      const { product_id, new_price, reason, actor_id, actor_name } = req.body;
-      const prod = db.applyRepricingSuggestion(product_id, new_price, reason, actor_id, actor_name);
+      const actor = getAuthenticatedActor(req);
+      const { product_id, new_price, reason } = req.body;
+      const prod = db.applyRepricingSuggestion(product_id, new_price, reason, actor.id, actor.name);
       db.pushPriceChangedNotification({
         product_id: prod.id,
         product_name: prod.display_name,
         new_price: prod.selling_price,
-        actor_name: actor_name || 'Staff',
+        actor_name: actor.name,
       });
       broadcastEvent('product_repriced', prod);
       broadcastEvent('price_updated', {
@@ -4107,7 +4221,8 @@ async function startServer() {
 
   app.put('/api/settings', (req, res) => {
     try {
-      const { inside_dhaka_delivery, outside_dhaka_delivery, business_name, phone, address, invoice_note_cod, invoice_note_prepaid, actor_id, actor_name } = req.body;
+      const actor = getAuthenticatedActor(req);
+      const { inside_dhaka_delivery, outside_dhaka_delivery, business_name, phone, address, invoice_note_cod, invoice_note_prepaid } = req.body;
       if (inside_dhaka_delivery !== undefined) db.settings.inside_dhaka_delivery = Number(inside_dhaka_delivery);
       if (outside_dhaka_delivery !== undefined) db.settings.outside_dhaka_delivery = Number(outside_dhaka_delivery);
       if (business_name) db.settings.business_name = business_name;
@@ -4116,7 +4231,7 @@ async function startServer() {
       if (invoice_note_cod !== undefined) db.settings.invoice_note_cod = String(invoice_note_cod);
       if (invoice_note_prepaid !== undefined) db.settings.invoice_note_prepaid = String(invoice_note_prepaid);
 
-      db.logAudit(actor_id || 'system', actor_name || 'Owner', 'settings_updated', 'settings', 'company', 'Updated company settings');
+      db.logAudit(actor.id, actor.name, 'settings_updated', 'settings', 'company', 'Updated company settings');
       res.json(db.settings);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -4134,8 +4249,9 @@ async function startServer() {
 
   app.put('/api/security/settings', (req, res) => {
     try {
-      const { actor_id, actor_name, ...settings } = req.body;
-      const updated = db.updateSecuritySettings(settings, actor_id || 'usr_owner', actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const { actor_id: _aid, actor_name: _aname, ...settings } = req.body;
+      const updated = db.updateSecuritySettings(settings, actor.id, actor.name);
       broadcastEvent('security_settings_updated', updated);
       res.json(updated);
     } catch (err: any) {
@@ -4156,9 +4272,10 @@ async function startServer() {
 
   app.post('/api/security/2fa/verify', (req, res) => {
     try {
-      const user = db.verifyAndEnable2FA(req.body);
-      broadcastEvent('user_2fa_updated', { user_id: user.id, enabled: true });
-      res.json(user);
+      const actor = getAuthenticatedActor(req);
+      const user = db.verifyAndEnable2FA({ ...req.body, actor_id: actor.id, actor_name: actor.name });
+      broadcastEvent('user_2fa_updated', { id: user.id, enabled: true });
+      res.json(sanitizeUser(user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -4166,10 +4283,11 @@ async function startServer() {
 
   app.post('/api/security/2fa/disable', (req, res) => {
     try {
-      const { user_id, actor_id, actor_name } = req.body;
-      const user = db.disable2FA(user_id, actor_id || 'usr_owner', actor_name || 'Sobuj Sehk');
-      broadcastEvent('user_2fa_updated', { user_id: user.id, enabled: false });
-      res.json(user);
+      const actor = getAuthenticatedActor(req);
+      const { user_id } = req.body;
+      const user = db.disable2FA(user_id, actor.id, actor.name);
+      broadcastEvent('user_2fa_updated', { id: user.id, enabled: false });
+      res.json(sanitizeUser(user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -4182,8 +4300,8 @@ async function startServer() {
 
   app.post('/api/backups/create', (req, res) => {
     try {
-      const { actor_id, actor_name } = req.body;
-      const snapshot = db.createFullDatabaseBackup(actor_id || 'usr_owner', actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const snapshot = db.createFullDatabaseBackup(actor.id, actor.name);
       broadcastEvent('backup_created', snapshot);
       res.json(snapshot);
     } catch (err: any) {
@@ -4204,8 +4322,9 @@ async function startServer() {
 
   app.post('/api/backups/restore', (req, res) => {
     try {
-      const { snapshot_data, actor_id, actor_name } = req.body;
-      const result = db.restoreDatabaseFromSnapshot(snapshot_data, actor_id || 'usr_owner', actor_name || 'Sobuj Sehk');
+      const actor = getAuthenticatedActor(req);
+      const { snapshot_data } = req.body;
+      const result = db.restoreDatabaseFromSnapshot(snapshot_data, actor.id, actor.name);
       broadcastEvent('database_restored', result);
       res.json(result);
     } catch (err: any) {
@@ -5210,6 +5329,13 @@ async function startServer() {
     })
   );
 
+  return { app, broadcastEvent };
+}
+
+export async function startServer() {
+  const { app } = createApp();
+  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+
   // Production vs development routing
   const isProduction = process.env.NODE_ENV === 'production';
 
@@ -5234,4 +5360,8 @@ async function startServer() {
   });
 }
 
-startServer();
+const currentFilePath = fileURLToPath(import.meta.url);
+const entryArgPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (!process.env.VITEST && entryArgPath === path.resolve(currentFilePath)) {
+  startServer();
+}

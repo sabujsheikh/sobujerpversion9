@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import dotenv from 'dotenv';
+dotenv.config();
 import {
   Product,
   Warehouse,
@@ -112,14 +114,83 @@ import {
 import * as packagingEngine from './packagingEngine';
 
 // ============================================================================
-// Secret-at-rest encryption (Section 39.1): API keys (Steadfast, Gemini) are
-// encrypted at rest and decrypted only in-memory when the backend needs the
-// actual value. The encryption key is derived from APP_ENCRYPTION_KEY when set;
-// a stable per-install fallback is used otherwise so the stored byte form is
-// never plaintext. Production should set APP_ENCRYPTION_KEY.
+// Secret-at-rest encryption & startup credential policy
+// Production MUST provide APP_ENCRYPTION_KEY and INITIAL_OWNER_PASSWORD.
+// Development/test allow fallbacks with loud warnings so Owner isn't locked out.
 // ============================================================================
+const DEV_ENCRYPTION_FALLBACK = 'mirage-perfume-encryption-key-v1';
+const DEV_OWNER_PASSWORD_FALLBACK = 'mirage2026';
+let warnedMissingEncryptionKey = false;
+let warnedMissingOwnerPassword = false;
+let warnedMissingSeedPassword = false;
+
+export function validateStartupSecurityEnv(): void {
+  const isProd = process.env.NODE_ENV === 'production';
+  const encKey = process.env.APP_ENCRYPTION_KEY?.trim();
+  const ownerPassword = process.env.INITIAL_OWNER_PASSWORD?.trim();
+
+  if (!encKey) {
+    if (isProd) {
+      throw new Error('[SECURITY FATAL] APP_ENCRYPTION_KEY environment variable is required when NODE_ENV=production.');
+    }
+    if (!warnedMissingEncryptionKey) {
+      warnedMissingEncryptionKey = true;
+      console.warn('[SECURITY WARNING] APP_ENCRYPTION_KEY is unset; using development fallback key. Never run production without APP_ENCRYPTION_KEY.');
+    }
+  }
+
+  if (!ownerPassword) {
+    if (isProd) {
+      throw new Error('[SECURITY FATAL] INITIAL_OWNER_PASSWORD environment variable is required when NODE_ENV=production.');
+    }
+    if (!warnedMissingOwnerPassword) {
+      warnedMissingOwnerPassword = true;
+      console.warn('[SECURITY WARNING] INITIAL_OWNER_PASSWORD is unset; using development fallback seed password. Never run production without INITIAL_OWNER_PASSWORD.');
+    }
+  }
+}
+
+export function getInitialOwnerPassword(): string {
+  const isProd = process.env.NODE_ENV === 'production';
+  const configured = process.env.INITIAL_OWNER_PASSWORD?.trim();
+  if (configured) return configured;
+  if (isProd) {
+    throw new Error('[SECURITY FATAL] INITIAL_OWNER_PASSWORD environment variable is required when NODE_ENV=production.');
+  }
+  if (!warnedMissingOwnerPassword) {
+    warnedMissingOwnerPassword = true;
+    console.warn('[SECURITY WARNING] INITIAL_OWNER_PASSWORD is unset; using development fallback seed password. Never run production without INITIAL_OWNER_PASSWORD.');
+  }
+  return DEV_OWNER_PASSWORD_FALLBACK;
+}
+
+export function getInitialSeedPassword(): string {
+  const isProd = process.env.NODE_ENV === 'production';
+  const configured = process.env.INITIAL_SEED_PASSWORD?.trim();
+  if (configured) return configured;
+  if (isProd) {
+    if (!warnedMissingSeedPassword) {
+      warnedMissingSeedPassword = true;
+      console.warn('[SECURITY WARNING] INITIAL_SEED_PASSWORD is unset in production; non-owner seed accounts initialized with random unguessable passwords.');
+    }
+    return crypto.randomBytes(32).toString('hex');
+  }
+  return getInitialOwnerPassword();
+}
+
 function getSecretKey(): Buffer {
-  const source = process.env.APP_ENCRYPTION_KEY || 'mirage-perfume-encryption-key-v1';
+  const isProd = process.env.NODE_ENV === 'production';
+  const configured = process.env.APP_ENCRYPTION_KEY?.trim();
+  if (!configured) {
+    if (isProd) {
+      throw new Error('[SECURITY FATAL] APP_ENCRYPTION_KEY environment variable is required when NODE_ENV=production.');
+    }
+    if (!warnedMissingEncryptionKey) {
+      warnedMissingEncryptionKey = true;
+      console.warn('[SECURITY WARNING] APP_ENCRYPTION_KEY is unset; using development fallback key. Never run production without APP_ENCRYPTION_KEY.');
+    }
+  }
+  const source = configured || DEV_ENCRYPTION_FALLBACK;
   return crypto.createHash('sha256').update(source).digest();
 }
 
@@ -214,7 +285,7 @@ export class MirageDB {
     api_key: encryptSecret(process.env.STEADFAST_API_KEY || 'demo-api-key'),
     secret_key: encryptSecret(process.env.STEADFAST_SECRET_KEY || 'demo-secret-key'),
     base_url: process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1',
-    webhook_secret: process.env.STEADFAST_WEBHOOK_SECRET || '',
+    webhook_secret: process.env.STEADFAST_WEBHOOK_SECRET ? encryptSecret(process.env.STEADFAST_WEBHOOK_SECRET) : '',
     is_live: false,
     webhook_enabled: true,
     auto_sync_enabled: false,
@@ -9641,14 +9712,15 @@ export class MirageDB {
     paymentAccountsData.forEach(p => this.paymentAccounts.set(p.id, p));
 
     // 3. Initial Users (Section 20.0, 20.0a)
-    const defaultPasswordHash = hashPassword('mirage2026');
+    const ownerPasswordHash = hashPassword(getInitialOwnerPassword());
+    const staffPasswordHash = hashPassword(getInitialSeedPassword());
     const usersData: User[] = [
       {
         id: 'usr_owner',
         name: 'Sobuj Sehk (Owner)',
         email: 'sobuj@mirageperfume.com',
         phone: '01711000001',
-        password: defaultPasswordHash,
+        password: ownerPasswordHash,
         tier: 1,
         role: 'Owner',
         active: true,
@@ -9684,7 +9756,7 @@ export class MirageDB {
         name: 'Arif Rahman (Accountant / GM)',
         email: 'arif@mirageperfume.com',
         phone: '01711000002',
-        password: defaultPasswordHash,
+        password: staffPasswordHash,
         tier: 2,
         role: 'Accountant',
         active: true,
@@ -9709,7 +9781,7 @@ export class MirageDB {
         name: 'Tanvir Ahmed (Sales / Showroom)',
         email: 'tanvir@mirageperfume.com',
         phone: '01711000003',
-        password: defaultPasswordHash,
+        password: staffPasswordHash,
         tier: 3,
         role: 'Showroom & Sales',
         active: true,
@@ -9729,7 +9801,7 @@ export class MirageDB {
         name: 'Kalam Hossain (Packing Team)',
         email: 'kalam@mirageperfume.com',
         phone: '01711000004',
-        password: defaultPasswordHash,
+        password: staffPasswordHash,
         tier: 4,
         role: 'Packing Team',
         active: true,

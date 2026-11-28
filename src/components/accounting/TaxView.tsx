@@ -99,7 +99,6 @@ export const TaxView: React.FC<{ hideNavTabs?: boolean }> = ({ hideNavTabs = fal
       const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
       const res = await fetch('/api/accounting/tax', { headers });
       if (res.ok) {
@@ -148,7 +147,6 @@ export const TaxView: React.FC<{ hideNavTabs?: boolean }> = ({ hideNavTabs = fal
       const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (currentUser?.id) headers['x-authenticated-user-id'] = currentUser.id;
 
       const res = await fetch('/api/accounting/tax/deposit', {
         method: 'POST',
