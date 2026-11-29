@@ -13,6 +13,7 @@ import {
   Bell,
   RefreshCw,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { hrApi } from './hrApi';
 import { HRDashboardTab } from './HRDashboardTab';
 import { EmployeesTab } from './EmployeesTab';
@@ -30,6 +31,11 @@ interface HRManagementViewProps {
 }
 
 export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser }) => {
+  const { can } = useAuth();
+  const canViewSalary = can('view_salary_data') || can('manage_payroll') || can('manage_hr');
+  const canManagePayroll = can('view_salary_data') || can('manage_payroll');
+  const canManageHr = can('manage_hr');
+
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
     | 'employees'
@@ -98,7 +104,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
         hrApi.getRegularizationRequests(),
         hrApi.getLeaveTypes(),
         hrApi.getLeaveRequests(),
-        hrApi.getSalaryAdvances(),
+        canViewSalary ? hrApi.getSalaryAdvances().catch(() => []) : Promise.resolve([]),
         hrApi.getJobOpenings(),
         hrApi.getCandidates(),
         hrApi.getGoals(),
@@ -139,7 +145,13 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [canViewSalary]);
+
+  useEffect(() => {
+    if (activeTab === 'payroll' && !canManagePayroll) {
+      setActiveTab('dashboard');
+    }
+  }, [activeTab, canManagePayroll]);
 
   // Handler helpers
   const handlePunch = async (type: 'check_in' | 'check_out', notes?: string) => {
@@ -348,7 +360,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
       icon: Calendar,
       badge: leaveRequests.filter(r => r.status.includes('pending')).length,
     },
-    { id: 'payroll', label: 'Payroll & Advances', icon: DollarSign },
+    ...(canManagePayroll ? [{ id: 'payroll', label: 'Payroll & Advances', icon: DollarSign }] : []),
     { id: 'recruitment', label: 'Recruitment', icon: Briefcase },
     { id: 'performance', label: 'Performance', icon: TrendingUp },
     { id: 'offboarding', label: 'Offboarding', icon: UserMinus },
@@ -431,13 +443,16 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
                 total_employees: employees.length,
                 present_today: attendanceLogs.filter(a => a.status === 'present').length,
                 on_leave: leaveRequests.filter(r => r.status === 'approved').length,
-                pending_approvals: leaveRequests.filter(r => r.status.includes('pending')).length + salaryAdvances.filter(a => a.status === 'approved').length,
+                pending_approvals:
+                  leaveRequests.filter(r => r.status.includes('pending')).length +
+                  (canViewSalary ? salaryAdvances.filter(a => a.status === 'approved').length : 0),
               }}
               employees={employees}
               attendanceToday={attendanceLogs}
               pendingLeaves={leaveRequests.filter(r => r.status.includes('pending'))}
-              pendingAdvances={salaryAdvances.filter(a => a.status === 'approved' || a.status === 'requested')}
+              pendingAdvances={canViewSalary ? salaryAdvances.filter(a => a.status === 'approved' || a.status === 'requested') : []}
               pendingRegularizations={regularizationRequests.filter(r => r.status === 'pending')}
+              canViewSalary={canViewSalary}
               onNavigateTab={(t: string) => setActiveTab(t as any)}
               onRefresh={loadData}
               currentUser={currentUser}
@@ -454,6 +469,8 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               designations={designations}
               branches={branches}
               shifts={shifts}
+              canViewSalary={canViewSalary}
+              canManageHr={canManageHr}
               onCreateEmployee={handleCreateEmployee}
               onUpdateEmployee={handleUpdateEmployee}
               onAddDocument={handleUploadDoc}
@@ -492,7 +509,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
             />
           )}
 
-          {activeTab === 'payroll' && (
+          {activeTab === 'payroll' && canManagePayroll && (
             <PayrollAdvancesTab
               employees={employees}
               salaryAdvances={salaryAdvances}
@@ -510,6 +527,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               jobs={jobs}
               candidates={candidates}
               departments={departments}
+              canViewSalary={canViewSalary}
               onCreateJob={handleCreateJob}
               onCreateCandidate={handleCreateCandidate}
               onUpdateStage={handleUpdateCandidateStage}
@@ -533,6 +551,8 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               offboardings={offboardings}
               employees={employees}
               paymentAccounts={paymentAccounts}
+              canViewSalary={canViewSalary}
+              canManageHr={canManageHr}
               onInitiateExit={handleInitiateExit}
               onUpdateClearance={handleUpdateClearance}
               onCalculateFnF={handleCalculateFnF}

@@ -1,4 +1,4 @@
-import { db } from './db';
+import { db, ANON_WALKIN_CUSTOMER_ID } from './db';
 import {
   Lead,
   LeadStage,
@@ -60,6 +60,29 @@ export class CRMService {
     this.seedCRMData();
   }
 
+  private isAnonymousCustomerId(customerId?: string | null): boolean {
+    if (!customerId) return false;
+    if (customerId === ANON_WALKIN_CUSTOMER_ID) return true;
+    return db.customers.get(customerId)?.is_anonymous === true;
+  }
+
+  private assertRealCustomer(customerId?: string | null): Customer {
+    if (!customerId || this.isAnonymousCustomerId(customerId)) {
+      throw new Error('Customer not found');
+    }
+    const cust = db.customers.get(customerId);
+    if (!cust || cust.is_anonymous) {
+      throw new Error('Customer not found');
+    }
+    return cust;
+  }
+
+  private getRealCustomers(): Customer[] {
+    return Array.from(db.customers.values()).filter(
+      c => !c.is_anonymous && c.id !== ANON_WALKIN_CUSTOMER_ID
+    );
+  }
+
   // ==========================================================================
   // SEED INITIAL DATA (Mirage Perfume Context)
   // ==========================================================================
@@ -86,8 +109,8 @@ export class CRMService {
       });
     }
 
-    // Attach tags to some existing customers
-    const existingCustomers = Array.from(db.customers.values());
+    // Attach tags to some existing customers (exclude reserved anonymous customer)
+    const existingCustomers = this.getRealCustomers();
     if (existingCustomers.length > 0) {
       const c1 = existingCustomers[0];
       this.customerTags.set(c1.id, new Set(['tag_vip', 'tag_repeat', 'tag_messenger']));
@@ -392,13 +415,17 @@ export class CRMService {
 
     const normPhone = data.phone.replace(/\D/g, '');
     // Lead deduplication check: does an existing customer have this phone?
-    let matchedCustomerId = data.customer_id || null;
+    let matchedCustomerId =
+      data.customer_id && !this.isAnonymousCustomerId(data.customer_id) ? data.customer_id : null;
     let customerName = data.name;
-    for (const cust of db.customers.values()) {
-      if (cust.phone.replace(/\D/g, '') === normPhone) {
-        matchedCustomerId = cust.id;
-        customerName = cust.name;
-        break;
+    if (normPhone) {
+      for (const cust of this.getRealCustomers()) {
+        const cPhone = (cust.phone || '').replace(/\D/g, '');
+        if (cPhone && cPhone === normPhone) {
+          matchedCustomerId = cust.id;
+          customerName = cust.name;
+          break;
+        }
       }
     }
 
@@ -595,6 +622,9 @@ export class CRMService {
     if (!data.customer_id) {
       throw new Error('Customer ID is required to log an interaction.');
     }
+    if (this.isAnonymousCustomerId(data.customer_id)) {
+      throw new Error('Customer not found');
+    }
 
     const id = `INT-${this.nextInteractionSeq++}`;
     const interaction: CRMInteraction = {
@@ -679,6 +709,9 @@ export class CRMService {
   public createTask(data: Partial<CRMTask>, actorId: string, actorName: string): CRMTask {
     if (!data.title || !data.due_at) {
       throw new Error('Title and Due Date/Time are required for a task.');
+    }
+    if (data.customer_id && this.isAnonymousCustomerId(data.customer_id)) {
+      throw new Error('Customer not found');
     }
 
     const id = `TASK-${this.nextTaskSeq++}`;
@@ -806,10 +839,11 @@ export class CRMService {
   // ==========================================================================
   public getCustomerTimeline(customerId: string): UnifiedTimelineEvent[] {
     const events: UnifiedTimelineEvent[] = [];
+    if (this.isAnonymousCustomerId(customerId)) return [];
     const customer = db.customers.get(customerId);
-    if (!customer) return [];
+    if (!customer || customer.is_anonymous) return [];
 
-    const normPhone = customer.phone.replace(/\D/g, '');
+    const normPhone = (customer.phone || '').replace(/\D/g, '');
 
     // 1. Interactions
     for (const inter of this.interactions.values()) {
@@ -830,7 +864,9 @@ export class CRMService {
 
     // 2. Real Orders from existing db.orders
     for (const order of db.orders.values()) {
-      const matchCust = order.customer_id === customerId || order.customer_phone.replace(/\D/g, '') === normPhone;
+      const matchCust =
+        order.customer_id === customerId ||
+        (normPhone.length > 0 && (order.customer_phone || '').replace(/\D/g, '') === normPhone);
       if (matchCust) {
         const itemsSummary = order.items.map(i => `${i.quantity}x ${i.product_name}`).join(', ');
 
@@ -928,7 +964,7 @@ export class CRMService {
 
     // 3. Real Customer Returns
     for (const ret of db.customerReturns.values()) {
-      if (ret.customer_id === customerId || ret.customer_phone.replace(/\D/g, '') === normPhone) {
+      if (ret.customer_id === customerId || (normPhone.length > 0 && (ret.customer_phone || '').replace(/\D/g, '') === normPhone)) {
         events.push({
           id: `ev_ret_${ret.id}`,
           timestamp: ret.created_at,
@@ -1014,19 +1050,20 @@ export class CRMService {
   // CUSTOMER 360 (AGGREGATED & UNIFIED)
   // ==========================================================================
   public getCustomer360(customerId: string): Customer360Data | null {
+    if (this.isAnonymousCustomerId(customerId)) return null;
     const customer = db.customers.get(customerId);
-    if (!customer) return null;
+    if (!customer || customer.is_anonymous) return null;
 
-    const normPhone = customer.phone.replace(/\D/g, '');
+    const normPhone = (customer.phone || '').replace(/\D/g, '');
 
     // Orders
     const orders = Array.from(db.orders.values())
-      .filter(o => o.customer_id === customerId || o.customer_phone.replace(/\D/g, '') === normPhone)
+      .filter(o => o.customer_id === customerId || (normPhone.length > 0 && (o.customer_phone || '').replace(/\D/g, '') === normPhone))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
     // Returns
     const returns = Array.from(db.customerReturns.values()).filter(
-      r => r.customer_id === customerId || r.customer_phone.replace(/\D/g, '') === normPhone
+      r => r.customer_id === customerId || (normPhone.length > 0 && (r.customer_phone || '').replace(/\D/g, '') === normPhone)
     );
 
     // Tags
@@ -1136,13 +1173,7 @@ export class CRMService {
   // CUSTOMER LIFECYCLE (DETERMINISTIC + MANUAL OVERRIDE)
   // ==========================================================================
   public computeLifecycle(customerId: string): CustomerLifecycleRecord {
-    const existing = this.lifecycles.get(customerId);
-    if (existing && existing.manual_override) {
-      return existing;
-    }
-
-    const customer = db.customers.get(customerId);
-    if (!customer) {
+    if (this.isAnonymousCustomerId(customerId)) {
       return {
         customer_id: customerId,
         status: 'new',
@@ -1151,9 +1182,24 @@ export class CRMService {
       };
     }
 
-    const normPhone = customer.phone.replace(/\D/g, '');
+    const existing = this.lifecycles.get(customerId);
+    if (existing && existing.manual_override) {
+      return existing;
+    }
+
+    const customer = db.customers.get(customerId);
+    if (!customer || customer.is_anonymous) {
+      return {
+        customer_id: customerId,
+        status: 'new',
+        manual_override: false,
+        computed_at: new Date().toISOString(),
+      };
+    }
+
+    const normPhone = (customer.phone || '').replace(/\D/g, '');
     const orders = Array.from(db.orders.values()).filter(
-      o => (o.customer_id === customerId || o.customer_phone.replace(/\D/g, '') === normPhone) && o.status !== 'cancelled'
+      o => (o.customer_id === customerId || (normPhone.length > 0 && (o.customer_phone || '').replace(/\D/g, '') === normPhone)) && o.status !== 'cancelled'
     );
 
     let status: CustomerLifecycleStatus = 'new';
@@ -1194,6 +1240,7 @@ export class CRMService {
     actorId: string,
     actorName: string
   ): CustomerLifecycleRecord {
+    this.assertRealCustomer(customerId);
     const record: CustomerLifecycleRecord = {
       customer_id: customerId,
       status,
@@ -1222,6 +1269,7 @@ export class CRMService {
     actorId: string,
     actorName: string
   ): CustomerLifecycleRecord {
+    this.assertRealCustomer(customerId);
     const prev = this.lifecycles.get(customerId);
     if (prev) {
       prev.manual_override = false;
@@ -1245,6 +1293,7 @@ export class CRMService {
   // CUSTOMER PREFERENCES
   // ==========================================================================
   public getPreferences(customerId: string): CustomerPreferences | null {
+    if (this.isAnonymousCustomerId(customerId)) return null;
     return this.preferences.get(customerId) || null;
   }
 
@@ -1254,6 +1303,7 @@ export class CRMService {
     actorId: string,
     actorName: string
   ): CustomerPreferences {
+    this.assertRealCustomer(customerId);
     const existing = this.preferences.get(customerId) || {
       customer_id: customerId,
       preferred_channel: 'messenger',
@@ -1304,6 +1354,7 @@ export class CRMService {
   }
 
   public addTagToCustomer(customerId: string, tagId: string, actorId: string, actorName: string) {
+    this.assertRealCustomer(customerId);
     let set = this.customerTags.get(customerId);
     if (!set) {
       set = new Set();
@@ -1323,6 +1374,7 @@ export class CRMService {
   }
 
   public removeTagFromCustomer(customerId: string, tagId: string, actorId: string, actorName: string) {
+    this.assertRealCustomer(customerId);
     const set = this.customerTags.get(customerId);
     if (set) {
       set.delete(tagId);
@@ -1340,6 +1392,7 @@ export class CRMService {
 
   public bulkTagCustomers(customerIds: string[], tagIds: string[], actorId: string, actorName: string) {
     for (const cid of customerIds) {
+      if (this.isAnonymousCustomerId(cid)) continue;
       for (const tid of tagIds) {
         this.addTagToCustomer(cid, tid, actorId, actorName);
       }
@@ -1347,7 +1400,7 @@ export class CRMService {
   }
 
   public filterCustomers(filter: CustomerSegmentFilter): Customer[] {
-    let results = Array.from(db.customers.values());
+    let results = this.getRealCustomers();
 
     // Search query
     if (filter.search_query) {
@@ -1469,6 +1522,7 @@ export class CRMService {
     if (!data.customer_id || !data.subject || !data.description) {
       throw new Error('Customer ID, Subject, and Description are required for a support ticket.');
     }
+    this.assertRealCustomer(data.customer_id);
 
     const id = `TCK-${this.nextTicketSeq++}`;
     const ticket: CRMTicket = {
@@ -1585,6 +1639,7 @@ export class CRMService {
     if (!data.customer_id || !data.rating) {
       throw new Error('Customer ID and 1-5 Rating are required.');
     }
+    this.assertRealCustomer(data.customer_id);
 
     const id = `FB-${Date.now()}`;
     const fb: CRMFeedback = {
@@ -1616,7 +1671,10 @@ export class CRMService {
   // SPECIAL DATES (BIRTHDAYS, ANNIVERSARIES)
   // ==========================================================================
   public getSpecialDates(customerId?: string): SpecialDate[] {
-    let list = Array.from(this.specialDates.values());
+    if (customerId && this.isAnonymousCustomerId(customerId)) return [];
+    let list = Array.from(this.specialDates.values()).filter(
+      sd => !this.isAnonymousCustomerId(sd.customer_id)
+    );
     if (customerId) {
       list = list.filter(sd => sd.customer_id === customerId);
     }
@@ -1624,7 +1682,7 @@ export class CRMService {
       const cust = db.customers.get(sd.customer_id);
       return {
         ...sd,
-        customer_name: cust ? cust.name : 'Unknown Customer',
+        customer_name: cust && !cust.is_anonymous ? cust.name : 'Unknown Customer',
         occasion: sd.type || sd.label,
       };
     });
@@ -1647,7 +1705,7 @@ export class CRMService {
 
     for (const sd of this.specialDates.values()) {
       const cust = db.customers.get(sd.customer_id);
-      if (!cust) continue;
+      if (!cust || cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) continue;
 
       const [month, day] = sd.date.slice(5).split('-').map(Number);
       if (!month || !day) continue;
@@ -1675,6 +1733,7 @@ export class CRMService {
     if (!data.customer_id || !data.date || !data.label) {
       throw new Error('Customer ID, Date (YYYY-MM-DD), and Label are required.');
     }
+    this.assertRealCustomer(data.customer_id);
 
     const id = `SD-${Date.now()}`;
     const sd: SpecialDate = {
@@ -1842,10 +1901,10 @@ export class CRMService {
     const opps: ReorderOpportunity[] = [];
     const now = Date.now();
 
-    for (const customer of db.customers.values()) {
-      const normPhone = customer.phone.replace(/\D/g, '');
+    for (const customer of this.getRealCustomers()) {
+      const normPhone = (customer.phone || '').replace(/\D/g, '');
       const validOrders = Array.from(db.orders.values())
-        .filter(o => (o.customer_id === customer.id || o.customer_phone.replace(/\D/g, '') === normPhone) && o.status !== 'cancelled')
+        .filter(o => (o.customer_id === customer.id || (normPhone.length > 0 && (o.customer_phone || '').replace(/\D/g, '') === normPhone)) && o.status !== 'cancelled')
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
       if (validOrders.length === 0) continue;
@@ -1977,12 +2036,12 @@ export class CRMService {
       // 2. Customer Dormant trigger
       if (rule.trigger_type === 'customer_dormant' && rule.action_type === 'update_lifecycle') {
         const thresholdDays = rule.config.days_threshold || 60;
-        for (const cust of db.customers.values()) {
+        for (const cust of this.getRealCustomers()) {
           const lc = this.lifecycles.get(cust.id);
           if (!lc || !lc.manual_override) {
-            const normPhone = cust.phone.replace(/\D/g, '');
+            const normPhone = (cust.phone || '').replace(/\D/g, '');
             const orders = Array.from(db.orders.values())
-              .filter(o => (o.customer_id === cust.id || o.customer_phone.replace(/\D/g, '') === normPhone) && o.status !== 'cancelled')
+              .filter(o => (o.customer_id === cust.id || (normPhone.length > 0 && (o.customer_phone || '').replace(/\D/g, '') === normPhone)) && o.status !== 'cancelled')
               .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
             if (orders.length > 0) {
@@ -2050,7 +2109,7 @@ export class CRMService {
       reactivation: 0,
       loyal: 0,
     };
-    for (const cust of db.customers.values()) {
+    for (const cust of this.getRealCustomers()) {
       const lc = this.computeLifecycle(cust.id);
       if (lifecycleCounts[lc.status] !== undefined) {
         lifecycleCounts[lc.status]++;
@@ -2176,7 +2235,7 @@ export class CRMService {
     }));
 
     // Customer Retention
-    const customers = Array.from(db.customers.values());
+    const customers = this.getRealCustomers();
     const totalCustomers = customers.length;
     const repeatBuyers = customers.filter(c => c.order_count >= 2).length;
     const repeatRate = totalCustomers > 0 ? Math.round((repeatBuyers / totalCustomers) * 100) : 0;

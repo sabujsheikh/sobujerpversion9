@@ -38,11 +38,39 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
   layout = 'grid',
   onCustomerSelected,
 }) => {
-  const { customers } = useApp();
+  const { customers, orders = [] } = useApp();
   const [activeField, setActiveField] = useState<'name' | 'phone' | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [matchedCustomer, setMatchedCustomer] = useState<Customer | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const eligibleCustomers = useMemo(
+    () => customers.filter((c) => !c.is_anonymous && c.id !== 'cust_walkin_anon'),
+    [customers]
+  );
+
+  const getLastOrderDate = (cust: Customer): string | null => {
+    let raw = cust.last_order_date || '';
+    if (!raw && Array.isArray(orders) && orders.length > 0) {
+      const custPhoneClean = (cust.phone || '').replace(/[^0-9]/g, '');
+      const matching = orders
+        .filter(
+          (o) =>
+            o.status !== 'cancelled' &&
+            (o.customer_id === cust.id ||
+              (custPhoneClean.length > 0 &&
+                (o.customer_phone || '').replace(/[^0-9]/g, '') === custPhoneClean))
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (matching[0]?.created_at) {
+        raw = matching[0].created_at;
+      }
+    }
+    if (!raw) return null;
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw.slice(0, 10);
+    return parsed.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
 
   // Close suggestions when clicking outside
   useEffect(() => {
@@ -60,19 +88,19 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
   useEffect(() => {
     const cleanPhone = customerPhone.replace(/[^0-9]/g, '');
     if (cleanPhone.length >= 10) {
-      const exact = customers.find(c => {
+      const exact = eligibleCustomers.find(c => {
         const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
         return cPhone && (cPhone === cleanPhone || cPhone.endsWith(cleanPhone) || cleanPhone.endsWith(cPhone));
       });
       if (exact) {
         setMatchedCustomer(exact);
-      } else if (matchedCustomer && matchedCustomer.phone.replace(/[^0-9]/g, '') !== cleanPhone) {
+      } else {
         setMatchedCustomer(null);
       }
-    } else if (!customerPhone && !customerName) {
+    } else {
       setMatchedCustomer(null);
     }
-  }, [customerPhone, customerName, customers]);
+  }, [customerPhone, eligibleCustomers]);
 
   // Compute matches based on either phone or name input
   const matches = useMemo(() => {
@@ -83,7 +111,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
       return [];
     }
 
-    const scored = customers
+    const scored = eligibleCustomers
       .map(c => {
         const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
         const cName = (c.name || '').toLowerCase();
@@ -111,7 +139,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
       .map(item => item.customer);
 
     return scored;
-  }, [customers, customerPhone, customerName]);
+  }, [eligibleCustomers, customerPhone, customerName]);
 
   const handleSelectCustomer = (cust: Customer) => {
     setMatchedCustomer(cust);
@@ -140,27 +168,52 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
   return (
     <div ref={containerRef} className="relative space-y-2">
       {/* Recognized Customer Badge / Indicator */}
-      {matchedCustomer && (
-        <div className="flex items-center justify-between px-2.5 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px] animate-fadeIn">
-          <div className="flex items-center gap-2 overflow-hidden">
-            <span className="flex items-center gap-1 font-semibold text-[var(--accent-secondary)] shrink-0">
-              <CheckCircle2 className="w-3.5 h-3.5 text-[var(--status-green)]" />
-              Recognized Customer:
-            </span>
-            <span className="font-medium text-[var(--text)] truncate">{matchedCustomer.name}</span>
-            <span className="text-[var(--text-secondary)] font-mono text-[10px] shrink-0">({matchedCustomer.phone})</span>
-            <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] shrink-0">
-              {matchedCustomer.order_count || 0} orders · ৳{(matchedCustomer.total_spent || 0).toLocaleString()}
-            </span>
+      {matchedCustomer && !matchedCustomer.is_anonymous && matchedCustomer.id !== 'cust_walkin_anon' && (
+        layout === 'pos' ? (() => {
+          const lastDate = getLastOrderDate(matchedCustomer);
+          const orderCount = matchedCustomer.order_count || 0;
+          return (
+            <div
+              data-testid="pos-returning-customer-chip"
+              className="flex items-center justify-between px-2.5 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px] animate-fadeIn"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 truncate text-[var(--text)]">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--status-green)] shrink-0" />
+                <span className="truncate font-medium">
+                  Returning customer: {orderCount} orders{lastDate ? `, last purchase ${lastDate}` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearMatched}
+                className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-red)] hover:underline ml-2 shrink-0 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          );
+        })() : (
+          <div className="flex items-center justify-between px-2.5 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px] animate-fadeIn">
+            <div className="flex items-center gap-2 overflow-hidden">
+              <span className="flex items-center gap-1 font-semibold text-[var(--accent-secondary)] shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--status-green)]" />
+                Recognized Customer:
+              </span>
+              <span className="font-medium text-[var(--text)] truncate">{matchedCustomer.name}</span>
+              <span className="text-[var(--text-secondary)] font-mono text-[10px] shrink-0">({matchedCustomer.phone})</span>
+              <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)] shrink-0">
+                {matchedCustomer.order_count || 0} orders · ৳{(matchedCustomer.total_spent || 0).toLocaleString()}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearMatched}
+              className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-red)] hover:underline ml-2 shrink-0 cursor-pointer"
+            >
+              Clear / Change
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleClearMatched}
-            className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-red)] hover:underline ml-2 shrink-0 cursor-pointer"
-          >
-            Clear / Change
-          </button>
-        </div>
+        )
       )}
 
       {/* Inputs Layout */}
@@ -299,49 +352,54 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
             <span className="text-[9px]">Tap to auto-fill</span>
           </div>
           <div className="divide-y divide-[var(--border)]">
-            {matches.map(cust => (
-              <button
-                key={cust.id}
-                type="button"
-                onClick={() => handleSelectCustomer(cust)}
-                className="w-full text-left px-3 py-2 hover:bg-[var(--surface-sunken)] transition-colors flex items-center justify-between group cursor-pointer"
-              >
-                <div className="min-w-0 pr-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-[12px] text-[var(--text)] group-hover:text-[var(--accent-secondary)]">
-                      {cust.name}
-                    </span>
-                    <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                      {cust.phone}
-                    </span>
-                    {cust.order_count && cust.order_count > 0 ? (
-                      <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-[var(--surface-sunken)] text-[var(--text)] border border-[var(--border)]">
-                        {cust.order_count} orders
+            {matches.map(cust => {
+              const lastDate = getLastOrderDate(cust);
+              const orderCount = cust.order_count || 0;
+              return (
+                <button
+                  key={cust.id}
+                  type="button"
+                  onClick={() => handleSelectCustomer(cust)}
+                  className="w-full text-left px-3 py-2 hover:bg-[var(--surface-sunken)] transition-colors flex items-center justify-between group cursor-pointer"
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="flex items-center flex-wrap gap-2">
+                      <span className="font-semibold text-[12px] text-[var(--text)] group-hover:text-[var(--accent-secondary)]">
+                        {cust.name}
                       </span>
-                    ) : (
-                      <span className="text-[9px] font-semibold text-[var(--text-secondary)]">New</span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                        {cust.phone || 'No phone'}
+                      </span>
+                      <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-[var(--surface-sunken)] text-[var(--text)] border border-[var(--border)]">
+                        {orderCount} orders
+                      </span>
+                      {lastDate && (
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          Last: {lastDate}
+                        </span>
+                      )}
+                    </div>
+                    {cust.addresses && cust.addresses[0]?.address_text && (
+                      <p className="text-[11px] text-[var(--text-secondary)] truncate flex items-center gap-1 mt-0.5">
+                        <MapPin className="w-3 h-3 shrink-0 opacity-70" />
+                        <span className="truncate">{cust.addresses[0].address_text}</span>
+                      </p>
                     )}
                   </div>
-                  {cust.addresses && cust.addresses[0]?.address_text && (
-                    <p className="text-[11px] text-[var(--text-secondary)] truncate flex items-center gap-1 mt-0.5">
-                      <MapPin className="w-3 h-3 shrink-0 opacity-70" />
-                      <span className="truncate">{cust.addresses[0].address_text}</span>
-                    </p>
-                  )}
-                </div>
-                <div className="shrink-0 text-right">
-                  <span className="text-[11px] font-semibold font-mono text-[var(--text)]">
-                    ৳{(cust.total_spent || 0).toLocaleString()}
-                  </span>
-                </div>
-              </button>
-            ))}
+                  <div className="shrink-0 text-right">
+                    <span className="text-[11px] font-semibold font-mono text-[var(--text)]">
+                      ৳{(cust.total_spent || 0).toLocaleString()}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* No match indicator when query is typed */}
-      {showDropdown && matches.length === 0 && (customerPhone.length >= 4 || customerName.trim().length >= 3) && (
+      {showDropdown && matches.length === 0 && (customerPhone.replace(/[^0-9]/g, '').length >= 4 || customerName.trim().length >= 3) && (
         <div className="absolute z-50 left-0 right-0 mt-1 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-2.5 text-[11px] text-[var(--text-secondary)] flex items-center justify-between animate-in fade-in duration-100">
           <div className="flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[var(--accent-secondary)] shrink-0" />

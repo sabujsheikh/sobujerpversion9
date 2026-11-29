@@ -18,6 +18,7 @@ interface RecruitmentTabProps {
   jobs: any[];
   candidates: any[];
   departments: any[];
+  canViewSalary?: boolean;
   onCreateJob: (data: any) => Promise<void>;
   onCreateCandidate: (data: any) => Promise<void>;
   onUpdateStage: (id: string, stage: string, notes: string) => Promise<void>;
@@ -28,6 +29,7 @@ export const RecruitmentTab: React.FC<RecruitmentTabProps> = ({
   jobs,
   candidates,
   departments,
+  canViewSalary = false,
   onCreateJob,
   onCreateCandidate,
   onUpdateStage,
@@ -462,17 +464,19 @@ export const RecruitmentTab: React.FC<RecruitmentTabProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Base Monthly Salary (৳) *</label>
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  value={hireForm.base_salary}
-                  onChange={e => setHireForm({ ...hireForm, base_salary: Number(e.target.value) })}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
-                />
-              </div>
+              {canViewSalary && (
+                <div>
+                  <label className="block text-stone-700 font-semibold mb-1">Base Monthly Salary (৳) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={hireForm.base_salary}
+                    onChange={e => setHireForm({ ...hireForm, base_salary: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded border border-stone-300"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-stone-700 font-semibold mb-1">Joining Date</label>

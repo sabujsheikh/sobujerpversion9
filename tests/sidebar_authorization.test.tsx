@@ -142,4 +142,69 @@ describe('Frontend AuthContext can() semantics & Sidebar capability filtering', 
     expect(labels).not.toContain('Payroll');
     expect(labels).not.toContain('Journal (Advanced)');
   });
+
+  it('hides Users & Roles from manager sidebar based on manage_users capability', () => {
+    mockCurrentUser = {
+      id: 'usr_mgr_test',
+      name: 'Manager Test',
+      email: 'mgr@mirageperfume.com',
+      phone: '01700000002',
+      role: 'Manager',
+      role_key: 'manager',
+      tier: 2,
+      active: true,
+      capabilities: [],
+      toggles: {},
+      created_at: new Date().toISOString(),
+    };
+
+    act(() => {
+      root.render(<Sidebar />);
+    });
+
+    const settingsBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Settings')
+    );
+    if (settingsBtn) {
+      act(() => {
+        settingsBtn.click();
+      });
+    }
+
+    const labels = getVisibleButtonLabels();
+    expect(labels).not.toContain('Users & Roles');
+  });
+
+  it('hides Payroll from accountant sidebar while keeping Expenses and Journal visible', () => {
+    mockCurrentUser = {
+      id: 'usr_acc_test',
+      name: 'Accountant Test',
+      email: 'arif@mirageperfume.com',
+      phone: '01700000003',
+      role: 'Accountant',
+      role_key: 'accountant',
+      tier: 2,
+      active: true,
+      capabilities: [],
+      toggles: {},
+      created_at: new Date().toISOString(),
+    };
+
+    act(() => {
+      root.render(<Sidebar />);
+    });
+
+    const accountingBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Accounting')
+    );
+    expect(accountingBtn).toBeTruthy();
+    act(() => {
+      accountingBtn!.click();
+    });
+
+    const labels = getVisibleButtonLabels();
+    expect(labels).not.toContain('Payroll');
+    expect(labels).toContain('Expenses');
+    expect(labels).toContain('Journal (Advanced)');
+  });
 });

@@ -33,6 +33,13 @@ import { CustomerLookupInput } from '../common/CustomerLookupInput';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { copyInvoiceToClipboard, saveInvoiceAsImage } from '../../lib/invoiceCapture';
 import { ExtraExpensesEditor } from './ExtraExpensesEditor';
+import {
+  TesterTriggerButton,
+  TesterPickerModal,
+  SelectedTester,
+  DEFAULT_MAX_TESTERS_PER_ORDER,
+  getTotalTesterQty,
+} from './TesterPicker';
 
 export const WalkInPOS: React.FC = () => {
   const { products, createOrder, activeCashierClosing, unclosedCashierDays, setActivePath, settings } = useApp();
@@ -41,22 +48,33 @@ export const WalkInPOS: React.FC = () => {
   const [barcodeInput, setBarcodeInput] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Persistent POS state via sessionStorage
+  // Persistent POS state via sessionStorage (empty by default so anonymous sales don't merge into fake 01700000000)
   const [customerName, setCustomerName] = useState<string>(() => {
     try {
-      return sessionStorage.getItem('mirage_pos_cust_name') || 'Walk-in Customer';
+      const saved = sessionStorage.getItem('mirage_pos_cust_name') || '';
+      return saved === 'Walk-in Customer' ? '' : saved;
     } catch {
-      return 'Walk-in Customer';
+      return '';
     }
   });
 
   const [customerPhone, setCustomerPhone] = useState<string>(() => {
     try {
-      return sessionStorage.getItem('mirage_pos_cust_phone') || '01700000000';
+      const saved = sessionStorage.getItem('mirage_pos_cust_phone') || '';
+      return saved === '01700000000' ? '' : saved;
     } catch {
-      return '01700000000';
+      return '';
     }
   });
+
+  const [deliveryAddress, setDeliveryAddress] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('mirage_pos_cust_address') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showAddressInput, setShowAddressInput] = useState<boolean>(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const autoAddTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -125,6 +143,18 @@ export const WalkInPOS: React.FC = () => {
   const [isCapturingInvoice, setIsCapturingInvoice] = useState<boolean>(false);
   const [posToastMessage, setPosToastMessage] = useState<string | null>(null);
 
+  const [selectedTesters, setSelectedTesters] = useState<SelectedTester[]>(() => {
+    try {
+      const saved = sessionStorage.getItem('mirage_pos_testers');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isTesterModalOpen, setIsTesterModalOpen] = useState<boolean>(false);
+  const maxTestersPerOrder = settings?.max_testers_per_order ?? DEFAULT_MAX_TESTERS_PER_ORDER;
+  const totalTesterCount = useMemo(() => getTotalTesterQty(selectedTesters), [selectedTesters]);
+
   const showPosToast = (msg: string) => {
     setPosToastMessage(msg);
     setTimeout(() => setPosToastMessage(null), 3500);
@@ -135,10 +165,12 @@ export const WalkInPOS: React.FC = () => {
       sessionStorage.setItem('mirage_pos_cart', JSON.stringify(cart));
       sessionStorage.setItem('mirage_pos_cust_name', customerName);
       sessionStorage.setItem('mirage_pos_cust_phone', customerPhone);
+      sessionStorage.setItem('mirage_pos_cust_address', deliveryAddress);
       sessionStorage.setItem('mirage_pos_wholesale', String(wholesaleMode));
       sessionStorage.setItem('mirage_pos_extra_expenses', JSON.stringify(extraExpenses));
+      sessionStorage.setItem('mirage_pos_testers', JSON.stringify(selectedTesters));
     } catch (e) {}
-  }, [cart, customerName, customerPhone, wholesaleMode, extraExpenses]);
+  }, [cart, customerName, customerPhone, deliveryAddress, wholesaleMode, extraExpenses, selectedTesters]);
 
   useEffect(() => {
     searchInputRef.current?.focus();
@@ -393,18 +425,50 @@ export const WalkInPOS: React.FC = () => {
     }
   };
 
+  const updateTesterQuantity = useCallback(
+    (idx: number, delta: number) => {
+      setErrorMsg(null);
+      setSelectedTesters(prev => {
+        if (delta > 0 && getTotalTesterQty(prev) + delta > maxTestersPerOrder) {
+          setErrorMsg(`Maximum ${maxTestersPerOrder} free testers allowed per order.`);
+          return prev;
+        }
+        return prev
+          .map((t, i) => {
+            if (i === idx) {
+              const nextQty = t.quantity + delta;
+              return nextQty > 0 ? { ...t, quantity: nextQty } : null;
+            }
+            return t;
+          })
+          .filter((t): t is SelectedTester => t !== null);
+      });
+    },
+    [maxTestersPerOrder]
+  );
+
+  const removeTester = useCallback((idx: number) => {
+    setErrorMsg(null);
+    setSelectedTesters(prev => prev.filter((_, i) => i !== idx));
+  }, []);
+
   const clearCartSession = () => {
     setCart([]);
     setExtraExpenses([]);
-    setCustomerName('Walk-in Customer');
-    setCustomerPhone('01700000000');
+    setSelectedTesters([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setDeliveryAddress('');
+    setShowAddressInput(false);
     setWholesaleMode(false);
     try {
       sessionStorage.removeItem('mirage_pos_cart');
       sessionStorage.removeItem('mirage_pos_cust_name');
       sessionStorage.removeItem('mirage_pos_cust_phone');
+      sessionStorage.removeItem('mirage_pos_cust_address');
       sessionStorage.removeItem('mirage_pos_wholesale');
       sessionStorage.removeItem('mirage_pos_extra_expenses');
+      sessionStorage.removeItem('mirage_pos_testers');
     } catch (e) {}
   };
 
@@ -490,9 +554,17 @@ export const WalkInPOS: React.FC = () => {
           customer_fee: Math.max(0, Number(ex.customer_fee) || 0),
         }));
 
+      if (totalTesterCount > maxTestersPerOrder) {
+        throw new Error(`Maximum ${maxTestersPerOrder} free testers allowed per order.`);
+      }
+
+      const trimmedPhone = customerPhone.trim();
+      const trimmedAddress = deliveryAddress.trim();
+
       const order = await createOrder({
-        customer_name: customerName || 'Walk-in Customer',
-        customer_phone: customerPhone || '01700000000',
+        customer_name: customerName.trim(),
+        customer_phone: trimmedPhone,
+        delivery_address: trimmedPhone && trimmedAddress ? trimmedAddress : undefined,
         channel: 'walk-in',
         fulfillment_method: 'n_a_walk_in',
         sale_type: wholesaleMode ? 'wholesale' : 'retail',
@@ -503,6 +575,7 @@ export const WalkInPOS: React.FC = () => {
           unit_price: it.unitPrice,
           discount_amount: it.discount,
         })),
+        testers: selectedTesters.length > 0 ? selectedTesters : undefined,
         delivery_charge: 0,
         extra_expenses: cleanedExtras.length > 0 ? cleanedExtras : undefined,
         discount_amount: Math.round(orderDiscountAmount),
@@ -623,6 +696,13 @@ export const WalkInPOS: React.FC = () => {
                     />
                   </div>
                 </form>
+
+                <TesterTriggerButton
+                  onClick={() => setIsTesterModalOpen(true)}
+                  testerCount={totalTesterCount}
+                  maxTesters={maxTestersPerOrder}
+                  className="py-2 shrink-0"
+                />
               </div>
 
               {matchingProducts.length > 0 && searchQuery.trim().length > 0 && (
@@ -679,14 +759,15 @@ export const WalkInPOS: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
-                  {cart.length === 0 ? (
+                  {cart.length === 0 && selectedTesters.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="p-12 text-center text-[12px] text-[var(--text-secondary)]">
                         Order list is empty. Search above or scan barcode to add items.
                       </td>
                     </tr>
                   ) : (
-                    cart.map((item, idx) => (
+                    <>
+                    {cart.map((item, idx) => (
                       <tr key={idx} className="hover:bg-[var(--surface-hover)]">
                         <td className="p-2.5">
                           <div className="flex items-center gap-2.5">
@@ -799,7 +880,68 @@ export const WalkInPOS: React.FC = () => {
                           </button>
                         </td>
                       </tr>
-                    ))
+                    ))}
+                    {selectedTesters.map((tester, tIdx) => (
+                      <tr
+                        key={`pos-tester-${tester.product_id}-${tIdx}`}
+                        className="bg-[color-mix(in_srgb,var(--status-green)_4%,var(--surface))] hover:bg-[color-mix(in_srgb,var(--status-green)_8%,var(--surface))]"
+                      >
+                        <td className="p-2.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-[12px] text-[var(--text)] line-clamp-1">{tester.product_name}</span>
+                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-[color-mix(in_srgb,var(--status-green)_15%,var(--surface))] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_30%,transparent)]">
+                              FREE TESTER
+                            </span>
+                          </div>
+                          {tester.sku && (
+                            <div className="text-[10px] text-[var(--text-secondary)] font-mono">
+                              SKU: {tester.sku}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <div className="inline-flex items-center border border-[color-mix(in_srgb,var(--status-green)_30%,var(--border))] rounded-lg bg-[var(--surface)]">
+                            <button
+                              type="button"
+                              onClick={() => updateTesterQuantity(tIdx, -1)}
+                              aria-label="Decrease tester quantity"
+                              className="px-2 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="px-2 font-mono font-bold text-[12px]">{tester.quantity}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateTesterQuantity(tIdx, 1)}
+                              aria-label="Increase tester quantity"
+                              className="px-2 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </td>
+                        <td className="p-2.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold text-[var(--status-green)] bg-[color-mix(in_srgb,var(--status-green)_10%,transparent)]">
+                            Free (৳0)
+                          </span>
+                        </td>
+                        <td className="p-2.5 text-center text-[var(--text-secondary)] font-mono">—</td>
+                        <td className="p-2.5 text-right font-mono font-bold text-[13px] text-[var(--status-green)]">
+                          ৳0
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => removeTester(tIdx)}
+                            className="text-[var(--text-secondary)] hover:text-[var(--status-red)] cursor-pointer p-1"
+                            title="Remove tester"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    </>
                   )}
                 </tbody>
               </table>
@@ -813,9 +955,11 @@ export const WalkInPOS: React.FC = () => {
             <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
               <div className="flex items-center gap-2">
                 <ShoppingCart className="w-4 h-4 text-[var(--accent)]" />
-                <h3 className="text-[13px] font-bold text-[var(--text)]">Settlement & Payment ({cart.length} items)</h3>
+                <h3 className="text-[13px] font-bold text-[var(--text)]">
+                  Settlement & Payment ({cart.length} items{totalTesterCount > 0 ? ` + ${totalTesterCount} tester` : ''})
+                </h3>
               </div>
-              {cart.length > 0 && (
+              {(cart.length > 0 || selectedTesters.length > 0) && (
                 <button
                   type="button"
                   onClick={clearCartSession}
@@ -830,10 +974,53 @@ export const WalkInPOS: React.FC = () => {
               customerName={customerName}
               onCustomerNameChange={setCustomerName}
               customerPhone={customerPhone}
-              onCustomerPhoneChange={setCustomerPhone}
+              onCustomerPhoneChange={val => {
+                setCustomerPhone(val);
+                if (!val.trim()) {
+                  setShowAddressInput(false);
+                }
+              }}
+              deliveryAddress={deliveryAddress}
+              onDeliveryAddressChange={setDeliveryAddress}
               layout="pos"
               showAddress={false}
             />
+
+            {customerPhone.trim().length > 0 && (
+              <div className="space-y-1">
+                {!showAddressInput ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddressInput(true)}
+                    className="text-[11px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    {deliveryAddress.trim() ? '+ Edit optional address' : '+ Add optional address'}
+                  </button>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                        Address (optional)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddressInput(false)}
+                        className="text-[10px] text-[var(--text-secondary)] hover:underline cursor-pointer"
+                      >
+                        Collapse
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={deliveryAddress}
+                      onChange={e => setDeliveryAddress(e.target.value)}
+                      placeholder="Optional customer address"
+                      className="w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl text-[12px] text-[var(--text)]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="text-[11px] font-semibold text-[var(--text-secondary)] block">Payment Method</label>
@@ -1103,8 +1290,8 @@ export const WalkInPOS: React.FC = () => {
                       order_number: 'DRAFT',
                       invoice_number: `DFT-${Date.now().toString().slice(-5)}`,
                       channel: 'walk-in',
-                      customer_name: customerName,
-                      customer_phone: customerPhone,
+                      customer_name: customerName.trim() || 'Walk-in Customer',
+                      customer_phone: customerPhone.trim(),
                       items: cart.map((it, idx) => ({
                         id: `item-${idx}`,
                         order_id: 'draft',
@@ -1117,6 +1304,7 @@ export const WalkInPOS: React.FC = () => {
                         discount_amount: it.discount,
                         total_price: it.unitPrice * it.quantity - it.discount,
                       })),
+                      testers: selectedTesters.length > 0 ? selectedTesters : undefined,
                       subtotal,
                       discount_amount: Math.round(orderDiscountAmount),
                       delivery_charge: 0,
@@ -1256,6 +1444,25 @@ export const WalkInPOS: React.FC = () => {
                           </tr>
                         );
                       })}
+                      {selectedTesters.map((tester, tIdx) => (
+                        <tr key={`preview-tester-${tIdx}`} className="border-b border-gray-100 bg-emerald-50/40">
+                          <td className="py-2 px-2.5 font-medium text-gray-900">
+                            {tester.product_name}{' '}
+                            <span className="ml-1 inline-block text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                              FREE TESTER
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 text-center text-gray-800 font-mono">
+                            {tester.quantity}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono text-emerald-700 whitespace-nowrap">
+                            Free (৳0)
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono font-medium text-emerald-700 whitespace-nowrap">
+                            0 BDT
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -1444,6 +1651,13 @@ export const WalkInPOS: React.FC = () => {
           </div>
         </Modal>
       )}
+      <TesterPickerModal
+        isOpen={isTesterModalOpen}
+        onClose={() => setIsTesterModalOpen(false)}
+        selectedTesters={selectedTesters}
+        onChange={setSelectedTesters}
+        maxTesters={maxTestersPerOrder}
+      />
     </div>
   );
 };

@@ -120,7 +120,6 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
     'view_sales_orders',
     'create_edit_orders',
     'cancel_orders',
-    'delete_orders',
     'record_order_payment',
     'process_returns',
     'manage_cashier_closing',
@@ -169,7 +168,6 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
     'view_own_employee_portal',
     'view_payment_inbox',
     'view_payment_needs_review',
-    'manage_users',
   ],
 
   accountant: [
@@ -187,11 +185,9 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
     'view_customers',
     'view_cost_margin',
     'view_full_accounting_pnl',
-    'view_salary_data',
     'view_accounts',
     'manage_accounts',
     'manage_accounting',
-    'manage_payroll',
     'view_sales_financial_ledger',
     'view_reports',
     'view_audit_log',
@@ -236,6 +232,7 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
   inventory: [
     'view_inventory_stock',
     'view_inventory_reports',
+    'view_cost_margin',
     'create_edit_products',
     'receive_stock',
     'receive_inventory',

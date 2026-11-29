@@ -228,11 +228,11 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       expect(Object.keys(mat).some((k) => k.includes('cost') || k.includes('value'))).toBe(false);
     }
 
-    // Inventory role lacks view_cost_margin -> unit_cost stripped too
+    // Inventory role now includes view_cost_margin -> unit_cost is preserved
     const invMatRes = await apiReq(baseUrl, inventorySession.token, 'GET', '/api/packaging/materials');
     expect(invMatRes.status).toBe(200);
     if (invMatRes.json.length > 0) {
-      expect('unit_cost' in invMatRes.json[0]).toBe(false);
+      expect('unit_cost' in invMatRes.json[0]).toBe(true);
     }
 
     // Owner / Accountant have view_cost_margin -> unit_cost is preserved
@@ -307,7 +307,7 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       expect((await apiReq(baseUrl, deniedSess.token, 'GET', '/api/users')).status).toBe(403);
       expect((await apiReq(baseUrl, deniedSess.token, 'PUT', '/api/settings', { inside_dhaka_delivery: 99 })).status).toBe(403);
     }
-    expect((await apiReq(baseUrl, managerSession.token, 'GET', '/api/users')).status).toBe(200);
+    expect((await apiReq(baseUrl, managerSession.token, 'GET', '/api/users')).status).toBe(403);
   });
 
   it('4. Scopes self-service HR endpoints via view_own_employee_portal while blocking cross-employee access', async () => {
@@ -583,5 +583,85 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
     expect(delRes.json.deactivated).toBe(true);
     expect(delRes.json.user.active).toBe(false);
     expect((await apiReq(baseUrl, targetNewSess.token, 'GET', '/api/orders')).status).toBe(401);
+  });
+
+  it('7. Enforces Role Template Corrections: manager lacks manage_users/delete_orders, inventory has view_cost_margin, accountant cannot see salary/payroll while retaining accounting visibility', async () => {
+    // Template assertions
+    expect(ROLE_TEMPLATES.manager).not.toContain('manage_users');
+    expect(ROLE_TEMPLATES.manager).not.toContain('delete_orders');
+    expect(ROLE_TEMPLATES.inventory).toContain('view_cost_margin');
+    expect(ROLE_TEMPLATES.accountant).not.toContain('view_salary_data');
+    expect(ROLE_TEMPLATES.accountant).not.toContain('manage_payroll');
+
+    // Manager cannot manage users or delete orders
+    expect((await apiReq(baseUrl, managerSession.token, 'GET', '/api/users')).status).toBe(403);
+    const firstOrder = Array.from(db.orders.values())[0];
+    if (firstOrder) {
+      expect((await apiReq(baseUrl, managerSession.token, 'DELETE', `/api/orders/${firstOrder.id}`)).status).toBe(403);
+    }
+
+    // Accountant is blocked from payroll and cross-employee salary advances
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/accounting/payroll')).status).toBe(403);
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/hr/payroll/calculate?month=2026-11')).status).toBe(403);
+    const allEmps = Array.from(db.employees.values());
+    const otherEmpForAcc = allEmps.find(
+      (e) =>
+        e.user_id !== accountantSession.user.id &&
+        e.email?.toLowerCase() !== accountantSession.user.email.toLowerCase()
+    );
+    expect(otherEmpForAcc).toBeTruthy();
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', `/api/hr/advances?employee_id=${otherEmpForAcc!.id}`)).status).toBe(403);
+    expect((await apiReq(baseUrl, accountantSession.token, 'POST', '/api/hr/advances/adv_test_1/disburse', {})).status).toBe(403);
+
+    // Employee endpoints strip salary & payment account fields for accountant
+    const accLegacyEmpRes = await apiReq(baseUrl, accountantSession.token, 'GET', '/api/employees');
+    expect(accLegacyEmpRes.status).toBe(200);
+    if (Array.isArray(accLegacyEmpRes.json) && accLegacyEmpRes.json.length > 0) {
+      const emp = accLegacyEmpRes.json[0];
+      expect('base_salary' in emp).toBe(false);
+      expect('bank_account_no' in emp).toBe(false);
+      expect('bkash_number' in emp).toBe(false);
+      expect('hourly_rate' in emp).toBe(false);
+      expect('salary_structure' in emp).toBe(false);
+    }
+
+    const accHrEmpRes = await apiReq(baseUrl, accountantSession.token, 'GET', '/api/hr/employees');
+    expect(accHrEmpRes.status).toBe(200);
+    const hrEmpList = Array.isArray(accHrEmpRes.json) ? accHrEmpRes.json : accHrEmpRes.json.items;
+    expect(hrEmpList.length).toBeGreaterThan(0);
+    expect('base_salary' in hrEmpList[0]).toBe(false);
+    expect('bank_account_no' in hrEmpList[0]).toBe(false);
+    expect('bkash_number' in hrEmpList[0]).toBe(false);
+
+    const accHrEmpDetail = await apiReq(baseUrl, accountantSession.token, 'GET', `/api/hr/employees/${hrEmpList[0].id}`);
+    expect(accHrEmpDetail.status).toBe(200);
+    expect('base_salary' in accHrEmpDetail.json).toBe(false);
+    expect('bank_account_no' in accHrEmpDetail.json).toBe(false);
+    expect('bkash_number' in accHrEmpDetail.json).toBe(false);
+
+    // HR dashboard, recruitment jobs, and exits strip salary/payroll estimates for accountant
+    const accDashRes = await apiReq(baseUrl, accountantSession.token, 'GET', '/api/hr/dashboard');
+    expect(accDashRes.status).toBe(200);
+    expect('monthly_payroll_estimate' in accDashRes.json).toBe(false);
+    expect('pending_advances_count' in accDashRes.json).toBe(false);
+
+    const accJobsRes = await apiReq(baseUrl, accountantSession.token, 'GET', '/api/hr/recruitment/jobs');
+    expect(accJobsRes.status).toBe(200);
+    if (Array.isArray(accJobsRes.json) && accJobsRes.json.length > 0) {
+      expect('salary_range' in accJobsRes.json[0]).toBe(false);
+    }
+
+    const accExitsRes = await apiReq(baseUrl, accountantSession.token, 'GET', '/api/hr/exits');
+    expect(accExitsRes.status).toBe(200);
+    if (Array.isArray(accExitsRes.json) && accExitsRes.json.length > 0) {
+      expect('settlement' in accExitsRes.json[0]).toBe(false);
+      expect('base_salary' in accExitsRes.json[0]).toBe(false);
+    }
+
+    // Accountant retains normal expense and accounting visibility
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/accounting/expenses')).status).toBe(200);
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/accounting/journal')).status).toBe(200);
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/accounting/reports/pnl')).status).toBe(200);
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/accounting/reports/balance-sheet')).status).toBe(200);
   });
 });

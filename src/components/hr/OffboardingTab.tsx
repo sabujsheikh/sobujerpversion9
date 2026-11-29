@@ -16,6 +16,8 @@ interface OffboardingTabProps {
   offboardings: any[];
   employees: any[];
   paymentAccounts: any[];
+  canViewSalary?: boolean;
+  canManageHr?: boolean;
   onInitiateExit: (data: any) => Promise<void>;
   onUpdateClearance: (id: string, department: string, cleared: boolean, notes: string) => Promise<void>;
   onCalculateFnF: (id: string) => Promise<any>;
@@ -26,6 +28,8 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
   offboardings,
   employees,
   paymentAccounts,
+  canViewSalary = false,
+  canManageHr = false,
   onInitiateExit,
   onUpdateClearance,
   onCalculateFnF,
@@ -104,12 +108,14 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => setShowExitModal(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-xs font-bold transition shadow-sm"
-        >
-          <UserMinus className="w-3.5 h-3.5" /> Initiate Employee Exit
-        </button>
+        {canManageHr && (
+          <button
+            onClick={() => setShowExitModal(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-xs font-bold transition shadow-sm"
+          >
+            <UserMinus className="w-3.5 h-3.5" /> Initiate Employee Exit
+          </button>
+        )}
       </div>
 
       {/* Exits List */}
@@ -183,12 +189,16 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => handleViewFnF(item)}
-                          className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-white rounded text-xs font-bold"
-                        >
-                          FnF Settlement
-                        </button>
+                        {canViewSalary ? (
+                          <button
+                            onClick={() => handleViewFnF(item)}
+                            className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-white rounded text-xs font-bold"
+                          >
+                            FnF Settlement
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-stone-400">Clearance Only</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -200,7 +210,7 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
       </div>
 
       {/* FnF Calculation Modal */}
-      {selectedOffboarding && (
+      {canViewSalary && selectedOffboarding && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg border border-stone-200 p-6 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
@@ -265,7 +275,7 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
       )}
 
       {/* Disburse FnF Modal */}
-      {showDisburseModal && (
+      {canViewSalary && showDisburseModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200">
             <div className="p-4 border-b border-stone-200 flex items-center justify-between">

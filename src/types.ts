@@ -328,6 +328,8 @@ export interface Customer {
   total_orders?: number; // alias for order_count
   rating?: number;
   city?: string;
+  last_order_date?: string;
+  is_anonymous?: boolean;
 }
 
 export type OrderType = 'direct_sale' | 'merchant_fulfillment';
@@ -761,6 +763,7 @@ export interface CompanySettings {
   rto_risk_threshold?: number; // default 2
   invoice_note_cod?: string; // Default COD invoice note template
   invoice_note_prepaid?: string; // Default Prepaid invoice note template
+  max_testers_per_order?: number; // Default 5 free testers per order
   // How long a recently-changed selling price row stays highlighted, in hours.
   // Controls the Products-table row tint (Point 3.3). Default 48 (2 days).
   price_highlight_duration_hours?: number;

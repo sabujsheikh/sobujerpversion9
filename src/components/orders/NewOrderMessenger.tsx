@@ -33,7 +33,13 @@ import { InvoiceModal } from './InvoiceModal';
 import { MerchantStickerModal } from '../packing/MerchantStickerModal';
 import { CustomerLookupInput } from '../common/CustomerLookupInput';
 import { Modal } from '../common/Modal';
-import { OFFICIAL_TESTERS, TesterItem } from '../../lib/testerTypes';
+import {
+  TesterTriggerButton,
+  TesterPickerModal,
+  SelectedTester,
+  DEFAULT_MAX_TESTERS_PER_ORDER,
+  getTotalTesterQty,
+} from './TesterPicker';
 import { ExtraExpensesEditor } from './ExtraExpensesEditor';
 
 export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void }> = ({
@@ -134,18 +140,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   >([]);
 
   // Free Testers / Samples Support (Multiple testers, ৳0 selling price, stored on order)
-  const [selectedTesters, setSelectedTesters] = useState<
-    {
-      product_id: string;
-      product_name: string;
-      sku?: string;
-      barcode?: string;
-      quantity: number;
-    }[]
-  >([]);
+  const [selectedTesters, setSelectedTesters] = useState<SelectedTester[]>([]);
   const [isTesterModalOpen, setIsTesterModalOpen] = useState<boolean>(false);
-  const [testerSearch, setTesterSearch] = useState<string>('');
-  const testerSearchInputRef = useRef<HTMLInputElement>(null);
+  const maxTestersPerOrder = settings?.max_testers_per_order ?? DEFAULT_MAX_TESTERS_PER_ORDER;
 
   // Submissions & Modals
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -216,45 +213,12 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     });
   }, [products, catalogSearch]);
 
-  // Filter only the 3 official tester types
-  const matchingTesterProducts = useMemo(() => {
-    const query = testerSearch.trim().toLowerCase();
-    if (!query) return OFFICIAL_TESTERS;
-
-    return OFFICIAL_TESTERS.filter(t => {
-      const name = t.name.toLowerCase();
-      const sku = (t.sku || '').toLowerCase();
-      const brand = (t.brand || '').toLowerCase();
-
-      return name.includes(query) || sku.includes(query) || brand.includes(query);
-    });
-  }, [testerSearch]);
-
-  const handleAddTester = useCallback((tester: TesterItem) => {
-    setSelectedTesters(prev => {
-      const existingIdx = prev.findIndex(t => t.product_id === tester.id || t.product_name === tester.name);
-      if (existingIdx >= 0) {
-        return prev.map((t, idx) =>
-          idx === existingIdx ? { ...t, quantity: t.quantity + 1 } : t
-        );
-      }
-      return [
-        ...prev,
-        {
-          product_id: tester.id,
-          product_name: tester.name,
-          sku: tester.sku,
-          quantity: 1,
-        },
-      ];
-    });
-    setTesterSearch('');
-    setIsTesterModalOpen(false);
-  }, []);
-
   const handleUpdateTesterQty = useCallback((idx: number, delta: number) => {
-    setSelectedTesters(prev =>
-      prev
+    setSelectedTesters(prev => {
+      if (delta > 0 && getTotalTesterQty(prev) + delta > maxTestersPerOrder) {
+        return prev;
+      }
+      return prev
         .map((t, i) => {
           if (i === idx) {
             const nextQty = t.quantity + delta;
@@ -262,9 +226,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
           }
           return t;
         })
-        .filter((t): t is NonNullable<typeof t> => t !== null)
-    );
-  }, []);
+        .filter((t): t is NonNullable<typeof t> => t !== null);
+    });
+  }, [maxTestersPerOrder]);
 
   const handleRemoveTester = useCallback((idx: number) => {
     setSelectedTesters(prev => prev.filter((_, i) => i !== idx));
@@ -708,7 +672,6 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     setSelectedTesters([]);
     setIsTesterModalOpen(false);
     setIsPackingNoteOpen(false);
-    setTesterSearch('');
     setPackingNote('');
     setCatalogSearch('');
     setFieldErrors({});
@@ -1271,18 +1234,11 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsTesterModalOpen(true);
-                      setTimeout(() => testerSearchInputRef.current?.focus(), 80);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer transition-colors"
-                    title="Add free tester / sample vial"
-                  >
-                    <Plus className="w-3 h-3 text-[var(--accent)]" />
-                    <span>Tester</span>
-                  </button>
+                  <TesterTriggerButton
+                    onClick={() => setIsTesterModalOpen(true)}
+                    testerCount={getTotalTesterQty(selectedTesters)}
+                    maxTesters={maxTestersPerOrder}
+                  />
                   {fieldErrors.items && (
                     <span className="text-[11px] font-medium text-[var(--status-red)]">{fieldErrors.items}</span>
                   )}
@@ -2461,80 +2417,13 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       )}
 
       {/* Free Tester / Sample Vial Selection Modal */}
-      {isTesterModalOpen && (
-        <Modal
-          open={isTesterModalOpen}
-          onClose={() => {
-            setIsTesterModalOpen(false);
-            setTesterSearch('');
-          }}
-          title={
-            <div className="flex items-center gap-2">
-              <Gift className="w-4 h-4 text-[var(--status-green)]" />
-              <span>Add Free Tester / Sample</span>
-            </div>
-          }
-          subtitle="Search and select fragrance for complimentary sample vial (৳0 — no scan required)"
-          size="md"
-        >
-          <div className="p-4 space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={testerSearchInputRef}
-                type="text"
-                value={testerSearch}
-                onChange={e => setTesterSearch(e.target.value)}
-                placeholder="Search tester by fragrance name, brand, SKU or barcode..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-[var(--text)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
-                autoFocus
-              />
-            </div>
-
-            <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--surface)]">
-              {matchingTesterProducts.length === 0 ? (
-                <div className="p-4 text-center text-xs text-[var(--text-secondary)]">
-                  {testerSearch.trim() ? `No products found matching "${testerSearch}"` : 'No fragrances available in catalog.'}
-                </div>
-              ) : (
-                matchingTesterProducts.map(t => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => handleAddTester(t)}
-                    className="w-full text-left p-2.5 hover:bg-[var(--surface-hover)] flex items-center justify-between text-xs cursor-pointer transition-colors"
-                  >
-                    <div className="min-w-0 pr-3">
-                      <div className="font-bold text-[var(--text)] truncate">{t.name}</div>
-                      <div className="text-[10px] text-[var(--text-secondary)] flex items-center gap-2 mt-0.5 font-mono">
-                        {t.sku && <span>SKU: {t.sku}</span>}
-                        {t.brand && <span>· Brand: {t.brand}</span>}
-                      </div>
-                    </div>
-                    <span className="shrink-0 px-2 py-1 text-[10px] font-bold rounded bg-[color-mix(in_srgb,var(--status-green)_15%,var(--surface))] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_30%,transparent)]">
-                      + Add Tester
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-
-            <div className="flex justify-between items-center text-[11px] text-[var(--text-secondary)] pt-1">
-              <span>Free tester vials have ৳0 selling price and do not affect order total</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsTesterModalOpen(false);
-                  setTesterSearch('');
-                }}
-                className="px-3 py-1 text-xs font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
+      <TesterPickerModal
+        isOpen={isTesterModalOpen}
+        onClose={() => setIsTesterModalOpen(false)}
+        selectedTesters={selectedTesters}
+        onChange={setSelectedTesters}
+        maxTesters={maxTestersPerOrder}
+      />
 
       {/* Invoice Modal for Direct Sale Orders */}
       {showInvoiceModal && successOrder && (

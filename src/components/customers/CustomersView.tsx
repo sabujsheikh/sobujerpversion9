@@ -39,11 +39,8 @@ export const CustomersView: React.FC = () => {
       const res = await fetch(`/api/customers?${params.toString()}`, { headers });
       if (!res.ok) throw new Error('Failed to load customers');
       const data = await res.json();
-      if (Array.isArray(data)) {
-        setCustomers(data);
-      } else {
-        setCustomers(data.items || []);
-      }
+      const list: Customer[] = Array.isArray(data) ? data : (data.items || []);
+      setCustomers(list.filter((c) => !c.is_anonymous && c.id !== 'cust_walkin_anon'));
     } catch (err: any) {
       setError(err.message || 'Error loading customers');
     } finally {

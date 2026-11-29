@@ -154,6 +154,19 @@ export function generateInvoicePdf(
     rowY += 6.5;
   });
 
+  (order.testers || []).forEach((tester) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(70, 70, 70);
+    doc.text(`${tester.product_name} (FREE TESTER)`, margin + 3, rowY + 4);
+    doc.text(String(tester.quantity), margin + contentW - 68, rowY + 4, { align: 'center' });
+    doc.text('Free (0 BDT)', margin + contentW - 36, rowY + 4, { align: 'right' });
+    doc.text('0 BDT', margin + contentW - 3, rowY + 4, { align: 'right' });
+    doc.setTextColor(0, 0, 0);
+
+    rowY += 6.5;
+  });
+
   // Summary Stack Right
   rowY += 6;
   const summaryLabelX = pageW - margin - 50;

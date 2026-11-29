@@ -71,6 +71,18 @@ export const PayrollView: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  if (!can('view_salary_data') && !can('manage_payroll')) {
+    return (
+      <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--surface)] border border-[var(--border)] rounded-xl text-center space-y-2">
+        <ShieldCheck className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
+        <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+        <p className="text-xs text-[var(--text-muted)]">
+          Salary &amp; Payroll data requires view_salary_data or manage_payroll permission.
+        </p>
+      </div>
+    );
+  }
+
   const safeEmployees = Array.isArray(employees) ? employees : [];
   const safePayrollRecords = Array.isArray(payrollRecords) ? payrollRecords : [];
   const safeAccounts = Array.isArray(accounts) ? accounts : [];
@@ -175,7 +187,7 @@ export const PayrollView: React.FC = () => {
         title="Salary & Payslips"
         desc="Employee roster, monthly salary disbursement journals, and printable staff payslips"
         actions={
-          can('manage_accounts') ? (
+          can('manage_payroll') || can('manage_hr') ? (
             <button
               onClick={() => setShowAddEmpModal(true)}
               className="erp-btn-primary"

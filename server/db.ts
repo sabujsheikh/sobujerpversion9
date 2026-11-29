@@ -1,6 +1,9 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 dotenv.config();
+
+export const DEFAULT_MAX_TESTERS_PER_ORDER = 5;
+export const ANON_WALKIN_CUSTOMER_ID = 'cust_walkin_anon';
 import {
   resolveEffectiveCapabilities,
   getSyncedTogglesFromOverrides,
@@ -362,6 +365,7 @@ export class MirageDB {
     rto_risk_threshold: 2,
     invoice_note_cod: 'Cash on Delivery: Please verify your parcel upon arrival and pay the due amount in cash to the delivery agent. Authentic Mirage Fragrance guaranteed.',
     invoice_note_prepaid: 'Prepaid Order: Payment already verified in full. No payment required at delivery. Thank you for shopping with Mirage Perfume.',
+    max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
     courier_api_key: '',
     courier_secret_key: '',
     courier_base_url: process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1',
@@ -745,26 +749,94 @@ export class MirageDB {
     return cleaned;
   }
 
+  public getMaxTestersPerOrder(): number {
+    const raw = this.settings?.max_testers_per_order;
+    if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) {
+      return DEFAULT_MAX_TESTERS_PER_ORDER;
+    }
+    return Math.max(0, Math.floor(Number(raw)));
+  }
+
+  private validateAndNormalizeTesters(
+    testers?: { product_id: string; product_name?: string; sku?: string; barcode?: string; quantity: number; notes?: string }[]
+  ): OrderTesterItem[] | undefined {
+    if (testers === undefined) return undefined;
+    if (!Array.isArray(testers)) {
+      throw new Error('Testers must be an array.');
+    }
+    const normalized: OrderTesterItem[] = [];
+    let totalQty = 0;
+    for (const t of testers) {
+      if (!t || !t.product_id) {
+        throw new Error('Each tester item requires a valid product_id.');
+      }
+      const qty = Number(t.quantity);
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new Error('Each tester quantity must be a positive whole number.');
+      }
+      totalQty += qty;
+      const prod = this.products.get(t.product_id);
+      normalized.push({
+        id: `TESTER-${Date.now()}-${normalized.length + 1}`,
+        product_id: t.product_id,
+        product_name: prod ? prod.display_name : (t.product_name || 'Free Tester / Sample'),
+        sku: prod?.sku || t.sku || '',
+        barcode: prod?.barcode || t.barcode || '',
+        quantity: qty,
+        notes: t.notes || '',
+      });
+    }
+    const maxTesters = this.getMaxTestersPerOrder();
+    if (totalQty > maxTesters) {
+      throw new Error(`Maximum ${maxTesters} free testers allowed per order (requested ${totalQty}).`);
+    }
+    return normalized.length > 0 ? normalized : undefined;
+  }
+
+  public getAnonymousWalkInCustomer(): Customer {
+    let anon = this.customers.get(ANON_WALKIN_CUSTOMER_ID);
+    if (!anon) {
+      anon = {
+        id: ANON_WALKIN_CUSTOMER_ID,
+        name: 'Walk-in Customer',
+        phone: '',
+        order_count: 0,
+        total_spent: 0,
+        risk_flag: false,
+        rto_count: 0,
+        cancelled_count: 0,
+        completed_count: 0,
+        addresses: [],
+        is_anonymous: true,
+        created_at: new Date().toISOString(),
+      };
+      this.customers.set(anon.id, anon);
+    }
+    return anon;
+  }
+
   public getOrCreateCustomer(
     name: string,
     phone: string,
     addressText?: string
   ): Customer {
-    const normPhone = this.normalizePhone(phone);
-    let customer: Customer | undefined;
+    const normPhone = this.normalizePhone(phone || '');
+    if (!normPhone) {
+      return this.getAnonymousWalkInCustomer();
+    }
 
-    if (normPhone) {
-      for (const c of this.customers.values()) {
-        if (c.phone === normPhone) {
-          customer = c;
-          break;
-        }
+    let customer: Customer | undefined;
+    for (const c of this.customers.values()) {
+      if (c.is_anonymous || c.id === ANON_WALKIN_CUSTOMER_ID) continue;
+      if (c.phone === normPhone) {
+        customer = c;
+        break;
       }
     }
 
     if (!customer) {
       const id = `CUST-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-      const addresses = addressText
+      const addresses = addressText && addressText.trim()
         ? [{ id: `ADDR-${Date.now()}-1`, customer_id: id, address_text: addressText.trim(), is_default: true }]
         : [];
       customer = {
@@ -1035,19 +1107,21 @@ export class MirageDB {
     }
 
     // 0. Mandatory Field Validations (Section 1)
+    const isWalkInChannel = params.channel === 'walk-in';
+    const hasPhone = Boolean(params.customer_phone && params.customer_phone.trim());
     if (orderType === 'merchant_fulfillment') {
       if (!params.parcel_id || !params.parcel_id.trim()) {
         throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
       }
-    } else {
+    } else if (!isWalkInChannel) {
       if (!params.customer_name || !params.customer_name.trim()) {
         throw new Error('Customer Name is required for Direct Sale orders.');
       }
-      if (!params.customer_phone || !params.customer_phone.trim()) {
+      if (!hasPhone) {
         throw new Error('Mobile Number is required for Direct Sale orders.');
       }
       const deliveryAddress = params.delivery_address || (params as any).delivery_address_text;
-      if (params.channel !== 'walk-in' && (!deliveryAddress || !deliveryAddress.trim())) {
+      if (!deliveryAddress || !deliveryAddress.trim()) {
         throw new Error('Delivery Address is required for Direct Sale orders.');
       }
     }
@@ -1067,6 +1141,7 @@ export class MirageDB {
         throw new Error('Discount must be a valid non-negative amount.');
       }
     }
+    const validatedTesters = this.validateAndNormalizeTesters(params.testers);
     const expanded = this.expandBundles(params.items);
 
     const normalizedExtraExpenses = this.normalizeOrderExtraExpenses(params.extra_expenses);
@@ -1092,13 +1167,24 @@ export class MirageDB {
       }
     }
 
-    // 2. Customer lookup / creation
-    const customer = this.getOrCreateCustomer(
-      params.customer_name,
-      params.customer_phone,
-      params.delivery_address
-    );
-    const selectedAddr = customer.addresses[0];
+    // 2. Customer lookup / creation (Anonymous walk-in uses reserved system customer without mutating it)
+    const trimmedPhone = (params.customer_phone || '').trim();
+    const isAnonymousWalkIn = isWalkInChannel && !trimmedPhone && orderType !== 'merchant_fulfillment';
+    const customer = isAnonymousWalkIn
+      ? this.getAnonymousWalkInCustomer()
+      : this.getOrCreateCustomer(
+          params.customer_name || (isWalkInChannel ? 'Walk-in Customer' : ''),
+          trimmedPhone,
+          trimmedPhone ? params.delivery_address : undefined
+        );
+    const orderCustomerName = customer.is_anonymous
+      ? (params.customer_name?.trim() || 'Walk-in Customer')
+      : customer.name;
+    const orderCustomerPhone = customer.is_anonymous ? '' : customer.phone;
+    const selectedAddr = customer.is_anonymous ? undefined : customer.addresses[0];
+    const orderDeliveryAddress = customer.is_anonymous
+      ? (params.delivery_address?.trim() || (params as any).delivery_address_text?.trim() || undefined)
+      : (selectedAddr ? selectedAddr.address_text : (params.delivery_address || (params as any).delivery_address_text));
 
     // 3. Order ID (invoice number allocated AFTER item validation so a
     // failed/skipped product never consumes a sequential number \u2014 Section 32.6/35.4)
@@ -1342,7 +1428,7 @@ export class MirageDB {
         journalDate,
         'sale',
         orderId,
-        `${params.is_manual_entry ? 'Manual' : (isWalkIn ? 'Walk-in' : 'Online')} Sale Invoice ${invoiceNum} - Customer ${customer.name}`,
+        `${params.is_manual_entry ? 'Manual' : (isWalkIn ? 'Walk-in' : 'Online')} Sale Invoice ${invoiceNum} - Customer ${orderCustomerName}`,
         lines,
         params.actor_name,
         undefined,
@@ -1355,29 +1441,13 @@ export class MirageDB {
 
     // 8. Assemble Order object
     const orderCreatedAt = params.transaction_date ? new Date(params.transaction_date).toISOString() : new Date().toISOString();
-    const orderTesters: OrderTesterItem[] = [];
-    if (Array.isArray(params.testers) && params.testers.length > 0) {
-      for (const t of params.testers) {
-        if (!t.product_id || !t.quantity || t.quantity <= 0) continue;
-        const prod = this.products.get(t.product_id);
-        orderTesters.push({
-          id: `TESTER-${Date.now()}-${orderTesters.length + 1}`,
-          product_id: t.product_id,
-          product_name: prod ? prod.display_name : (t.product_name || 'Free Tester / Sample'),
-          sku: prod?.sku || t.sku || '',
-          barcode: prod?.barcode || t.barcode || '',
-          quantity: Math.max(1, Math.floor(Number(t.quantity))),
-          notes: t.notes || '',
-        });
-      }
-    }
 
     const order: Order = {
       id: orderId,
       invoice_number: invoiceNum,
       customer_id: customer.id,
-      customer_name: customer.name,
-      customer_phone: customer.phone,
+      customer_name: orderCustomerName,
+      customer_phone: orderCustomerPhone,
       channel: params.channel,
       order_type: params.order_type || 'direct_sale',
       merchant_name: params.merchant_name,
@@ -1388,14 +1458,14 @@ export class MirageDB {
       instant_delivery_provider: isInstantDelivery ? params.instant_delivery_provider : undefined,
       sale_type: params.sale_type || 'retail',
       delivery_address_id: selectedAddr ? selectedAddr.id : undefined,
-      delivery_address_text: selectedAddr ? selectedAddr.address_text : (params.delivery_address || (params as any).delivery_address_text),
+      delivery_address_text: orderDeliveryAddress,
       invoice_note: params.invoice_note,
       invoice_note_type: params.invoice_note_type,
       packing_note: params.packing_note?.trim() || undefined,
       packing_note_by_id: params.packing_note?.trim() ? params.actor_id : undefined,
       packing_note_by_name: params.packing_note?.trim() ? params.actor_name : undefined,
       packing_note_at: params.packing_note?.trim() ? new Date().toISOString() : undefined,
-      testers: orderTesters.length > 0 ? orderTesters : undefined,
+      testers: validatedTesters,
       status: status,
       source_text: params.source_text,
       items: orderItems,
@@ -1424,11 +1494,14 @@ export class MirageDB {
 
     this.orders.set(orderId, order);
 
-    // Update customer stats
-    customer.order_count += 1;
-    if (isWalkIn || isDelivered) {
-      customer.completed_count = (customer.completed_count || 0) + 1;
-      customer.total_spent += finalTotal;
+    // Update customer stats (skip reserved anonymous system customer)
+    if (!customer.is_anonymous && customer.id !== ANON_WALKIN_CUSTOMER_ID) {
+      customer.order_count += 1;
+      customer.last_order_date = orderCreatedAt;
+      if (isWalkIn || isDelivered) {
+        customer.completed_count = (customer.completed_count || 0) + 1;
+        customer.total_spent += finalTotal;
+      }
     }
 
     // 9. Audit Log & Notifications
@@ -1439,7 +1512,7 @@ export class MirageDB {
       auditAction,
       'order',
       orderId,
-      `Recorded ${params.is_manual_entry ? 'manual/historical' : params.channel} order ${invoiceNum} for ${customer.name} (৳${finalTotal.toLocaleString()})${params.transaction_date ? ` [Transaction Date: ${params.transaction_date}]` : ''}`,
+      `Recorded ${params.is_manual_entry ? 'manual/historical' : params.channel} order ${invoiceNum} for ${orderCustomerName} (৳${finalTotal.toLocaleString()})${params.transaction_date ? ` [Transaction Date: ${params.transaction_date}]` : ''}`,
       undefined,
       {
         order_id: orderId,
@@ -1527,6 +1600,9 @@ export class MirageDB {
         if (item.discount_amount !== undefined && (!Number.isFinite(item.discount_amount) || item.discount_amount < 0)) throw new Error('Discount must be a valid non-negative amount.');
       }
     }
+    const validatedTesters = params.testers !== undefined
+      ? this.validateAndNormalizeTesters(params.testers)
+      : undefined;
 
     const shopFloorWh = 'wh_shop';
     const oldOrderSnapshot = JSON.parse(JSON.stringify(order));
@@ -1671,24 +1747,7 @@ export class MirageDB {
       order.packing_note_at = new Date().toISOString();
     }
     if (params.testers !== undefined) {
-      if (Array.isArray(params.testers) && params.testers.length > 0) {
-        order.testers = params.testers
-          .filter(t => t.product_id && t.quantity > 0)
-          .map((t, idx) => {
-            const prod = this.products.get(t.product_id);
-            return {
-              id: `TESTER-${Date.now()}-${idx + 1}`,
-              product_id: t.product_id,
-              product_name: prod ? prod.display_name : (t.product_name || 'Free Tester / Sample'),
-              sku: prod?.sku || t.sku || '',
-              barcode: prod?.barcode || t.barcode || '',
-              quantity: Math.max(1, Math.floor(Number(t.quantity))),
-              notes: t.notes || '',
-            };
-          });
-      } else {
-        order.testers = undefined;
-      }
+      order.testers = validatedTesters;
     }
 
     if (params.extra_expenses !== undefined) {
@@ -4906,7 +4965,7 @@ export class MirageDB {
       }
 
       // Update customer RTO count and flag risk if threshold reached (Section 3.2, 40.5)
-      if (customer) {
+      if (customer && !customer.is_anonymous && customer.id !== ANON_WALKIN_CUSTOMER_ID) {
         customer.rto_count = (customer.rto_count || 0) + 1;
         const threshold = this.settings.rto_risk_threshold || 2;
         if (customer.rto_count >= threshold) {
@@ -8949,8 +9008,12 @@ export class MirageDB {
       d.payroll_records.forEach((p: PayrollRecord) => this.payrollRecords.set(p.id, p));
     }
     if (d.settings) {
-      this.settings = { ...d.settings };
+      this.settings = {
+        max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
+        ...d.settings,
+      };
     }
+    this.getAnonymousWalkInCustomer();
     if (Array.isArray(d.packaging_materials)) {
       this.packagingMaterials.clear();
       d.packaging_materials.forEach((m: PackagingMaterial) => this.packagingMaterials.set(m.id, m));
@@ -9826,6 +9889,7 @@ export class MirageDB {
           },
         ],
         created_at: '2026-01-10T10:00:00Z',
+        last_order_date: '2026-03-14T10:00:00Z',
       },
       {
         id: 'CUST-102',
@@ -9844,6 +9908,7 @@ export class MirageDB {
           },
         ],
         created_at: '2026-01-15T11:30:00Z',
+        last_order_date: '2026-03-10T11:30:00Z',
       },
       {
         id: 'CUST-103',
@@ -9864,9 +9929,11 @@ export class MirageDB {
           },
         ],
         created_at: '2026-02-01T14:20:00Z',
+        last_order_date: '2026-02-20T14:20:00Z',
       },
     ];
     sampleCusts.forEach(c => this.customers.set(c.id, c));
+    this.getAnonymousWalkInCustomer();
 
     // 5. Seed Real Perfume Catalog into Inventory (130 SKUs)
     this.seedPerfumeCatalog();

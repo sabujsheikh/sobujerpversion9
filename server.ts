@@ -296,6 +296,27 @@ export function createApp() {
     return caps.some((cap) => hasEffectiveCapability(user, cap));
   };
 
+  const canViewSalaryData = (user: User): boolean =>
+    hasHrScope(user, ['view_salary_data', 'manage_payroll', 'manage_hr']);
+
+  const sanitizeEmployeeForViewer = <T extends Record<string, any>>(emp: T, viewer: User): T => {
+    if (canViewSalaryData(viewer)) return emp;
+    const {
+      base_salary: _bs,
+      hourly_rate: _hr,
+      salary_structure: _ss,
+      bank_account_no: _ba,
+      bank_name: _bn,
+      bank_routing_no: _br,
+      bkash_number: _bk,
+      payment_method: _pm,
+      disbursement_method: _dm,
+      active_loan_balance: _alb,
+      ...safeEmp
+    } = emp;
+    return safeEmp as T;
+  };
+
   // API Routes (Mounted first)
 
   // 1. Health
@@ -2488,7 +2509,35 @@ export function createApp() {
     const pageSize = Number(req.query.page_size);
     const isPaged = Number.isFinite(page) || Number.isFinite(pageSize) || req.query.type || req.query.search;
 
-    const allCustomers = Array.from(db.customers.values());
+    const latestOrderDateByCustomerId = new Map<string, string>();
+    const latestOrderDateByPhone = new Map<string, string>();
+    for (const order of db.orders.values()) {
+      if (order.status === 'cancelled') continue;
+      if (order.customer_id) {
+        const prev = latestOrderDateByCustomerId.get(order.customer_id);
+        if (!prev || order.created_at > prev) {
+          latestOrderDateByCustomerId.set(order.customer_id, order.created_at);
+        }
+      }
+      const normPhone = (order.customer_phone || '').replace(/\D/g, '');
+      if (normPhone) {
+        const prev = latestOrderDateByPhone.get(normPhone);
+        if (!prev || order.created_at > prev) {
+          latestOrderDateByPhone.set(normPhone, order.created_at);
+        }
+      }
+    }
+
+    const allCustomers = Array.from(db.customers.values())
+      .filter(c => !c.is_anonymous && c.id !== 'cust_walkin_anon')
+      .map(c => {
+        const normPhone = (c.phone || '').replace(/\D/g, '');
+        const derivedLastOrderDate =
+          c.last_order_date ||
+          latestOrderDateByCustomerId.get(c.id) ||
+          (normPhone ? latestOrderDateByPhone.get(normPhone) : undefined);
+        return derivedLastOrderDate ? { ...c, last_order_date: derivedLastOrderDate } : c;
+      });
     if (!isPaged) {
       return res.json(allCustomers);
     }
@@ -2527,7 +2576,9 @@ export function createApp() {
 
   app.get('/api/customers/:id', (req, res) => {
     const cust = db.customers.get(req.params.id);
-    if (!cust) return res.status(404).json({ error: 'Customer not found' });
+    if (!cust || cust.is_anonymous || cust.id === 'cust_walkin_anon') {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
     res.json(cust);
   });
 
@@ -2536,7 +2587,9 @@ export function createApp() {
       const actor = getAuthenticatedActor(req);
       const { customer_type, business_name } = req.body;
       const cust = db.customers.get(req.params.id);
-      if (!cust) return res.status(404).json({ error: 'Customer not found' });
+      if (!cust || cust.is_anonymous || cust.id === 'cust_walkin_anon') {
+        return res.status(404).json({ error: 'Customer not found' });
+      }
       cust.customer_type = customer_type || undefined;
       if (business_name !== undefined) cust.business_name = business_name;
       db.customers.set(cust.id, cust);
@@ -2563,7 +2616,9 @@ export function createApp() {
         return res.status(400).json({ error: 'Rating must be between 1 and 5' });
       }
       const cust = db.customers.get(req.params.id);
-      if (!cust) return res.status(404).json({ error: 'Customer not found' });
+      if (!cust || cust.is_anonymous || cust.id === 'cust_walkin_anon') {
+        return res.status(404).json({ error: 'Customer not found' });
+      }
       cust.rating = numRating;
       db.customers.set(cust.id, cust);
       db.logAudit(
@@ -2582,7 +2637,9 @@ export function createApp() {
 
   app.get('/api/customers/:id/item-history', (req, res) => {
     const cust = db.customers.get(req.params.id);
-    if (!cust) return res.status(404).json({ error: 'Customer not found' });
+    if (!cust || cust.is_anonymous || cust.id === 'cust_walkin_anon') {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
 
     const normPhone = cust.phone ? cust.phone.replace(/\D/g, '') : '';
     const effType = db.getEffectiveCustomerType(cust);
@@ -3924,7 +3981,8 @@ export function createApp() {
 
   // Employees
   app.get('/api/employees', (req, res) => {
-    res.json(Array.from(db.employees.values()));
+    const actor = getAuthenticatedActor(req);
+    res.json(Array.from(db.employees.values()).map((emp) => sanitizeEmployeeForViewer(emp, actor.user)));
   });
 
   app.post('/api/employees', (req, res) => {
@@ -3969,7 +4027,13 @@ export function createApp() {
 
   // Dashboard & Analytics
   app.get('/api/hr/dashboard', (req, res) => {
-    res.json(hrService.getDashboardStats());
+    const actor = getAuthenticatedActor(req);
+    const stats = hrService.getDashboardStats();
+    if (!canViewSalaryData(actor.user)) {
+      const { monthly_payroll_estimate: _mpe, pending_advances_count: _pac, ...safeStats } = stats;
+      return res.json(safeStats);
+    }
+    res.json(stats);
   });
 
   app.get('/api/hr/settings', (req, res) => {
@@ -4117,10 +4181,10 @@ export function createApp() {
     const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'approve_leave', 'approve_attendance']);
     if (!hasFullHr) {
       const linkedEmp = resolveLinkedEmployee(actor.user);
-      return res.json(linkedEmp ? [linkedEmp] : []);
+      return res.json(linkedEmp ? [sanitizeEmployeeForViewer(linkedEmp, actor.user)] : []);
     }
     const { search, department_id, branch_id, status, employment_type, page, limit } = req.query;
-    res.json(hrService.getEmployees({
+    const result = hrService.getEmployees({
       search: search as string,
       department_id: department_id as string,
       branch_id: branch_id as string,
@@ -4128,7 +4192,16 @@ export function createApp() {
       employment_type: employment_type as any,
       page: page ? parseInt(page as string) : undefined,
       limit: limit ? parseInt(limit as string) : undefined,
-    }));
+    });
+    if (Array.isArray(result)) {
+      return res.json(result.map((emp) => sanitizeEmployeeForViewer(emp, actor.user)));
+    }
+    res.json({
+      ...result,
+      items: Array.isArray((result as any).items)
+        ? (result as any).items.map((emp: any) => sanitizeEmployeeForViewer(emp, actor.user))
+        : [],
+    });
   });
 
   app.get('/api/hr/employees/:id', (req, res) => {
@@ -4142,7 +4215,7 @@ export function createApp() {
     }
     const emp = hrService.getEmployeeById(req.params.id);
     if (!emp) return res.status(404).json({ error: 'Employee not found' });
-    res.json(emp);
+    res.json(sanitizeEmployeeForViewer(emp, actor.user));
   });
 
   app.post('/api/hr/employees', (req, res) => {
@@ -4412,7 +4485,7 @@ export function createApp() {
   // Salary Advances (with real accounting integration)
   app.get('/api/hr/advances', (req, res) => {
     const actor = getAuthenticatedActor(req);
-    const hasFullHr = hasHrScope(actor.user, ['view_hr_module', 'manage_hr', 'manage_payroll', 'view_salary_data']);
+    const hasFullHr = hasHrScope(actor.user, ['manage_hr', 'manage_payroll', 'view_salary_data']);
     let scopedEmployeeId = req.query.employee_id as string | undefined;
     if (!hasFullHr) {
       const linkedEmp = resolveLinkedEmployee(actor.user);
@@ -4517,7 +4590,12 @@ export function createApp() {
 
   // Recruitment
   app.get('/api/hr/recruitment/jobs', (req, res) => {
-    res.json(hrService.getJobRequisitions());
+    const actor = getAuthenticatedActor(req);
+    const jobs = hrService.getJobRequisitions();
+    if (!canViewSalaryData(actor.user)) {
+      return res.json(jobs.map(({ salary_range: _sr, ...job }) => job));
+    }
+    res.json(jobs);
   });
 
   app.post('/api/hr/recruitment/jobs', (req, res) => {
@@ -4639,7 +4717,17 @@ export function createApp() {
 
   // Offboarding & Settlements
   app.get('/api/hr/exits', (req, res) => {
-    res.json(hrService.getExits());
+    const actor = getAuthenticatedActor(req);
+    const exits = hrService.getExits();
+    if (!canViewSalaryData(actor.user)) {
+      return res.json(
+        exits.map(({ settlement: _s, ...rest }: any) => {
+          const { base_salary: _bs, advance_remaining: _ar, ...safeExit } = rest;
+          return safeExit;
+        })
+      );
+    }
+    res.json(exits);
   });
 
   app.post('/api/hr/exits/initiate', (req, res) => {
@@ -4882,7 +4970,7 @@ export function createApp() {
   app.put('/api/settings', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { inside_dhaka_delivery, outside_dhaka_delivery, business_name, phone, address, invoice_note_cod, invoice_note_prepaid } = req.body;
+      const { inside_dhaka_delivery, outside_dhaka_delivery, business_name, phone, address, invoice_note_cod, invoice_note_prepaid, max_testers_per_order } = req.body;
       if (inside_dhaka_delivery !== undefined) db.settings.inside_dhaka_delivery = Number(inside_dhaka_delivery);
       if (outside_dhaka_delivery !== undefined) db.settings.outside_dhaka_delivery = Number(outside_dhaka_delivery);
       if (business_name) db.settings.business_name = business_name;
@@ -4890,6 +4978,13 @@ export function createApp() {
       if (address) db.settings.address = address;
       if (invoice_note_cod !== undefined) db.settings.invoice_note_cod = String(invoice_note_cod);
       if (invoice_note_prepaid !== undefined) db.settings.invoice_note_prepaid = String(invoice_note_prepaid);
+      if (max_testers_per_order !== undefined) {
+        const parsed = Number(max_testers_per_order);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return res.status(400).json({ error: 'max_testers_per_order must be a non-negative number.' });
+        }
+        db.settings.max_testers_per_order = Math.floor(parsed);
+      }
 
       db.logAudit(actor.id, actor.name, 'settings_updated', 'settings', 'company', 'Updated company settings');
       res.json(db.settings);

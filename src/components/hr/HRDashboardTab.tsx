@@ -25,6 +25,7 @@ interface HRDashboardTabProps {
   pendingLeaves: any[];
   pendingAdvances: any[];
   pendingRegularizations: any[];
+  canViewSalary?: boolean;
   onNavigateTab: (tab: string) => void;
   onRefresh: () => void;
   currentUser: any;
@@ -38,6 +39,7 @@ export const HRDashboardTab: React.FC<HRDashboardTabProps> = ({
   pendingLeaves,
   pendingAdvances,
   pendingRegularizations,
+  canViewSalary = false,
   onNavigateTab,
   onRefresh,
   currentUser,
@@ -136,7 +138,7 @@ export const HRDashboardTab: React.FC<HRDashboardTabProps> = ({
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+      <div className={`grid grid-cols-2 md:grid-cols-3 ${canViewSalary ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-4`}>
         <div
           onClick={() => onNavigateTab('employees')}
           className="bg-white p-4 rounded-xl border border-stone-200 shadow-sm cursor-pointer hover:border-amber-400 transition"
@@ -185,17 +187,19 @@ export const HRDashboardTab: React.FC<HRDashboardTabProps> = ({
           <div className="text-xs text-stone-500 mt-1">{pendingLeaves.length} pending requests</div>
         </div>
 
-        <div
-          onClick={() => onNavigateTab('payroll')}
-          className="bg-white p-4 rounded-xl border border-stone-200 shadow-sm cursor-pointer hover:border-purple-400 transition"
-        >
-          <div className="flex items-center justify-between text-stone-500 mb-2">
-            <span className="text-xs font-semibold text-stone-600 uppercase">Pending Advances</span>
-            <DollarSign className="w-4 h-4 text-purple-500" />
+        {canViewSalary && (
+          <div
+            onClick={() => onNavigateTab('payroll')}
+            className="bg-white p-4 rounded-xl border border-stone-200 shadow-sm cursor-pointer hover:border-purple-400 transition"
+          >
+            <div className="flex items-center justify-between text-stone-500 mb-2">
+              <span className="text-xs font-semibold text-stone-600 uppercase">Pending Advances</span>
+              <DollarSign className="w-4 h-4 text-purple-500" />
+            </div>
+            <div className="text-2xl font-bold text-purple-700">{pendingAdvances.length}</div>
+            <div className="text-xs text-stone-500 mt-1">Awaiting disbursement</div>
           </div>
-          <div className="text-2xl font-bold text-purple-700">{pendingAdvances.length}</div>
-          <div className="text-xs text-stone-500 mt-1">Awaiting disbursement</div>
-        </div>
+        )}
 
         <div
           onClick={() => onNavigateTab('recruitment')}
@@ -220,12 +224,12 @@ export const HRDashboardTab: React.FC<HRDashboardTabProps> = ({
               <h3 className="text-sm font-bold text-stone-900">Approvals & Action Inbox</h3>
             </div>
             <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">
-              {pendingLeaves.length + pendingAdvances.length + pendingRegularizations.length} Pending
+              {pendingLeaves.length + (canViewSalary ? pendingAdvances.length : 0) + pendingRegularizations.length} Pending
             </span>
           </div>
 
           <div className="p-4 flex-1 divide-y divide-stone-100 overflow-y-auto max-h-96">
-            {pendingLeaves.length === 0 && pendingAdvances.length === 0 && pendingRegularizations.length === 0 ? (
+            {pendingLeaves.length === 0 && (!canViewSalary || pendingAdvances.length === 0) && pendingRegularizations.length === 0 ? (
               <div className="py-8 text-center text-stone-400 text-sm">
                 <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500 mb-2 opacity-70" />
                 All approvals are up to date!
@@ -254,7 +258,7 @@ export const HRDashboardTab: React.FC<HRDashboardTabProps> = ({
                   </div>
                 ))}
 
-                {pendingAdvances.map((adv: any) => (
+                {canViewSalary && pendingAdvances.map((adv: any) => (
                   <div key={adv.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">

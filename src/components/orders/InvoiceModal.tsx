@@ -276,6 +276,25 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, isOpen, onClo
                       </tr>
                     );
                   })}
+                  {(order.testers || []).map((t, idx) => (
+                    <tr key={`tester-${idx}`} className="border-b border-gray-100 bg-emerald-50/40">
+                      <td className="py-2 px-2.5 font-medium text-gray-900">
+                        {t.product_name}{' '}
+                        <span className="ml-1 inline-block text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                          FREE TESTER
+                        </span>
+                      </td>
+                      <td className="py-2 px-2.5 text-center text-gray-800 font-mono">
+                        {t.quantity}
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono text-emerald-700 whitespace-nowrap">
+                        Free (৳0)
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono font-medium text-emerald-700 whitespace-nowrap">
+                        0 BDT
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

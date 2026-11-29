@@ -203,6 +203,16 @@ const MainLayout: React.FC = () => {
       case '/accounting/payroll':
       case '/accounting/salary':
       case '/payroll':
+        if (!can('view_salary_data') && !can('manage_payroll')) {
+          return (
+            <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--card)] border border-[var(--border)] rounded-xl text-center space-y-2">
+              <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                You do not have permission to view salary or payroll data.
+              </p>
+            </div>
+          );
+        }
         return <PayrollView />;
       case '/accounting/reports':
       case '/accounting/pnl':
@@ -238,6 +248,16 @@ const MainLayout: React.FC = () => {
       case '/hr/offboarding':
         return <HRManagementView currentUser={currentUser} />;
       case '/settings/users':
+        if (!can('manage_users')) {
+          return (
+            <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--card)] border border-[var(--border)] rounded-xl text-center space-y-2">
+              <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                You do not have permission to manage users and roles.
+              </p>
+            </div>
+          );
+        }
         return <UsersView />;
       case '/settings/security':
       case '/settings/backups':

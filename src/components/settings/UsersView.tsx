@@ -5,8 +5,20 @@ import { useAuth } from '../../context/AuthContext';
 import { UserRoleTier, Capability } from '../../types';
 
 export const UsersView: React.FC = () => {
-  const { allUsers, currentUser, tier, setRoleTier, toggleCapability } = useAuth();
+  const { allUsers, currentUser, can, setRoleTier, toggleCapability } = useAuth();
   const [selectedUser, setSelectedUser] = useState<string>(allUsers[0]?.id || '');
+
+  if (!can('manage_users')) {
+    return (
+      <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--card)] border border-[var(--border)] rounded-xl text-center space-y-2">
+        <Lock className="w-6 h-6 mx-auto text-[var(--text-muted)]" />
+        <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Manage Users permission is required to view or modify user roles and capabilities.
+        </p>
+      </div>
+    );
+  }
 
   const activeUser = allUsers.find(u => u.id === selectedUser) || allUsers[0];
 

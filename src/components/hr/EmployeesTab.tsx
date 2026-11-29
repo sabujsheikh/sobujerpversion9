@@ -28,6 +28,8 @@ interface EmployeesTabProps {
   designations: any[];
   branches: any[];
   shifts: any[];
+  canViewSalary?: boolean;
+  canManageHr?: boolean;
   onCreateEmployee: (data: any) => Promise<void>;
   onUpdateEmployee: (id: string, data: any) => Promise<void>;
   onAddDocument: (id: string, doc: any) => Promise<void>;
@@ -40,6 +42,8 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
   designations,
   branches,
   shifts,
+  canViewSalary = false,
+  canManageHr = false,
   onCreateEmployee,
   onUpdateEmployee,
   onAddDocument,
@@ -239,12 +243,14 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
           </select>
         </div>
 
-        <button
-          onClick={openAddModal}
-          className="flex items-center justify-center gap-2 px-4 py-2 bg-stone-900 hover:bg-stone-800 text-white rounded-lg text-xs font-bold shadow-sm transition"
-        >
-          <Plus className="w-4 h-4" /> Add Employee
-        </button>
+        {canManageHr && (
+          <button
+            onClick={openAddModal}
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-stone-900 hover:bg-stone-800 text-white rounded-lg text-xs font-bold shadow-sm transition"
+          >
+            <Plus className="w-4 h-4" /> Add Employee
+          </button>
+        )}
       </div>
 
       {/* Employees Table */}
@@ -256,8 +262,8 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
                 <th className="py-3 px-4">Employee</th>
                 <th className="py-3 px-4">Designation & Dept</th>
                 <th className="py-3 px-4">Contact</th>
-                <th className="py-3 px-4">Base Salary</th>
-                <th className="py-3 px-4">Payment Method</th>
+                {canViewSalary && <th className="py-3 px-4">Base Salary</th>}
+                {canViewSalary && <th className="py-3 px-4">Payment Method</th>}
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -265,7 +271,7 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
             <tbody className="divide-y divide-stone-100">
               {filteredEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-stone-400">
+                  <td colSpan={canViewSalary ? 7 : 5} className="py-8 text-center text-stone-400">
                     No employees matching filter criteria.
                   </td>
                 </tr>
@@ -299,15 +305,19 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-stone-900">
-                      ৳{(emp.base_salary || 0).toLocaleString()}
-                    </td>
-                    <td className="py-3 px-4 capitalize">
-                      <span className="inline-flex items-center gap-1 text-stone-700">
-                        <CreditCard className="w-3 h-3 text-stone-400" />
-                        {emp.payment_method || 'Bank'}
-                      </span>
-                    </td>
+                    {canViewSalary && (
+                      <td className="py-3 px-4 font-semibold text-stone-900">
+                        ৳{(emp.base_salary || 0).toLocaleString()}
+                      </td>
+                    )}
+                    {canViewSalary && (
+                      <td className="py-3 px-4 capitalize">
+                        <span className="inline-flex items-center gap-1 text-stone-700">
+                          <CreditCard className="w-3 h-3 text-stone-400" />
+                          {emp.payment_method || 'Bank'}
+                        </span>
+                      </td>
+                    )}
                     <td className="py-3 px-4">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -331,13 +341,15 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
                       >
                         <Eye className="w-4 h-4" />
                       </button>
-                      <button
-                        onClick={() => openEditModal(emp)}
-                        title="Edit Employee"
-                        className="p-1.5 text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded"
-                      >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
+                      {canManageHr && (
+                        <button
+                          onClick={() => openEditModal(emp)}
+                          title="Edit Employee"
+                          className="p-1.5 text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -467,16 +479,18 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Base Monthly Salary (৳)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.base_salary}
-                    onChange={e => setFormData({ ...formData, base_salary: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
+                {canViewSalary && (
+                  <div>
+                    <label className="block text-stone-700 font-semibold mb-1">Base Monthly Salary (৳)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.base_salary}
+                      onChange={e => setFormData({ ...formData, base_salary: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-stone-700 font-semibold mb-1">Employment Status</label>
@@ -493,42 +507,46 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Disbursement Method</label>
-                  <select
-                    value={formData.payment_method}
-                    onChange={e => setFormData({ ...formData, payment_method: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500 bg-white"
-                  >
-                    <option value="bank">Bank Transfer</option>
-                    <option value="bkash">bKash MFS</option>
-                    <option value="cash">Cash Register</option>
-                  </select>
-                </div>
+                {canViewSalary && (
+                  <>
+                    <div>
+                      <label className="block text-stone-700 font-semibold mb-1">Disbursement Method</label>
+                      <select
+                        value={formData.payment_method}
+                        onChange={e => setFormData({ ...formData, payment_method: e.target.value })}
+                        className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500 bg-white"
+                      >
+                        <option value="bank">Bank Transfer</option>
+                        <option value="bkash">bKash MFS</option>
+                        <option value="cash">Cash Register</option>
+                      </select>
+                    </div>
 
-                {formData.payment_method === 'bank' ? (
-                  <div>
-                    <label className="block text-stone-700 font-semibold mb-1">Bank Name & A/C No.</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. City Bank 1102938491"
-                      value={formData.bank_account_no}
-                      onChange={e => setFormData({ ...formData, bank_account_no: e.target.value })}
-                      className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                ) : formData.payment_method === 'bkash' ? (
-                  <div>
-                    <label className="block text-stone-700 font-semibold mb-1">bKash Account Number</label>
-                    <input
-                      type="text"
-                      placeholder="01XXXXXXXXX"
-                      value={formData.bkash_number}
-                      onChange={e => setFormData({ ...formData, bkash_number: e.target.value })}
-                      className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                ) : null}
+                    {formData.payment_method === 'bank' ? (
+                      <div>
+                        <label className="block text-stone-700 font-semibold mb-1">Bank Name & A/C No.</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. City Bank 1102938491"
+                          value={formData.bank_account_no}
+                          onChange={e => setFormData({ ...formData, bank_account_no: e.target.value })}
+                          className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    ) : formData.payment_method === 'bkash' ? (
+                      <div>
+                        <label className="block text-stone-700 font-semibold mb-1">bKash Account Number</label>
+                        <input
+                          type="text"
+                          placeholder="01XXXXXXXXX"
+                          value={formData.bkash_number}
+                          onChange={e => setFormData({ ...formData, bkash_number: e.target.value })}
+                          className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
 
                 <div>
                   <label className="block text-stone-700 font-semibold mb-1">Joining Date</label>
@@ -625,15 +643,19 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
 
             <div className="p-6 space-y-6 text-xs">
               {/* Core Details Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 rounded-xl bg-stone-50 border border-stone-200">
-                <div>
-                  <span className="text-stone-400 block text-[10px] uppercase font-semibold">Base Salary</span>
-                  <span className="font-bold text-stone-900 text-sm">৳{(viewingEmp.base_salary || 0).toLocaleString()}</span>
-                </div>
-                <div>
-                  <span className="text-stone-400 block text-[10px] uppercase font-semibold">Payment</span>
-                  <span className="font-bold text-stone-900 capitalize">{viewingEmp.payment_method || 'Bank'}</span>
-                </div>
+              <div className={`grid ${canViewSalary ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'} gap-4 p-4 rounded-xl bg-stone-50 border border-stone-200`}>
+                {canViewSalary && (
+                  <div>
+                    <span className="text-stone-400 block text-[10px] uppercase font-semibold">Base Salary</span>
+                    <span className="font-bold text-stone-900 text-sm">৳{(viewingEmp.base_salary || 0).toLocaleString()}</span>
+                  </div>
+                )}
+                {canViewSalary && (
+                  <div>
+                    <span className="text-stone-400 block text-[10px] uppercase font-semibold">Payment</span>
+                    <span className="font-bold text-stone-900 capitalize">{viewingEmp.payment_method || 'Bank'}</span>
+                  </div>
+                )}
                 <div>
                   <span className="text-stone-400 block text-[10px] uppercase font-semibold">Branch</span>
                   <span className="font-bold text-stone-900">{viewingEmp.branch || 'Banani'}</span>
