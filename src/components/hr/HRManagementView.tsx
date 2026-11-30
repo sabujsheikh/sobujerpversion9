@@ -31,10 +31,12 @@ interface HRManagementViewProps {
 }
 
 export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser }) => {
-  const { can } = useAuth();
+  const { can, isAuthenticated, sessionToken } = useAuth();
   const canViewSalary = can('view_salary_data') || can('manage_payroll') || can('manage_hr');
   const canManagePayroll = can('view_salary_data') || can('manage_payroll');
   const canManageHr = can('manage_hr');
+  const canViewFullHr = can('view_hr_module') || can('manage_hr');
+  const canViewAccounts = can('view_accounts') || can('manage_payroll');
 
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
@@ -71,8 +73,22 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
   const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
 
   const loadData = async () => {
+    if (!isAuthenticated || !sessionToken) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
+      const isUnauthorizedErr = (err: any) => {
+        const msg = String(err?.message || '');
+        return msg.includes('Authentication required') || msg.includes('Session invalid') || err?.status === 401;
+      };
+      const safeHrCall = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
+        promise.catch((err) => {
+          if (isUnauthorizedErr(err)) throw err;
+          return fallback;
+        });
+
       const [
         emps,
         depts,
@@ -95,26 +111,28 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
         accountsRes,
       ] = await Promise.all([
         hrApi.getEmployees(),
-        hrApi.getDepartments(),
-        hrApi.getDesignations(),
-        hrApi.getBranches(),
-        hrApi.getShifts(),
-        hrApi.getHolidays(),
-        hrApi.getAttendanceLogs(new Date().toISOString().slice(0, 10)),
-        hrApi.getRegularizationRequests(),
-        hrApi.getLeaveTypes(),
-        hrApi.getLeaveRequests(),
-        canViewSalary ? hrApi.getSalaryAdvances().catch(() => []) : Promise.resolve([]),
-        hrApi.getJobOpenings(),
-        hrApi.getCandidates(),
-        hrApi.getGoals(),
-        hrApi.getPerformanceReviews(),
-        hrApi.getOffboardings(),
-        hrApi.getSettings(),
-        hrApi.getNotifications(currentUser?.id || 'usr_owner'),
-        fetch('/api/payment-accounts')
-          .then(res => res.json())
-          .catch(() => []),
+        safeHrCall(hrApi.getDepartments(), []),
+        safeHrCall(hrApi.getDesignations(), []),
+        safeHrCall(hrApi.getBranches(), []),
+        safeHrCall(hrApi.getShifts(), []),
+        safeHrCall(hrApi.getHolidays(), []),
+        safeHrCall(hrApi.getAttendanceLogs(new Date().toISOString().slice(0, 10)), []),
+        safeHrCall(hrApi.getRegularizationRequests(), []),
+        safeHrCall(hrApi.getLeaveTypes(), []),
+        safeHrCall(hrApi.getLeaveRequests(), []),
+        canViewSalary ? safeHrCall(hrApi.getSalaryAdvances(), []) : Promise.resolve([]),
+        canViewFullHr ? safeHrCall(hrApi.getJobOpenings(), []) : Promise.resolve([]),
+        canViewFullHr ? safeHrCall(hrApi.getCandidates(), []) : Promise.resolve([]),
+        safeHrCall(hrApi.getGoals(), []),
+        safeHrCall(hrApi.getPerformanceReviews(), []),
+        canViewFullHr ? safeHrCall(hrApi.getOffboardings(), []) : Promise.resolve([]),
+        canViewFullHr ? safeHrCall(hrApi.getSettings(), {}) : Promise.resolve({}),
+        safeHrCall(hrApi.getNotifications(currentUser?.id || ''), []),
+        canViewSalary && canViewAccounts
+          ? fetch('/api/accounting/payment-accounts')
+              .then(res => (res.ok ? res.json() : []))
+              .catch(() => [])
+          : Promise.resolve([]),
       ]);
 
       setEmployees(Array.isArray(emps) ? emps : (emps?.items || []));
@@ -137,6 +155,11 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
       setNotifications(notifs || []);
       setPaymentAccounts(Array.isArray(accountsRes) ? accountsRes : accountsRes.accounts || []);
     } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Authentication required') || msg.includes('Session invalid')) {
+        // fetchAuth already dispatches mirage:unauthorized to redirect to LoginView
+        return;
+      }
       console.error('Error loading HR data:', err);
     } finally {
       setLoading(false);
@@ -145,7 +168,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
 
   useEffect(() => {
     loadData();
-  }, [canViewSalary]);
+  }, [canViewSalary, canViewFullHr, isAuthenticated, sessionToken]);
 
   useEffect(() => {
     if (activeTab === 'payroll' && !canManagePayroll) {

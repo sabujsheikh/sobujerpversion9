@@ -8,6 +8,7 @@ import {
   ROLE_LABELS,
   TIER_TO_ROLE_KEY,
 } from '../lib/permissions';
+import { setSessionTokenForFetch } from '../lib/fetchAuth';
 
 interface LoginResult {
   success: boolean;
@@ -45,7 +46,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [users, setUsers] = useState<User[]>([]);
   const [sessionToken, setSessionToken] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(TOKEN_KEY);
+      const saved = localStorage.getItem(TOKEN_KEY);
+      setSessionTokenForFetch(saved);
+      return saved;
     } catch {
       return null;
     }
@@ -53,6 +56,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const lastActiveRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    setSessionTokenForFetch(sessionToken);
+  }, [sessionToken]);
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -89,6 +96,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Listen for global 401 unauthorized events from central fetch interceptor
   useEffect(() => {
     const handleUnauthorized = () => {
+      setSessionTokenForFetch(null);
       try {
         localStorage.removeItem(TOKEN_KEY);
       } catch {
@@ -189,6 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      setSessionTokenForFetch(data.token);
       setSessionToken(data.token);
       setCurrentUser(data.user);
       try {
@@ -219,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Logout error:', err);
       }
     }
+    setSessionTokenForFetch(null);
     setSessionToken(null);
     setCurrentUser(null);
     setUsers([]);

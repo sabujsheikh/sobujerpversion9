@@ -2,6 +2,11 @@ export const SESSION_TOKEN_STORAGE_KEY = 'mirage_session_token';
 export const UNAUTHORIZED_EVENT_NAME = 'mirage:unauthorized';
 
 const INTERCEPTOR_MARKER = Symbol.for('mirage.fetchAuthInstalled');
+let activeMemoryToken: string | null = null;
+
+export function setSessionTokenForFetch(token: string | null): void {
+  activeMemoryToken = token || null;
+}
 
 type FetchTarget = typeof globalThis & {
   [INTERCEPTOR_MARKER]?: boolean;
@@ -63,6 +68,7 @@ export function createAuthFetchWrapper(
     // Never send client-supplied user ID spoofing header
     headers.delete('x-authenticated-user-id');
 
+    const useMemoryFallback = typeof window !== 'undefined' && target === (window as unknown as FetchTarget);
     const isLoginEndpoint = parsed.pathname === '/api/auth/login';
     if (!isLoginEndpoint) {
       let token: string | null = null;
@@ -70,6 +76,9 @@ export function createAuthFetchWrapper(
         token = target.localStorage?.getItem(SESSION_TOKEN_STORAGE_KEY) ?? null;
       } catch {
         token = null;
+      }
+      if (!token && useMemoryFallback) {
+        token = activeMemoryToken;
       }
       if (token && !headers.has('authorization')) {
         headers.set('Authorization', `Bearer ${token}`);
@@ -79,6 +88,9 @@ export function createAuthFetchWrapper(
     const response = await baseFetch(input, { ...init, headers });
 
     if (response.status === 401 && !isLoginEndpoint) {
+      if (useMemoryFallback) {
+        activeMemoryToken = null;
+      }
       try {
         target.localStorage?.removeItem(SESSION_TOKEN_STORAGE_KEY);
       } catch {
