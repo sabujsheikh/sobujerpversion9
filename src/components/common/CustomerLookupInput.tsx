@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { User, Phone, MapPin, CheckCircle2, Search, X, Sparkles, AlertCircle } from 'lucide-react';
+import { User, Phone, MapPin, CheckCircle2, Search, X } from 'lucide-react';
 import { Customer } from '../../types';
 import { useApp } from '../../context/AppContext';
 
@@ -84,62 +84,70 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const strippedPhone = useMemo(
+    () => customerPhone.replace(/[\s+-]/g, ''),
+    [customerPhone]
+  );
+
+  const isCompleteBdPhone = useMemo(
+    () => /^(01\d{9}|8801\d{9})$/.test(strippedPhone),
+    [strippedPhone]
+  );
+
+  const localBdPhone = useMemo(
+    () => (strippedPhone.startsWith('8801') ? strippedPhone.slice(2) : strippedPhone),
+    [strippedPhone]
+  );
+
   // Check if current phone already matches an existing customer exactly
   useEffect(() => {
-    const cleanPhone = customerPhone.replace(/[^0-9]/g, '');
-    if (cleanPhone.length >= 10) {
+    if (isCompleteBdPhone) {
       const exact = eligibleCustomers.find(c => {
-        const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
-        return cPhone && (cPhone === cleanPhone || cPhone.endsWith(cleanPhone) || cleanPhone.endsWith(cPhone));
+        const cPhone = (c.phone || '').replace(/[\s+-]/g, '').replace(/[^0-9]/g, '');
+        const cLocal = cPhone.startsWith('8801') ? cPhone.slice(2) : cPhone;
+        return cLocal && cLocal === localBdPhone;
       });
-      if (exact) {
-        setMatchedCustomer(exact);
-      } else {
-        setMatchedCustomer(null);
-      }
+      setMatchedCustomer(exact || null);
     } else {
       setMatchedCustomer(null);
     }
-  }, [customerPhone, eligibleCustomers]);
+  }, [isCompleteBdPhone, localBdPhone, eligibleCustomers]);
 
-  // Compute matches based on either phone or name input
-  const matches = useMemo(() => {
-    const cleanPhone = customerPhone.replace(/[^0-9]/g, '');
+  const phoneMatches = useMemo(() => {
+    if (!isCompleteBdPhone) return [];
+    return eligibleCustomers
+      .filter(c => {
+        const cPhone = (c.phone || '').replace(/[\s+-]/g, '').replace(/[^0-9]/g, '');
+        const cLocal = cPhone.startsWith('8801') ? cPhone.slice(2) : cPhone;
+        return Boolean(cLocal) && (cLocal === localBdPhone || cPhone === strippedPhone);
+      })
+      .slice(0, 6);
+  }, [eligibleCustomers, isCompleteBdPhone, localBdPhone, strippedPhone]);
+
+  const nameMatches = useMemo(() => {
     const cleanName = customerName.trim().toLowerCase();
+    if (cleanName.length < 2) return [];
 
-    if (cleanPhone.length < 3 && cleanName.length < 2) {
-      return [];
-    }
-
-    const scored = eligibleCustomers
+    return eligibleCustomers
       .map(c => {
-        const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
         const cName = (c.name || '').toLowerCase();
         let score = 0;
-
-        // Phone matching (highest priority identifier)
-        if (cleanPhone.length >= 3 && cPhone) {
-          if (cPhone === cleanPhone) score += 100;
-          else if (cPhone.startsWith(cleanPhone)) score += 80;
-          else if (cPhone.includes(cleanPhone)) score += 60;
-        }
-
-        // Name matching
-        if (cleanName.length >= 2 && cName) {
-          if (cName === cleanName) score += 50;
-          else if (cName.startsWith(cleanName)) score += 40;
-          else if (cName.includes(cleanName)) score += 30;
-        }
-
+        if (cName === cleanName) score += 50;
+        else if (cName.startsWith(cleanName)) score += 40;
+        else if (cName.includes(cleanName)) score += 30;
         return { customer: c, score };
       })
       .filter(item => item.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 6)
       .map(item => item.customer);
+  }, [eligibleCustomers, customerName]);
 
-    return scored;
-  }, [eligibleCustomers, customerPhone, customerName]);
+  const matches = useMemo(() => {
+    if (activeField === 'phone') return phoneMatches;
+    if (activeField === 'name') return nameMatches;
+    return [];
+  }, [activeField, phoneMatches, nameMatches]);
 
   const handleSelectCustomer = (cust: Customer) => {
     setMatchedCustomer(cust);
@@ -269,6 +277,9 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
               />
             </div>
             {errors?.customerPhone && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{errors.customerPhone}</p>}
+            {isCompleteBdPhone && phoneMatches.length === 0 && (
+              <p className="text-xs text-[var(--text-muted)] mt-1">No existing customer match</p>
+            )}
           </div>
         </div>
       ) : (
@@ -319,6 +330,9 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
               }`}
             />
             {errors?.customerPhone && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{errors.customerPhone}</p>}
+            {isCompleteBdPhone && phoneMatches.length === 0 && (
+              <p className="text-xs text-[var(--text-muted)] mt-1">No existing customer match</p>
+            )}
           </div>
 
           {showAddress && onDeliveryAddressChange && (
@@ -398,22 +412,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
         </div>
       )}
 
-      {/* No match indicator when query is typed */}
-      {showDropdown && matches.length === 0 && (customerPhone.replace(/[^0-9]/g, '').length >= 4 || customerName.trim().length >= 3) && (
-        <div className="absolute z-50 left-0 right-0 mt-1 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-2.5 text-[11px] text-[var(--text-secondary)] flex items-center justify-between animate-in fade-in duration-100">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--accent-secondary)] shrink-0" />
-            <span>No existing customer matches — will be saved to Customer Master.</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsOpen(false)}
-            className="text-[10px] text-[var(--text-secondary)] hover:underline"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {/* No-match card removed per phone lookup rule */}
     </div>
   );
 };
