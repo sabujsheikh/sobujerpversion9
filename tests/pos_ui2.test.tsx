@@ -146,7 +146,7 @@ describe('WalkInPOS — POS-UI-2', () => {
       root.render(<WalkInPOS />);
     });
 
-    const nameInput = container.querySelector('input[placeholder="e.g. Arif Islam"]') as HTMLInputElement;
+    const nameInput = container.querySelector('input[placeholder="Optional"]') as HTMLInputElement;
     expect(nameInput).toBeTruthy();
 
     act(() => {
@@ -295,7 +295,7 @@ describe('WalkInPOS — POS-UI-2', () => {
 
     const getCompleteBtn = () =>
       Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Complete Sale')
+        b.textContent?.includes('Complete sale')
       ) as HTMLButtonElement;
 
     expect(getCompleteBtn()).toBeTruthy();

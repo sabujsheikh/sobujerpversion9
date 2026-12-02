@@ -80,7 +80,7 @@ export const Modal: React.FC<ModalProps> = ({
       <div className="absolute inset-0 bg-[rgba(var(--accent-rgb),0.10)] animate-in fade-in duration-150" />
 
       <div
-        className={`relative z-10 w-full ${SIZE_MAP[size]} ${className} bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-xl flex flex-col max-h-[94vh] animate-in fade-in zoom-in-95 duration-150`}
+        className={`relative z-10 w-full ${SIZE_MAP[size]} ${className} bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-xl flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95 duration-150`}
       >
         {title !== undefined && (
           <div className="flex items-start justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 border-b border-[var(--border)] shrink-0">
@@ -96,7 +96,7 @@ export const Modal: React.FC<ModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close"
-              className="shrink-0 p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+              className="shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -106,7 +106,7 @@ export const Modal: React.FC<ModalProps> = ({
         <div className="flex-1 overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">{children}</div>
 
         {footer && (
-          <div className="flex items-center justify-end gap-2 px-4 py-3 sm:px-5 sm:py-3.5 border-t border-[var(--border)] shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 sm:px-5 sm:py-3.5 border-t border-[var(--border)] shrink-0">
             {footer}
           </div>
         )}

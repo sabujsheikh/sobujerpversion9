@@ -23,6 +23,7 @@ import {
   Smartphone,
   Truck,
   Layers,
+  ArrowLeft,
 } from 'lucide-react';
 import { CashierCashExpense } from '../../types';
 
@@ -40,19 +41,22 @@ export const DailyCashView: React.FC = () => {
     reviewCashierDailyClosing,
     orders,
     activePath,
+    previousPath,
+    setActivePath,
+    goBack,
     refreshAll,
   } = useApp();
   const { currentUser, can, tier, sessionToken } = useAuth();
 
   // Determine initial sub-tab from path
   const [subTab, setSubTab] = useState<'till' | 'closing' | 'reconciliation'>(() => {
-    if (activePath.includes('daily-closing') || activePath.includes('tab=closing')) return 'closing';
+    if (activePath.includes('daily-closing') || activePath.includes('cashier-closing') || activePath.includes('tab=closing')) return 'closing';
     if (activePath.includes('reconciliation') || activePath.includes('tab=reconciliation')) return 'reconciliation';
     return 'till';
   });
 
   useEffect(() => {
-    if (activePath.includes('daily-closing') || activePath.includes('tab=closing')) {
+    if (activePath.includes('daily-closing') || activePath.includes('cashier-closing') || activePath.includes('tab=closing')) {
       setSubTab('closing');
     } else if (activePath.includes('reconciliation') || activePath.includes('tab=reconciliation')) {
       setSubTab('reconciliation');
@@ -155,13 +159,14 @@ export const DailyCashView: React.FC = () => {
   );
 
   const currentClosing = useMemo(() => {
-    if (activeCashierClosing) return activeCashierClosing;
+    if (activeCashierClosing && (activeCashierClosing.status === 'open' || activeCashierClosing.status === 'rejected')) {
+      return activeCashierClosing;
+    }
     if (unclosedCashierDays && unclosedCashierDays.length > 0) return unclosedCashierDays[0];
     return (
       cashierClosings.find(
         (c) => c.cashier_id === currentUser?.id && (c.status === 'open' || c.status === 'rejected')
       ) ||
-      cashierClosings[0] ||
       null
     );
   }, [activeCashierClosing, unclosedCashierDays, cashierClosings, currentUser]);
@@ -173,6 +178,24 @@ export const DailyCashView: React.FC = () => {
   const [closingError, setClosingError] = useState<string>('');
   const [closingSuccess, setClosingSuccess] = useState<string>('');
   const [isSubmittingClosing, setIsSubmittingClosing] = useState(false);
+  const [isStartingDay, setIsStartingDay] = useState(false);
+
+  const handleStartDay = async () => {
+    setIsStartingDay(true);
+    setClosingError('');
+    setClosingSuccess('');
+    try {
+      await startCashierBusinessDay({
+        opening_float: Number.isFinite(openingFloatClosing) ? openingFloatClosing : 0,
+      });
+      setClosingSuccess("Today's cashier shift started.");
+      setTimeout(() => setClosingSuccess(''), 3000);
+    } catch (err: any) {
+      setClosingError(err.message || 'Failed to start business day.');
+    } finally {
+      setIsStartingDay(false);
+    }
+  };
 
   // Quick expenses for today
   const [expenseAmount, setExpenseAmount] = useState<string>('');
@@ -293,7 +316,29 @@ export const DailyCashView: React.FC = () => {
     <div className="space-y-4 md:space-y-6">
       {/* Page Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-bold tracking-tight text-[var(--text)]">Daily Cash</h1>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (goBack && previousPath) {
+                goBack();
+              } else {
+                setActivePath(
+                  previousPath ||
+                    (activePath.includes('daily-closing') || activePath.includes('cashier-closing')
+                      ? '/orders/walk-in'
+                      : '/dashboard')
+                );
+              }
+            }}
+            className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] border border-[var(--border)] bg-[var(--surface)] transition-colors cursor-pointer"
+            title="Go back"
+            aria-label="Go back"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <h1 className="text-lg font-bold tracking-tight text-[var(--text)]">Daily Cash</h1>
+        </div>
 
         {/* Primary Action Button (Desktop header) */}
         {subTab === 'till' && (
@@ -397,7 +442,7 @@ export const DailyCashView: React.FC = () => {
                         setDenomCoins(0);
                       }
                     }}
-                    className="w-full px-3 py-2 text-sm bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] font-mono focus:outline-hidden"
+                    className="w-full h-[40px] px-3 py-0 text-sm bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] font-mono focus:outline-hidden"
                   />
                   <button
                     type="button"
@@ -448,7 +493,7 @@ export const DailyCashView: React.FC = () => {
                         min="0"
                         value={d.val || ''}
                         onChange={(e) => d.set(parseInt(e.target.value) || 0)}
-                        className="w-16 text-right px-2 py-1 bg-[var(--card)] border border-[var(--border)] rounded text-xs font-mono text-[var(--text)]"
+                        className="w-16 h-[32px] text-right px-2 py-0 bg-[var(--card)] border border-[var(--border)] rounded text-xs font-mono text-[var(--text)]"
                       />
                     </div>
                   ))}
@@ -465,7 +510,7 @@ export const DailyCashView: React.FC = () => {
                 placeholder="Optional till notes..."
                 value={tillNotes}
                 onChange={(e) => setTillNotes(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-hidden"
+                className="w-full h-[40px] px-3 py-0 text-xs bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-hidden"
               />
             </div>
           </div>
@@ -547,6 +592,37 @@ export const DailyCashView: React.FC = () => {
             </div>
           )}
 
+          {!currentClosing && (
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 md:p-5 shadow-xs flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--text)]">No Open Cashier Shift</h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Start today&apos;s business day with your opening till float before submitting a closing.
+                </p>
+              </div>
+              <div className="flex items-end gap-2">
+                <div>
+                  <label className="text-xs font-medium text-[var(--text-muted)] block">Opening Float (৳)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={openingFloatClosing}
+                    onChange={(e) => setOpeningFloatClosing(Number(e.target.value) || 0)}
+                    className="w-32 mt-1 h-[36px] px-3 py-0 text-xs bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] font-mono focus:outline-hidden"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartDay}
+                  disabled={isStartingDay}
+                  className="px-4 py-2 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {isStartingDay ? 'Starting...' : 'Start Shift'}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Left 2 Cols: Single-Column Day Close Form */}
             <form onSubmit={handleSubmitDayClose} className="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 md:p-5 shadow-xs space-y-4">
@@ -569,7 +645,7 @@ export const DailyCashView: React.FC = () => {
                     placeholder="Enter final cash count..."
                     value={closingActualCash}
                     onChange={(e) => setClosingActualCash(e.target.value)}
-                    className="w-full mt-1 px-3 py-2 text-sm bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] font-mono focus:outline-hidden"
+                    className="w-full mt-1 h-[40px] px-3 py-0 text-sm bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] font-mono focus:outline-hidden"
                   />
                 </div>
 
@@ -631,14 +707,14 @@ export const DailyCashView: React.FC = () => {
                     placeholder="Amount (৳)..."
                     value={expenseAmount}
                     onChange={(e) => setExpenseAmount(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[var(--card)] border border-[var(--border)] rounded text-[var(--text)] font-mono"
+                    className="w-full h-[34px] px-2.5 py-0 text-xs bg-[var(--card)] border border-[var(--border)] rounded text-[var(--text)] font-mono"
                   />
                   <input
                     type="text"
                     placeholder="Description (tea, snack, courier)..."
                     value={expenseDesc}
                     onChange={(e) => setExpenseDesc(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[var(--card)] border border-[var(--border)] rounded text-[var(--text)]"
+                    className="w-full h-[34px] px-2.5 py-0 text-xs bg-[var(--card)] border border-[var(--border)] rounded text-[var(--text)]"
                   />
                   <button
                     type="button"

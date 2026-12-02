@@ -92,6 +92,26 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/orders/:id/verify-tracking': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders'], description: 'Verify scanned courier tracking barcode' },
   'POST /api/orders/:id/dispatch': { kind: 'any', capabilities: ['dispatch_orders'], description: 'Dispatch verified parcel' },
 
+  // Walk-in POS Drafts & Counter Verification
+  'GET /api/pos/drafts': { kind: 'any', capabilities: ['view_sales_orders', 'create_edit_orders'], description: 'List walk-in POS drafts and stock holds' },
+  'GET /api/pos/drafts/:id': { kind: 'any', capabilities: ['view_sales_orders', 'create_edit_orders'], description: 'Read single walk-in POS draft' },
+  'POST /api/pos/drafts': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Create walk-in POS draft with stock reservation' },
+  'POST /api/pos/drafts/:id/send': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Send walk-in POS draft to counter verification' },
+  'POST /api/pos/drafts/:id/extend': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Extend walk-in POS draft hold timeout' },
+  'POST /api/pos/drafts/:id/reopen': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Reopen walk-in POS draft into New sale editor' },
+  'POST /api/pos/drafts/:id/cancel': { kind: 'any', capabilities: ['create_edit_orders', 'cancel_orders'], description: 'Cancel walk-in POS draft and release stock' },
+  'POST /api/pos/drafts/:id/counter/scan': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Scan or manually verify counter verification item' },
+  'POST /api/pos/drafts/:id/counter/remove-line': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Remove unverified line from counter verification draft' },
+  'POST /api/pos/drafts/:id/counter/mismatch-add': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Add scanned mismatch item to counter draft' },
+  'POST /api/pos/drafts/:id/counter/mismatch-dismiss': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Set aside scanned mismatch item' },
+  'POST /api/pos/drafts/:id/complete': { kind: 'any', capabilities: ['create_edit_orders', 'record_order_payment'], description: 'Complete walk-in sale from verified counter draft' },
+
+  // Messenger / New Order Drafts
+  'GET /api/orders/messenger-drafts': { kind: 'any', capabilities: ['view_sales_orders', 'create_edit_orders'], description: 'List saved Messenger order drafts' },
+  'GET /api/orders/messenger-drafts/:id': { kind: 'any', capabilities: ['view_sales_orders', 'create_edit_orders'], description: 'Read single Messenger order draft' },
+  'POST /api/orders/messenger-drafts': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Save or update Messenger order draft' },
+  'DELETE /api/orders/messenger-drafts/:id': { kind: 'any', capabilities: ['create_edit_orders', 'cancel_orders', 'delete_orders'], description: 'Delete Messenger order draft' },
+
   // Courier & Settlement Batches
   'GET /api/courier/bookings': { kind: 'any', capabilities: ['view_courier', 'pack_orders', 'dispatch_orders', 'reconcile_courier'], description: 'List courier bookings' },
   'GET /api/courier/bookings/:id': { kind: 'any', capabilities: ['view_courier', 'pack_orders', 'dispatch_orders', 'reconcile_courier'], description: 'Read courier booking' },

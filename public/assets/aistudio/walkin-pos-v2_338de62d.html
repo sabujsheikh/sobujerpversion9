@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Walk-in POS v2 - reference</title>
+<!--
+REFERENCE FILE FOR THE AGENT. Open it in a browser and click through every view.
+Copy: layout, sizes, spacing, element order, text strings, behavior.
+DO NOT COPY: anything marked DEMO ONLY, the sample product/draft data, the hex colors.
+Color mapping to the app tokens (use ONLY the app tokens in the real code):
+ --accent -> var(--accent) | --accent-contrast -> var(--accent-contrast) | --gold -> var(--accent-secondary)
+ --bg -> page background | --surface -> var(--surface) | --sunken -> var(--surface-sunken)
+ --border -> var(--border) | --text -> var(--text) | --text2 -> var(--text-secondary) | --muted -> var(--text-muted)
+ --green/--greenSoft -> var(--green)/var(--greenSoft) | amber and red -> var(--status-amber)/var(--status-red) mixed 12% with transparent
+On a phone the real app already has a fixed MobileBottomNav: place the .mbar directly ABOVE it.
+-->
+<style>
+:root{--accent:#16324F;--accent-contrast:#fff;--gold:#B8860B;--bg:#F9F8F7;--surface:#fff;--sunken:#F3F1EE;--border:#E5E5E5;--text:#222;--text2:#6B6B6B;--muted:#9A9A9A;--green:#1E7A4C;--greenSoft:#E6F4EC;--amber:#9A6700;--amberSoft:#FFF4D6;--red:#B42318;--redSoft:#FDE8E6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}
+.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.bar h1{font-size:18px;font-weight:600;margin:0}
+.sp{flex:1}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.dot.on{background:var(--green)}
+.btn{height:44px;padding:0 14px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;font:inherit;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.btn.pri{background:var(--accent);color:var(--accent-contrast);border-color:var(--accent)}
+.btn.sm{height:36px;padding:0 10px}
+.btn.full{width:100%}
+.btn:disabled{background:var(--sunken);color:var(--muted);border-color:var(--border);cursor:not-allowed}
+.btn.big{height:48px;font-size:15px;font-weight:600}
+.tabs{display:flex;gap:8px;margin:0 0 12px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px}
+input,select{height:44px;width:100%;border:1px solid var(--border);border-radius:8px;padding:0 12px;font:inherit;background:var(--surface);color:var(--text)}
+input[readonly]{background:var(--sunken)}
+input::placeholder{color:var(--muted)}
+:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+.lbl{display:block;font-size:12px;font-weight:500;color:var(--text2);margin:0 0 4px}
+.note{font-size:12px;color:var(--muted);margin-top:4px;min-height:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;align-items:start}
+.srow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.srow .s{flex:1 1 260px;position:relative}
+.srow .sc{flex:0 1 190px}
+.sug{position:absolute;left:0;right:0;top:48px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:5;max-height:260px;overflow:auto}
+.sug div{padding:10px 12px;display:flex;justify-content:space-between;gap:8px;cursor:pointer;border-top:1px solid var(--border)}
+.sug div:first-child{border-top:0}
+.sug div:hover{background:var(--sunken)}
+.lh,.li{display:grid;grid-template-columns:minmax(180px,1.6fr) 110px 150px 120px 110px 44px;gap:10px;align-items:center}
+.lh{font-size:12px;color:var(--text2);padding:8px 0;border-bottom:1px solid var(--border)}
+.li{padding:10px 0;border-bottom:1px solid var(--border)}
+.li .n b{font-weight:600}
+.li .sku{font-size:12px;color:var(--text2)}
+.li .tot{text-align:right;font-weight:600}
+.li input{height:40px;text-align:right}
+.qty{display:flex;align-items:center;gap:4px}
+.qty button{width:36px;height:40px;border:1px solid var(--border);background:var(--surface);border-radius:8px;font:inherit;cursor:pointer}
+.qty span{min-width:26px;text-align:center}
+.rw{display:flex;margin-bottom:4px}
+.rw button{width:40px;height:40px;border:1px solid var(--border);background:var(--surface);font:inherit;cursor:pointer}
+.rw button:first-child{border-radius:8px 0 0 8px}
+.rw button:last-child{border-radius:0 8px 8px 0}
+.rw button.on{background:var(--accent);color:var(--accent-contrast);border-color:var(--accent)}
+.del{width:40px;height:40px;border:1px solid var(--border);background:var(--surface);border-radius:8px;cursor:pointer;color:var(--text2);font:inherit}
+.del:hover{color:var(--red)}
+.empty{text-align:center;color:var(--text2);padding:48px 0}
+.rail{display:flex;flex-direction:column;gap:14px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--text2);font-size:13px}
+.pay{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pay .btn{padding:0 6px}
+.srows{display:grid;gap:8px;margin-top:8px}
+.srows .r{display:grid;grid-template-columns:1fr 1fr 40px;gap:8px}
+.srows .r select,.srows .r input{height:40px}
+.sum div{display:flex;justify-content:space-between;padding:3px 0}
+.sum .t{font-size:18px;font-weight:700;border-top:1px solid var(--border);margin-top:6px;padding-top:10px}
+.msg{font-size:12px;min-height:16px;color:var(--red)}
+.chip{font-size:12px;padding:3px 10px;border-radius:8px;display:inline-block}
+.c-g{background:var(--greenSoft);color:var(--green)}
+.c-a{background:var(--amberSoft);color:var(--amber)}
+.c-r{background:var(--redSoft);color:var(--red)}
+.c-m{background:var(--sunken);color:var(--text2)}
+.dlist{display:grid;gap:10px}
+.dcard{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center}
+.dcard .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.dcard .meta{font-size:12px;color:var(--text2)}
+.vline{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 0;border-bottom:1px solid var(--border)}
+.demo{border:1px dashed var(--muted);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12px;color:var(--text2);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.demo select{height:32px;width:auto}
+.mbar{display:none;position:fixed;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--border);padding:10px 12px calc(10px + env(safe-area-inset-bottom));align-items:center;gap:12px;z-index:20}
+.mbar .tt{flex:1;font-weight:700;font-size:16px}
+.mbar .btn{width:auto;min-width:150px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:90px;background:var(--text);color:#fff;padding:10px 16px;border-radius:8px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30;max-width:90vw}
+.toast.show{opacity:1}
+@media(max-width:900px){
+ .grid{grid-template-columns:1fr}
+ .wrap{padding:12px 12px 160px}
+ .lh{display:none}
+ .li{grid-template-columns:1fr 1fr;grid-template-areas:"n n" "q p" "d t";gap:8px;position:relative}
+ .li .n{grid-area:n;padding-right:48px}.li .q{grid-area:q}.li .p{grid-area:p}.li .d{grid-area:d}.li .tot{grid-area:t;align-self:center}
+ .li .del{position:absolute;right:0;top:8px}
+ .li input,.qty button,.rw button,.del{height:44px}
+ .mbar{display:flex}
+ .railbtn{display:none}
+ .dcard{grid-template-columns:1fr}.dcard .acts{justify-content:flex-start}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <div class="bar">
+  <h1>Walk-in Order POS</h1>
+  <span class="dot" id="dot" aria-label="Scanner paused: click anywhere on the page" title="Scanner paused: click anywhere on the page"></span>
+  <span class="sp"></span>
+  <button class="btn" data-a="wh" id="whbtn">Wholesale</button>
+  <button class="btn">Invoice Preview</button>
+  <button class="btn">Closing</button>
+ </div>
+ <!-- DEMO ONLY: not part of the app. A real scanner types a code very fast and presses Enter; this demo supports that too. -->
+ <div class="demo"><b>Demo only:</b> simulate a scan
+  <select id="demoSel"></select><button class="btn sm" data-a="demoScan">Scan</button>
+  <span>or type a barcode quickly and press Enter (about 8 characters, under 50 ms apart).</span></div>
+ <div class="tabs" id="tabs"></div>
+ <div id="view"></div>
+</div>
+<div class="mbar" id="mbar"><div class="tt" id="mtot"></div><button class="btn pri" id="mbtn" data-a="complete">Complete sale</button></div>
+<div class="toast" id="toast"></div>
+
+<script>
+// ---------- DEMO ONLY sample data ----------
+const P=[
+ {sku:'KDL001',name:'Khadlaj 25 Heritage EDP 100ML',bc:'8901234567001',price:2500,wprice:2300,stock:10},
+ {sku:'LAT001',name:'Lattafa Khamrah EDP 100ML',bc:'8901234567002',price:3450,wprice:3200,stock:10},
+ {sku:'ARM001',name:'Armaf Club De Nuit Intense Man',bc:'8901234567003',price:4100,wprice:3800,stock:6},
+ {sku:'TST001',name:'Tester: Dior Sauvage',bc:'',price:0,wprice:0,stock:2,manual:true}
+];
+const HOLD=45; // minutes, Owner setting in the real app
+let S={view:'new',pm:'Cash',wh:false,cart:[],cust:{name:'',phone:''},split:[{m:'Cash',a:''},{m:'bKash',a:''}],
+ drafts:[
+  {id:'DR-0007',status:'sent',cust:'Rahim Uddin',phone:'01712345678',by:'Tanvir',ext:false,exp:Date.now()+39*60000,items:[{sku:'LAT001',qty:2,mode:'W',price:3200,disc:0},{sku:'ARM001',qty:1,mode:'W',price:3800,disc:0},{sku:'TST001',qty:1,mode:'R',price:0,disc:0}]},
+  {id:'DR-0008',status:'draft',cust:'',phone:'',by:'Tanvir',ext:false,exp:Date.now()+22*60000,items:[{sku:'KDL001',qty:1,mode:'R',price:2500,disc:0}]}],
+ seq:9,cd:null};
+const $=s=>document.querySelector(s);
+const fmt=n=>'\u09F3'+Math.round(n).toLocaleString('en-US');
+const prod=sku=>P.find(p=>p.sku===sku);
+const live=()=>S.drafts.filter(d=>d.exp>Date.now()&&(d.status==='draft'||d.status==='sent'));
+const reserved=sku=>live().reduce((a,d)=>a+d.items.filter(i=>i.sku===sku).reduce((b,i)=>b+i.qty,0),0);
+const avail=sku=>prod(sku).stock-reserved(sku);
+const lineTot=i=>i.qty*i.price-i.disc;
+const total=items=>items.reduce((a,i)=>a+lineTot(i),0);
+const discTot=items=>items.reduce((a,i)=>a+i.disc,0);
+const priceFor=(p,mode)=>mode==='W'?p.wprice:p.price;
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),2600)}
+function beep(f,ms){try{const c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator(),g=c.createGain();g.gain.value=.1;o.frequency.value=f;o.connect(g);g.connect(c.destination);o.start();setTimeout(()=>{o.stop();c.close()},ms)}catch(e){}}
+// ---------- scanner dot ----------
+function dot(){const on=document.hasFocus()&&document.visibilityState==='visible',d=$('#dot'),t=on?'Scanner listening':'Scanner paused: click anywhere on the page';d.className='dot'+(on?' on':'');d.title=t;d.setAttribute('aria-label',t)}
+['focus','blur','visibilitychange'].forEach(e=>(e==='visibilitychange'?document:window).addEventListener(e,dot));
+// ---------- scan detection: fast burst + Enter, works without focusing any field ----------
+let buf='',last=0,gaps=[],before=null;
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey)return;
+ const now=performance.now();
+ if(e.key==='Enter'){
+  if(buf.length>=6&&gaps.every(g=>g<=50)){e.preventDefault();e.stopPropagation();const el=document.activeElement;if(before&&before.el===el)el.value=before.v;scan(buf)}
+  buf='';gaps=[];before=null;return}
+ if(e.key.length!==1)return;
+ if(now-last>50){buf='';gaps=[];before=null}
+ if(buf===''){const el=document.activeElement;before=(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))?{el,v:el.value}:null}else gaps.push(now-last);
+ buf+=e.key;last=now},true);
+function scan(code){
+ const p=P.find(x=>(x.bc&&x.bc===code)||x.sku.toLowerCase()===code.toLowerCase());
+ if(!p){beep(220,200);toast('Barcode not found: '+code);return}
+ beep(880,80);
+ if(S.view==='counter')verifyScan(p);else if(S.view==='new'){addToCart(p);}
+}
+// ---------- cart ----------
+function addToCart(p){
+ if(avail(p.sku)-(S.cart.find(i=>i.sku===p.sku)?.qty||0)<1){toast('No available stock for '+p.sku);return}
+ const ex=S.cart.find(i=>i.sku===p.sku);
+ if(ex)ex.qty++;else{const m=S.wh?'W':'R';S.cart.push({sku:p.sku,qty:1,mode:m,price:priceFor(p,m),disc:0})}
+ render()}
+// ---------- counter verification ----------
+function openCounter(id){const d=S.drafts.find(x=>x.id===id);S.cd={id,lines:d.items.map(i=>({sku:i.sku,need:i.qty,scanned:0,manual:false,removed:false})),mm:[]};S.view='counter';render()}
+function verifyScan(p){const l=S.cd.lines.find(x=>x.sku===p.sku&&!x.removed);
+ if(l&&l.scanned<l.need){l.scanned++}else S.cd.mm.push({sku:p.sku,kind:l?'Extra unit scanned':'Not in draft'});
+ render()}
+const lineOk=l=>l.removed||l.manual||l.scanned>=l.need;
+const allOk=()=>S.cd&&S.cd.lines.every(lineOk)&&S.cd.mm.length===0;
+// ---------- views ----------
+function tabs(){const n=live().length;$('#tabs').innerHTML=
+ `<button class="btn ${S.view==='new'?'pri':''}" data-a="v-new">New sale</button><button class="btn ${S.view==='drafts'?'pri':''}" data-a="v-drafts">Pending drafts (${n})</button>`;
+ $('#whbtn').className='btn'+(S.wh?' pri':'')}
+function phoneNote(){const d=S.cust.phone.replace(/[\s+\-]/g,'');
+ if(!d)return 'Blank = anonymous walk-in sale.';
+ const ok=(d.length===11&&d.startsWith('01'))||(d.length===13&&d.startsWith('8801'));
+ if(!ok)return '';
+ return (d.endsWith('01712345678')?'Returning customer: 4 orders, last purchase 14 Mar':'No existing customer match')}
+function rail(mode){
+ const items=mode==='new'?S.cart:S.drafts.find(d=>d.id===S.cd.id).items;
+ const t=total(items),ro=mode==='counter'?'readonly':'';
+ const dd=mode==='counter'?S.drafts.find(d=>d.id===S.cd.id):null;
+ const ok=mode==='new'?items.length>0:allOk();
+ const sumSplit=S.split.reduce((a,r)=>a+(+r.a||0),0),rem=t-sumSplit;
+ return `<div class="card rail">
+  <div><label class="lbl">Customer name</label><input id="cn" placeholder="Optional" value="${mode==='counter'?dd.cust:S.cust.name}" ${ro}></div>
+  <div><label class="lbl">Phone number</label><input id="cp" inputmode="numeric" placeholder="01XXXXXXXXX (blank = anonymous walk-in)" value="${mode==='counter'?dd.phone:S.cust.phone}" ${ro}><div class="note" id="pn">${phoneNote()}</div></div>
+  <details><summary>Add address (optional)</summary><input placeholder="House, road, area" ${ro}></details>
+  <div><span class="lbl">Payment method</span><div class="pay">${['Cash','bKash','Nagad','Bank','Card','Split'].map(m=>`<button class="btn ${S.pm===m?'pri':''}" data-a="pm" data-v="${m}">${m}</button>`).join('')}</div></div>
+  ${S.pm==='Split'?`<div><div class="srows">${S.split.map((r,i)=>`<div class="r"><select data-sp="${i}" data-f="m">${['Cash','bKash','Nagad','Bank','Card'].map(m=>`<option ${r.m===m?'selected':''}>${m}</option>`).join('')}</select><input data-sp="${i}" data-f="a" inputmode="numeric" placeholder="Amount" value="${r.a}"><button class="del" data-a="spdel" data-i="${i}" ${S.split.length<=2?'disabled':''}>\u00d7</button></div>`).join('')}</div>
+   <button class="btn sm" style="margin-top:8px" data-a="spadd" ${S.split.length>=5?'disabled':''}>+ Add payment</button>
+   <div class="note" style="color:${rem===0?'var(--muted)':'var(--amber)'}">${rem===0?'Fully paid':'Remaining '+fmt(rem)}</div></div>`:''}
+  <div class="sum"><div><span>Subtotal</span><span>${fmt(t+discTot(items))}</span></div><div><span>Discount</span><span>\u2212${fmt(discTot(items))}</span></div><div class="t"><span>Total due</span><span>${fmt(t)}</span></div></div>
+  <div class="msg" id="msg"></div>
+  <button class="btn pri big full railbtn" data-a="complete" ${ok?'':'disabled'}>Complete sale (${fmt(t)})</button>
+  ${mode==='new'?`<div class="two"><button class="btn" data-a="saveDraft">Save as draft</button><button class="btn" data-a="sendDraft">Send to counter</button></div>`
+   :`<button class="btn full" data-a="returnSales">Return to salesman</button>`}
+ </div>`}
+function viewNew(){
+ const rows=S.cart.map((i,k)=>{const p=prod(i.sku);return `<div class="li">
+  <div class="n"><b>${p.name}</b><div class="sku">SKU: ${p.sku} \u00b7 ${avail(p.sku)} available</div></div>
+  <div class="q"><div class="qty"><button data-a="dec" data-i="${k}">\u2212</button><span>${i.qty}</span><button data-a="inc" data-i="${k}">+</button></div></div>
+  <div class="p"><div class="rw"><button class="${i.mode==='R'?'on':''}" data-a="rw" data-i="${k}" data-v="R">R</button><button class="${i.mode==='W'?'on':''}" data-a="rw" data-i="${k}" data-v="W">W</button></div><input data-c="${k}" data-f="price" inputmode="numeric" value="${i.price}"></div>
+  <div class="d"><input data-c="${k}" data-f="disc" inputmode="numeric" value="${i.disc}"></div>
+  <div class="tot">${fmt(lineTot(i))}</div><button class="del" data-a="rm" data-i="${k}" aria-label="Remove">\u00d7</button></div>`}).join('');
+ return `<div class="grid"><div class="card">
+  <div class="srow"><div class="s"><input id="q" placeholder="Search product name, brand or SKU" autocomplete="off"><div class="sug" id="sug" hidden></div></div>
+   <input class="sc" id="bc" placeholder="Scan barcode"><button class="btn" data-a="tester">Tester</button></div>
+  ${S.cart.length?`<div class="lh"><span>Item</span><span>Qty</span><span>Price</span><span>Discount (\u09F3)</span><span style="text-align:right">Total</span><span></span></div>${rows}`:`<div class="empty">Order list is empty. Search above or scan barcode to add items.</div>`}
+ </div>${rail('new')}</div>`}
+function viewDrafts(){
+ const list=S.drafts.filter(d=>d.status==='draft'||d.status==='sent');
+ if(!list.length)return `<div class="card empty">No pending drafts.</div>`;
+ return `<div class="dlist">${list.map(d=>{const left=Math.round((d.exp-Date.now())/60000),exp=left<=0;
+  const chip=exp?'<span class="chip c-r">Expired, stock released</span>':d.status==='sent'?'<span class="chip c-a">Waiting at counter</span>':'<span class="chip c-m">Draft</span>';
+  return `<div class="card dcard"><div><b>${d.id}</b> ${chip}<div>${d.cust||'Anonymous walk-in'}${d.phone?' \u00b7 '+d.phone:''}</div>
+   <div class="meta">${d.items.reduce((a,i)=>a+i.qty,0)} units \u00b7 ${fmt(total(d.items))} \u00b7 by ${d.by} \u00b7 <span style="color:${left<10?'var(--red)':'inherit'}">${exp?'expired':left+' min left'}</span></div></div>
+   <div class="acts">${exp?'':d.status==='draft'?`<button class="btn sm" data-a="editDraft" data-id="${d.id}">Open</button><button class="btn sm" data-a="sendOne" data-id="${d.id}">Send to counter</button>`:`<button class="btn pri sm" data-a="openCounter" data-id="${d.id}">Open at counter</button>`}
+   ${exp||d.ext?'':`<button class="btn sm" data-a="extend" data-id="${d.id}">+${HOLD} min</button>`}<button class="btn sm" data-a="cancelDraft" data-id="${d.id}">Cancel</button></div></div>`}).join('')}</div>`}
+function viewCounter(){
+ const d=S.drafts.find(x=>x.id===S.cd.id);
+ const lines=S.cd.lines.map((l,k)=>{const p=prod(l.sku),ok=lineOk(l);
+  const st=l.removed?'<span class="chip c-m">Removed: customer declined</span>':l.manual?'<span class="chip c-g">Verified manually</span>':ok?'<span class="chip c-g">Verified</span>':'<span class="chip c-a">Waiting for scan</span>';
+  return `<div class="vline"><div><b>${p.name}</b> \u00d7 ${l.need}<div class="meta" style="font-size:12px;color:var(--text2)">${p.manual?'No barcode, manual verification allowed (Owner-approved product)':'Scanned '+l.scanned+' of '+l.need}</div></div>
+   <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${st}${!ok&&p.manual?`<button class="btn sm" data-a="manual" data-i="${k}">Mark verified</button>`:''}${!ok?`<button class="btn sm" data-a="rmline" data-i="${k}">Remove line</button>`:''}</div></div>`}).join('');
+ const mm=S.cd.mm.map((m,k)=>`<div class="vline"><div><b>${prod(m.sku).name}</b><div style="font-size:12px;color:var(--text2)">${m.kind}</div></div><div style="display:flex;gap:6px;align-items:center"><span class="chip c-r">Mismatch</span><button class="btn sm" data-a="mmadd" data-i="${k}">Add to draft</button><button class="btn sm" data-a="mmskip" data-i="${k}">Set aside</button></div></div>`).join('');
+ return `<div class="grid"><div class="card"><b>Counter verification \u00b7 ${d.id}</b><div style="font-size:12px;color:var(--text2);margin:2px 0 8px">Scan each physical item. Payment unlocks only when every line is verified and no mismatch is left.</div>${lines}${mm}</div>${rail('counter')}</div>`}
+function render(){tabs();
+ $('#view').innerHTML=S.view==='new'?viewNew():S.view==='drafts'?viewDrafts():viewCounter();
+ const items=S.view==='new'?S.cart:S.view==='counter'?S.drafts.find(d=>d.id===S.cd.id).items:[];
+ $('#mtot').textContent='Total '+fmt(total(items));$('#mbar').style.display=S.view==='drafts'?'none':'';
+ const ok=S.view==='new'?S.cart.length>0:S.view==='counter'?allOk():false;$('#mbtn').disabled=!ok;dot()}
+// ---------- events ----------
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-a]');
+ if(!b){if(!e.target.closest('.s'))$('#sug')&&($('#sug').hidden=true);return}
+ const a=b.dataset.a,i=+b.dataset.i,id=b.dataset.id;
+ if(a==='v-new'){S.view='new'}
+ else if(a==='v-drafts'){S.view='drafts'}
+ else if(a==='wh'){S.wh=!S.wh;S.cart.forEach(c=>{c.mode=S.wh?'W':'R';c.price=priceFor(prod(c.sku),c.mode)})}
+ else if(a==='demoScan'){scan($('#demoSel').value);return}
+ else if(a==='tester'){const p=prod('TST001');if(avail('TST001')<1)return toast('No tester available');const ex=S.cart.find(c=>c.sku==='TST001');if(ex)ex.qty++;else S.cart.push({sku:'TST001',qty:1,mode:'R',price:0,disc:0})}
+ else if(a==='inc'){if(avail(S.cart[i].sku)-S.cart[i].qty<1)return toast('No available stock');S.cart[i].qty++}
+ else if(a==='dec'){S.cart[i].qty--;if(S.cart[i].qty<1)S.cart.splice(i,1)}
+ else if(a==='rm'){S.cart.splice(i,1)}
+ else if(a==='rw'){const c=S.cart[i];c.mode=b.dataset.v;c.price=priceFor(prod(c.sku),c.mode)}
+ else if(a==='pm'){S.pm=b.dataset.v}
+ else if(a==='spadd'){S.split.push({m:'Cash',a:''})}
+ else if(a==='spdel'){S.split.splice(i,1)}
+ else if(a==='pick'){addToCart(prod(b.dataset.sku));return}
+ else if(a==='saveDraft'||a==='sendDraft'){
+  if(!S.cart.length)return toast('Add items first');
+  const d={id:'DR-'+String(S.seq++).padStart(4,'0'),status:a==='sendDraft'?'sent':'draft',cust:S.cust.name,phone:S.cust.phone,by:'Tanvir',ext:false,exp:Date.now()+HOLD*60000,items:S.cart};
+  S.drafts.push(d);S.cart=[];S.cust={name:'',phone:''};toast(d.id+(a==='sendDraft'?' sent to counter.':' saved.')+' Stock reserved for '+HOLD+' minutes.')}
+ else if(a==='editDraft'){const d=S.drafts.find(x=>x.id===id);S.cart=d.items;S.cust={name:d.cust,phone:d.phone};S.drafts=S.drafts.filter(x=>x!==d);S.view='new'}
+ else if(a==='sendOne'){S.drafts.find(x=>x.id===id).status='sent';toast('Sent to counter.')}
+ else if(a==='extend'){const d=S.drafts.find(x=>x.id===id);d.exp+=HOLD*60000;d.ext=true;toast('Hold extended by '+HOLD+' minutes.')}
+ else if(a==='cancelDraft'){S.drafts=S.drafts.filter(x=>x.id!==id);toast('Draft cancelled. Stock released.')}
+ else if(a==='openCounter'){openCounter(id);return}
+ else if(a==='manual'){S.cd.lines[i].manual=true}
+ else if(a==='rmline'){S.cd.lines[i].removed=true /* real app: ask a reason (Customer declined / Out of stock / Other), release that stock */}
+ else if(a==='mmskip'){S.cd.mm.splice(i,1)}
+ else if(a==='mmadd'){const m=S.cd.mm[i];if(avail(m.sku)<1)return toast('No available stock');const l=S.cd.lines.find(x=>x.sku===m.sku);if(l){l.need++;l.scanned++}else S.cd.lines.push({sku:m.sku,need:1,scanned:1,manual:false,removed:false});const d=S.drafts.find(x=>x.id===S.cd.id),it=d.items.find(x=>x.sku===m.sku);if(it)it.qty++;else d.items.push({sku:m.sku,qty:1,mode:'R',price:prod(m.sku).price,disc:0});S.cd.mm.splice(i,1)}
+ else if(a==='returnSales'){S.view='drafts';S.cd=null}
+ else if(a==='complete'){
+  if(S.view==='new'){if(!S.cart.length)return;if(S.pm==='Split'&&S.split.reduce((x,r)=>x+(+r.a||0),0)!==total(S.cart)){$('#msg').textContent='Split amounts must add up to the total due.';return}
+   toast('Sale completed (demo).');S.cart=[];S.cust={name:'',phone:''}}
+  else if(S.view==='counter'){if(!allOk())return;const d=S.drafts.find(x=>x.id===S.cd.id);d.items=d.items.filter(i=>!(S.cd.lines.find(l=>l.sku===i.sku&&l.removed)));d.status='done';toast('Sale completed from '+d.id+' (demo). Reservation released, stock deducted.');S.view='drafts';S.cd=null}}
+ render()});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id==='cn')S.cust.name=t.value;
+ if(t.id==='cp'){S.cust.phone=t.value;$('#pn').textContent=phoneNote()}
+ if(t.id==='q'){const v=t.value.trim().toLowerCase(),sg=$('#sug');if(!v){sg.hidden=true;return}
+  const r=P.filter(p=>p.name.toLowerCase().includes(v)||p.sku.toLowerCase().includes(v));
+  sg.innerHTML=r.map(p=>`<div data-a="pick" data-sku="${p.sku}"><span>${p.name}</span><span style="color:var(--text2)">${p.sku} \u00b7 ${avail(p.sku)} available</span></div>`).join('')||'<div>No product found</div>';sg.hidden=false}});
+document.addEventListener('change',e=>{const t=e.target;
+ if(t.dataset.c!==undefined){S.cart[+t.dataset.c][t.dataset.f]=Math.max(0,+t.value||0);render()}
+ if(t.dataset.sp!==undefined){S.split[+t.dataset.sp][t.dataset.f]=t.value;render()}});
+document.addEventListener('keydown',e=>{if(e.target.id==='bc'&&e.key==='Enter'&&e.target.value.trim()){scan(e.target.value.trim());e.target.value=''}});
+$('#demoSel').innerHTML=P.filter(p=>p.bc).map(p=>`<option value="${p.bc}">${p.sku} ${p.name}</option>`).join('');
+setInterval(()=>{if(S.view==='drafts')render()},30000);
+render();
+</script>
+</body>
+</html>

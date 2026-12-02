@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 export const DEFAULT_MAX_TESTERS_PER_ORDER = 5;
+export const DEFAULT_POS_DRAFT_HOLD_MINUTES = 45;
 export const ANON_WALKIN_CUSTOMER_ID = 'cust_walkin_anon';
 import {
   resolveEffectiveCapabilities,
@@ -116,6 +117,13 @@ import {
   ProductStockHistoryResponse,
   PackagingPurchase,
   PackagingMonthClose,
+  WalkInDraft,
+  WalkInDraftItem,
+  WalkInDraftMismatch,
+  WalkInDraftLineRemovalReason,
+  MessengerOrderDraft,
+  MessengerDraftItem,
+  FulfillmentMethod,
 } from '../src/types';
 
 import * as packagingEngine from './packagingEngine';
@@ -285,6 +293,11 @@ export class MirageDB {
   public reservationEvents: ReservationEvent[] = [];
   public customers: Map<string, Customer> = new Map();
   public orders: Map<string, Order> = new Map();
+  public walkInDrafts: Map<string, WalkInDraft> = new Map();
+  private nextWalkInDraftSeq = 1;
+  private isSweepingExpiredDrafts = false;
+  public messengerDrafts: Map<string, MessengerOrderDraft> = new Map();
+  private nextMessengerDraftSeq = 1;
   public courierBookings: Map<string, CourierBooking> = new Map(); // Key: booking id or order id
   public courierWebhookLogs: CourierWebhookLog[] = [];
   public courierApiConfig: CourierApiConfig = {
@@ -366,6 +379,7 @@ export class MirageDB {
     invoice_note_cod: 'Cash on Delivery: Please verify your parcel upon arrival and pay the due amount in cash to the delivery agent. Authentic Mirage Fragrance guaranteed.',
     invoice_note_prepaid: 'Prepaid Order: Payment already verified in full. No payment required at delivery. Thank you for shopping with Mirage Perfume.',
     max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
+    pos_draft_hold_minutes: DEFAULT_POS_DRAFT_HOLD_MINUTES,
     courier_api_key: '',
     courier_secret_key: '',
     courier_base_url: process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1',
@@ -398,6 +412,7 @@ export class MirageDB {
   }
 
   public getAvailableStock(productId: string, warehouseId: string): number {
+    this.releaseExpiredWalkInDrafts();
     const key = this.invKey(productId, warehouseId);
     const rec = this.inventory.get(key);
     if (!rec) return 0;
@@ -412,6 +427,7 @@ export class MirageDB {
     available: number;
     byWarehouse: { warehouse_id: string; warehouse_name: string; on_hand: number; reserved: number; available: number }[];
   } {
+    this.releaseExpiredWalkInDrafts();
     let totalOnHand = 0;
     let totalReserved = 0;
     const byWarehouse: { warehouse_id: string; warehouse_name: string; on_hand: number; reserved: number; available: number }[] = [];
@@ -755,6 +771,14 @@ export class MirageDB {
       return DEFAULT_MAX_TESTERS_PER_ORDER;
     }
     return Math.max(0, Math.floor(Number(raw)));
+  }
+
+  public getPosDraftHoldMinutes(): number {
+    const raw = this.settings?.pos_draft_hold_minutes;
+    if (raw === undefined || raw === null || !Number.isFinite(Number(raw)) || Number(raw) <= 0) {
+      return DEFAULT_POS_DRAFT_HOLD_MINUTES;
+    }
+    return Math.max(1, Math.min(1440, Math.floor(Number(raw))));
   }
 
   private validateAndNormalizeTesters(
@@ -8834,6 +8858,8 @@ export class MirageDB {
         inventory: Array.from(this.inventory.values()),
         customers: Array.from(this.customers.values()),
         orders: Array.from(this.orders.values()),
+        walk_in_drafts: Array.from(this.walkInDrafts.values()),
+        messenger_drafts: Array.from(this.messengerDrafts.values()),
         courier_bookings: Array.from(this.courierBookings.values()),
         suppliers: Array.from(this.suppliers.values()),
         purchase_orders: Array.from(this.purchaseOrders.values()),
@@ -8952,6 +8978,14 @@ export class MirageDB {
       this.orders.clear();
       d.orders.forEach((o: Order) => this.orders.set(o.id, o));
     }
+    if (Array.isArray(d.walk_in_drafts)) {
+      this.walkInDrafts.clear();
+      d.walk_in_drafts.forEach((wd: WalkInDraft) => this.walkInDrafts.set(wd.id, wd));
+    }
+    if (Array.isArray(d.messenger_drafts)) {
+      this.messengerDrafts.clear();
+      d.messenger_drafts.forEach((md: MessengerOrderDraft) => this.messengerDrafts.set(md.id, md));
+    }
     if (Array.isArray(d.customers)) {
       this.customers.clear();
       d.customers.forEach((c: Customer) => this.customers.set(c.id, c));
@@ -8974,7 +9008,7 @@ export class MirageDB {
     }
     if (Array.isArray(d.account_withdrawals)) {
       this.accountWithdrawals.clear();
-      d.account_withdrawals.forEach((w: AccountWithdrawalRecord) => this.accountWithdrawals.set(w.id, w));
+      d.accountWithdrawals.forEach((w: AccountWithdrawalRecord) => this.accountWithdrawals.set(w.id, w));
     }
     if (Array.isArray(d.manual_adjustments)) {
       this.manualAdjustments.clear();
@@ -9010,6 +9044,7 @@ export class MirageDB {
     if (d.settings) {
       this.settings = {
         max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
+        pos_draft_hold_minutes: DEFAULT_POS_DRAFT_HOLD_MINUTES,
         ...d.settings,
       };
     }
@@ -11807,6 +11842,848 @@ export class MirageDB {
       status: 'completed',
     };
     this.backups.push(initBackup);
+  }
+
+  // ============================================================================
+  // Walk-in POS Drafts, Stock Holds & Counter Verification
+  // ============================================================================
+
+  private releaseDraftComponentReservations(
+    draftId: string,
+    items: { product_id: string; quantity: number }[],
+    actorId: string,
+    actorName: string,
+    note: string
+  ): void {
+    const shopFloorWh = 'wh_shop';
+    const expanded = this.expandBundles(items);
+    const nowIso = new Date().toISOString();
+    for (const comp of expanded) {
+      const inv = this.inventory.get(this.invKey(comp.product_id, shopFloorWh));
+      if (inv && inv.reserved > 0) {
+        const releaseQty = Math.min(inv.reserved, comp.quantity);
+        inv.reserved = Math.max(0, inv.reserved - releaseQty);
+        if (releaseQty > 0) {
+          this.reservationEvents.push({
+            id: `RES-${Date.now()}-${this.reservationEvents.length + 1}`,
+            order_id: draftId,
+            product_id: comp.product_id,
+            warehouse_id: shopFloorWh,
+            quantity: releaseQty,
+            type: 'RELEASE',
+            created_by: actorId,
+            created_by_name: actorName,
+            created_at: nowIso,
+            notes: note,
+          });
+        }
+      }
+    }
+  }
+
+  private reserveDraftComponentItems(
+    draftId: string,
+    items: { product_id: string; quantity: number }[],
+    actorId: string,
+    actorName: string,
+    note: string
+  ): void {
+    const shopFloorWh = 'wh_shop';
+    const expanded = this.expandBundles(items);
+    const requestedByProduct = new Map<string, number>();
+    for (const comp of expanded) {
+      requestedByProduct.set(comp.product_id, (requestedByProduct.get(comp.product_id) || 0) + comp.quantity);
+    }
+    // Check all stock before mutating anything
+    for (const [productId, requested] of requestedByProduct) {
+      const rec = this.inventory.get(this.invKey(productId, shopFloorWh));
+      const avail = rec ? Math.max(0, (rec.on_hand || 0) - (rec.reserved || 0)) : 0;
+      const prod = this.products.get(productId);
+      const name = prod ? prod.display_name : productId;
+      if (requested > avail) {
+        throw new Error(`Insufficient stock for "${name}". Available: ${avail}, Requested: ${requested}`);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    for (const comp of expanded) {
+      const key = this.invKey(comp.product_id, shopFloorWh);
+      let inv = this.inventory.get(key);
+      if (!inv) {
+        inv = { product_id: comp.product_id, warehouse_id: shopFloorWh, on_hand: 0, reserved: 0, avg_cost: 0 };
+        this.inventory.set(key, inv);
+      }
+      inv.reserved += comp.quantity;
+      this.reservationEvents.push({
+        id: `RES-${Date.now()}-${this.reservationEvents.length + 1}`,
+        order_id: draftId,
+        product_id: comp.product_id,
+        warehouse_id: shopFloorWh,
+        quantity: comp.quantity,
+        type: 'RESERVE',
+        created_by: actorId,
+        created_by_name: actorName,
+        created_at: nowIso,
+        notes: note,
+      });
+    }
+  }
+
+  public releaseExpiredWalkInDrafts(): WalkInDraft[] {
+    if (this.isSweepingExpiredDrafts || this.walkInDrafts.size === 0) return [];
+    this.isSweepingExpiredDrafts = true;
+    const expiredDrafts: WalkInDraft[] = [];
+    try {
+      const now = Date.now();
+      for (const draft of this.walkInDrafts.values()) {
+        if ((draft.status === 'draft' || draft.status === 'sent') && Date.parse(draft.expires_at) <= now) {
+          const activeItems = draft.items
+            .filter(it => !it.removed && it.quantity > 0)
+            .map(it => ({ product_id: it.product_id, quantity: it.quantity }));
+          if (activeItems.length > 0) {
+            this.releaseDraftComponentReservations(
+              draft.id,
+              activeItems,
+              'system',
+              'System Hold Timeout',
+              `Walk-in draft ${draft.id} expired after ${draft.hold_minutes} min hold`
+            );
+          }
+          draft.status = 'expired';
+          draft.updated_at = new Date(now).toISOString();
+          expiredDrafts.push(draft);
+        }
+      }
+    } finally {
+      this.isSweepingExpiredDrafts = false;
+    }
+    return expiredDrafts;
+  }
+
+  public listWalkInDrafts(): WalkInDraft[] {
+    this.releaseExpiredWalkInDrafts();
+    return Array.from(this.walkInDrafts.values())
+      .filter(d => d.status === 'draft' || d.status === 'sent' || d.status === 'expired')
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
+  public getWalkInDraft(draftId: string): WalkInDraft | undefined {
+    this.releaseExpiredWalkInDrafts();
+    return this.walkInDrafts.get(draftId);
+  }
+
+  public createWalkInDraft(params: {
+    status?: 'draft' | 'sent';
+    customer_name?: string;
+    customer_phone?: string;
+    delivery_address?: string;
+    sale_type?: 'retail' | 'wholesale';
+    order_discount_mode?: 'fixed' | 'percent';
+    order_discount_value?: number;
+    discount_amount?: number;
+    payment_method?: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card' | 'split';
+    bank_account?: 'acc_bank' | 'acc_bank_personal';
+    split_rows?: { method: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card'; amount: number }[];
+    transaction_ref?: string;
+    testers?: { product_id: string; product_name?: string; sku?: string; barcode?: string; quantity: number; notes?: string }[];
+    items: {
+      product_id: string;
+      quantity: number;
+      price_type?: 'retail' | 'wholesale' | 'custom';
+      unit_price?: number;
+      discount_amount?: number;
+    }[];
+    actor_id: string;
+    actor_name: string;
+  }): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+
+    if (!Array.isArray(params.items) || params.items.length === 0) {
+      throw new Error('Add items first');
+    }
+    const normalizedItems: WalkInDraftItem[] = [];
+    for (const rawItem of params.items) {
+      if (!Number.isInteger(rawItem.quantity) || rawItem.quantity <= 0) {
+        throw new Error('Each item quantity must be a positive whole number.');
+      }
+      const prod = this.products.get(rawItem.product_id);
+      if (!prod) {
+        throw new Error(`Product not found: ${rawItem.product_id}`);
+      }
+      const unitPrice = rawItem.unit_price !== undefined ? Number(rawItem.unit_price) : prod.selling_price;
+      const discountAmt = rawItem.discount_amount !== undefined ? Number(rawItem.discount_amount) : 0;
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new Error('Unit price must be a valid non-negative amount.');
+      }
+      if (!Number.isFinite(discountAmt) || discountAmt < 0) {
+        throw new Error('Discount must be a valid non-negative amount.');
+      }
+      normalizedItems.push({
+        product_id: prod.id,
+        product_name: prod.display_name,
+        sku: prod.sku,
+        barcode: prod.barcode || '',
+        quantity: rawItem.quantity,
+        price_type: rawItem.price_type || (params.sale_type === 'wholesale' ? 'wholesale' : 'retail'),
+        unit_price: unitPrice,
+        discount_amount: Math.min(discountAmt, unitPrice * rawItem.quantity),
+        scanned_count: 0,
+        verified_manually: false,
+        removed: false,
+      });
+    }
+
+    const orderDiscountMode: 'fixed' | 'percent' =
+      params.order_discount_mode === 'percent' ? 'percent' : 'fixed';
+    const rawOrderDiscVal = Number(
+      params.order_discount_value !== undefined
+        ? params.order_discount_value
+        : params.discount_amount ?? 0
+    );
+    if (!Number.isFinite(rawOrderDiscVal) || rawOrderDiscVal < 0) {
+      throw new Error('Order discount must be a valid non-negative amount.');
+    }
+    if (orderDiscountMode === 'percent' && rawOrderDiscVal > 100) {
+      throw new Error('Percentage discount cannot exceed 100%.');
+    }
+    const afterItemDisc = normalizedItems.reduce(
+      (s, i) => s + Math.max(0, i.unit_price * i.quantity - i.discount_amount),
+      0
+    );
+    const computedOrderDisc =
+      orderDiscountMode === 'percent'
+        ? Math.min(afterItemDisc, Math.round(afterItemDisc * (rawOrderDiscVal / 100)))
+        : Math.min(afterItemDisc, Math.round(rawOrderDiscVal));
+
+    const validatedTesters = this.validateAndNormalizeTesters(params.testers);
+
+    const draftId = `DR-${String(this.nextWalkInDraftSeq++).padStart(4, '0')}`;
+    const holdMinutes = this.getPosDraftHoldMinutes();
+    const status: 'draft' | 'sent' = params.status === 'sent' ? 'sent' : 'draft';
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const expiresAt = new Date(now + holdMinutes * 60_000).toISOString();
+
+    this.reserveDraftComponentItems(
+      draftId,
+      normalizedItems.map(i => ({ product_id: i.product_id, quantity: i.quantity })),
+      params.actor_id,
+      params.actor_name,
+      `Reserved for walk-in draft ${draftId} (${holdMinutes} min hold)`
+    );
+
+    const draft: WalkInDraft = {
+      id: draftId,
+      status,
+      customer_name: (params.customer_name || '').trim(),
+      customer_phone: this.normalizePhone((params.customer_phone || '').trim()),
+      delivery_address: (params.delivery_address || '').trim() || undefined,
+      sale_type: params.sale_type === 'wholesale' ? 'wholesale' : 'retail',
+      items: normalizedItems,
+      testers: validatedTesters && validatedTesters.length > 0 ? validatedTesters : undefined,
+      mismatches: [],
+      order_discount_mode: orderDiscountMode,
+      order_discount_value: orderDiscountMode === 'percent' ? rawOrderDiscVal : Math.round(rawOrderDiscVal),
+      discount_amount: computedOrderDisc,
+      payment_method: params.payment_method || 'cash',
+      bank_account: params.bank_account,
+      split_rows: Array.isArray(params.split_rows) ? params.split_rows : undefined,
+      transaction_ref: params.transaction_ref?.trim() || undefined,
+      created_by: params.actor_id,
+      created_by_name: params.actor_name,
+      hold_minutes: holdMinutes,
+      extended: false,
+      expires_at: expiresAt,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    this.walkInDrafts.set(draftId, draft);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      status === 'sent' ? 'walkin_draft_sent_to_counter' : 'walkin_draft_created',
+      'walkin_draft',
+      draftId,
+      `${draftId} ${status === 'sent' ? 'sent to counter' : 'saved as draft'} with ${holdMinutes} min stock reservation`
+    );
+
+    return draft;
+  }
+
+  public sendWalkInDraftToCounter(draftId: string, actorId: string, actorName: string): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired and its stock reservation was released.');
+    if (draft.status !== 'draft') throw new Error(`Cannot send draft in "${draft.status}" state.`);
+    draft.status = 'sent';
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_draft_sent_to_counter', 'walkin_draft', draftId, `Sent ${draftId} to counter verification`);
+    return draft;
+  }
+
+  public extendWalkInDraft(draftId: string, actorId: string, actorName: string): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Expired draft cannot be extended.');
+    if (draft.status !== 'draft' && draft.status !== 'sent') {
+      throw new Error(`Cannot extend draft in "${draft.status}" state.`);
+    }
+    if (draft.extended) {
+      throw new Error('This draft hold has already been extended once.');
+    }
+    const extraMinutes = this.getPosDraftHoldMinutes();
+    const baseMs = Math.max(Date.now(), Date.parse(draft.expires_at));
+    draft.expires_at = new Date(baseMs + extraMinutes * 60_000).toISOString();
+    draft.hold_minutes += extraMinutes;
+    draft.extended = true;
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_draft_extended', 'walkin_draft', draftId, `Extended ${draftId} stock hold by +${extraMinutes} min`);
+    return draft;
+  }
+
+  public reopenWalkInDraft(draftId: string, actorId: string, actorName: string): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired and stock was released.');
+    if (draft.status !== 'draft') throw new Error('Only saved drafts can be reopened into New sale.');
+
+    const snapshot: WalkInDraft = JSON.parse(JSON.stringify(draft));
+    const activeItems = draft.items
+      .filter(it => !it.removed && it.quantity > 0)
+      .map(it => ({ product_id: it.product_id, quantity: it.quantity }));
+    if (activeItems.length > 0) {
+      this.releaseDraftComponentReservations(
+        draftId,
+        activeItems,
+        actorId,
+        actorName,
+        `Released reservation on reopening ${draftId} into POS cart`
+      );
+    }
+    draft.status = 'cancelled';
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_draft_reopened', 'walkin_draft', draftId, `Reopened ${draftId} into POS editor`);
+    return snapshot;
+  }
+
+  public cancelWalkInDraft(draftId: string, actorId: string, actorName: string): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'draft' || draft.status === 'sent') {
+      const activeItems = draft.items
+        .filter(it => !it.removed && it.quantity > 0)
+        .map(it => ({ product_id: it.product_id, quantity: it.quantity }));
+      if (activeItems.length > 0) {
+        this.releaseDraftComponentReservations(
+          draftId,
+          activeItems,
+          actorId,
+          actorName,
+          `Cancelled walk-in draft ${draftId}`
+        );
+      }
+    }
+    draft.status = 'cancelled';
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_draft_cancelled', 'walkin_draft', draftId, `Cancelled ${draftId} and released stock`);
+    return draft;
+  }
+
+  public counterScanWalkInDraft(
+    draftId: string,
+    params: { barcode?: string; product_id?: string; manual_verify?: boolean },
+    actorId: string,
+    actorName: string
+  ): { draft: WalkInDraft; matched: boolean; mismatch?: WalkInDraftMismatch } {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired and stock was released.');
+    if (draft.status !== 'sent') throw new Error('Draft is not waiting at counter.');
+
+    if (params.manual_verify) {
+      if (!params.product_id) throw new Error('product_id is required for manual verification.');
+      const line = draft.items.find(i => i.product_id === params.product_id && !i.removed);
+      if (!line) throw new Error('Draft line not found.');
+      const prod = this.products.get(line.product_id);
+      const allowsManual = Boolean(prod?.manual_verify_allowed || !prod?.barcode);
+      if (!allowsManual) {
+        throw new Error('Manual verification is only allowed on Owner-approved no-barcode products.');
+      }
+      line.verified_manually = true;
+      draft.updated_at = new Date().toISOString();
+      this.logAudit(actorId, actorName, 'walkin_counter_manual_verify', 'walkin_draft', draftId, `Manually verified ${line.product_name} on ${draftId}`);
+      return { draft, matched: true };
+    }
+
+    const code = String(params.barcode || '').trim();
+    const prod = params.product_id
+      ? this.products.get(params.product_id)
+      : Array.from(this.products.values()).find(
+          p => (p.barcode && p.barcode === code) || p.sku.toLowerCase() === code.toLowerCase()
+        );
+    if (!prod) {
+      throw new Error(`Barcode not found: ${code}`);
+    }
+
+    const unverifiedLine = draft.items.find(
+      i => i.product_id === prod.id && !i.removed && !i.verified_manually && i.scanned_count < i.quantity
+    );
+    if (unverifiedLine) {
+      unverifiedLine.scanned_count += 1;
+      draft.updated_at = new Date().toISOString();
+      return { draft, matched: true };
+    }
+
+    const hasLineInDraft = draft.items.some(i => i.product_id === prod.id && !i.removed);
+    const mismatch: WalkInDraftMismatch = {
+      id: `MM-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      product_id: prod.id,
+      product_name: prod.display_name,
+      sku: prod.sku,
+      kind: hasLineInDraft ? 'Extra unit scanned' : 'Not in draft',
+      created_at: new Date().toISOString(),
+    };
+    draft.mismatches.push(mismatch);
+    draft.updated_at = new Date().toISOString();
+    return { draft, matched: false, mismatch };
+  }
+
+  public counterRemoveWalkInDraftLine(
+    draftId: string,
+    productId: string,
+    reason: WalkInDraftLineRemovalReason,
+    actorId: string,
+    actorName: string
+  ): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired.');
+    if (draft.status !== 'sent') throw new Error('Draft is not waiting at counter.');
+
+    const validReasons: WalkInDraftLineRemovalReason[] = ['Customer declined', 'Out of stock', 'Other'];
+    if (!validReasons.includes(reason)) {
+      throw new Error('A valid removal reason is required (Customer declined, Out of stock, or Other).');
+    }
+
+    const line = draft.items.find(i => i.product_id === productId && !i.removed);
+    if (!line) throw new Error('Active draft line not found.');
+
+    this.releaseDraftComponentReservations(
+      draftId,
+      [{ product_id: line.product_id, quantity: line.quantity }],
+      actorId,
+      actorName,
+      `Removed line ${line.sku} from ${draftId}: ${reason}`
+    );
+
+    line.removed = true;
+    line.removal_reason = reason;
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_counter_line_removed', 'walkin_draft', draftId, `Removed ${line.product_name} (${line.quantity}) from ${draftId}: ${reason}`);
+    return draft;
+  }
+
+  public counterAddWalkInDraftMismatch(
+    draftId: string,
+    mismatchId: string,
+    actorId: string,
+    actorName: string
+  ): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired.');
+    if (draft.status !== 'sent') throw new Error('Draft is not waiting at counter.');
+
+    const mmIdx = draft.mismatches.findIndex(m => m.id === mismatchId);
+    if (mmIdx < 0) throw new Error('Mismatch item not found.');
+    const mm = draft.mismatches[mmIdx];
+    const prod = this.products.get(mm.product_id);
+    if (!prod) throw new Error('Product not found.');
+
+    this.reserveDraftComponentItems(
+      draftId,
+      [{ product_id: prod.id, quantity: 1 }],
+      actorId,
+      actorName,
+      `Added counter mismatch ${prod.sku} to ${draftId}`
+    );
+
+    const existingLine = draft.items.find(i => i.product_id === prod.id && !i.removed);
+    if (existingLine) {
+      existingLine.quantity += 1;
+      existingLine.scanned_count += 1;
+    } else {
+      const isWholesale = draft.sale_type === 'wholesale';
+      const wholesalePrice =
+        prod.wholesale_type === 'separate' ||
+        (prod.wholesale_type === undefined && typeof prod.wholesale_price === 'number' && prod.wholesale_price > 0)
+          ? Number(prod.wholesale_price ?? prod.selling_price)
+          : prod.selling_price;
+      draft.items.push({
+        product_id: prod.id,
+        product_name: prod.display_name,
+        sku: prod.sku,
+        barcode: prod.barcode || '',
+        quantity: 1,
+        price_type: isWholesale ? 'wholesale' : 'retail',
+        unit_price: isWholesale ? wholesalePrice : prod.selling_price,
+        discount_amount: 0,
+        scanned_count: 1,
+        verified_manually: false,
+        removed: false,
+      });
+    }
+
+    draft.mismatches.splice(mmIdx, 1);
+    draft.updated_at = new Date().toISOString();
+    this.logAudit(actorId, actorName, 'walkin_counter_mismatch_added', 'walkin_draft', draftId, `Added mismatch ${prod.display_name} to ${draftId}`);
+    return draft;
+  }
+
+  public counterDismissWalkInDraftMismatch(draftId: string, mismatchId: string): WalkInDraft {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    draft.mismatches = draft.mismatches.filter(m => m.id !== mismatchId);
+    draft.updated_at = new Date().toISOString();
+    return draft;
+  }
+
+  public completeWalkInDraft(
+    draftId: string,
+    params: {
+      payment_info?: {
+        method: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card' | 'cod_pending';
+        amount: number;
+        account_id: string;
+        transaction_ref?: string;
+        notes?: string;
+        payment_date?: string;
+      }[];
+      business_date?: string;
+      order_discount_mode?: 'fixed' | 'percent';
+      order_discount_value?: number;
+      discount_amount?: number;
+      actor_id: string;
+      actor_name: string;
+    }
+  ): { order: Order; draft: WalkInDraft } {
+    this.releaseExpiredWalkInDrafts();
+    const draft = this.walkInDrafts.get(draftId);
+    if (!draft) throw new Error('Draft not found');
+    if (draft.status === 'expired') throw new Error('Draft has expired and its stock reservation was released.');
+    if (draft.status !== 'sent') throw new Error('Draft must be sent to counter before completion.');
+    if (draft.mismatches.length > 0) {
+      throw new Error('Resolve all scanned mismatches before completing the sale.');
+    }
+
+    const activeItems = draft.items.filter(i => !i.removed);
+    if (activeItems.length === 0) {
+      throw new Error('No active items remain in this draft.');
+    }
+    const unverified = activeItems.find(i => !i.verified_manually && i.scanned_count < i.quantity);
+    if (unverified) {
+      throw new Error(`Item "${unverified.product_name}" is not fully verified yet.`);
+    }
+
+    const afterItemDisc = activeItems.reduce(
+      (s, i) => s + Math.max(0, i.unit_price * i.quantity - (i.discount_amount || 0)),
+      0
+    );
+    let finalOrderDiscount = 0;
+    if (params.discount_amount !== undefined) {
+      const val = Number(params.discount_amount);
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error('Order discount must be a valid non-negative amount.');
+      }
+      finalOrderDiscount = Math.min(afterItemDisc, Math.round(val));
+    } else {
+      const mode: 'fixed' | 'percent' =
+        params.order_discount_mode !== undefined
+          ? params.order_discount_mode === 'percent'
+            ? 'percent'
+            : 'fixed'
+          : draft.order_discount_mode === 'percent'
+          ? 'percent'
+          : 'fixed';
+      const val = Number(
+        params.order_discount_value !== undefined
+          ? params.order_discount_value
+          : draft.order_discount_value !== undefined
+          ? draft.order_discount_value
+          : draft.discount_amount ?? 0
+      );
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error('Order discount must be a valid non-negative amount.');
+      }
+      if (mode === 'percent' && val > 100) {
+        throw new Error('Percentage discount cannot exceed 100%.');
+      }
+      finalOrderDiscount =
+        mode === 'percent'
+          ? Math.min(afterItemDisc, Math.round(afterItemDisc * (val / 100)))
+          : Math.min(afterItemDisc, Math.round(val));
+    }
+
+    const holdItems = activeItems.map(i => ({ product_id: i.product_id, quantity: i.quantity }));
+    // Release draft hold atomically immediately prior to createOrder, restoring on error
+    this.releaseDraftComponentReservations(
+      draft.id,
+      holdItems,
+      params.actor_id,
+      params.actor_name,
+      `Converted walk-in draft ${draft.id} to final sale`
+    );
+
+    try {
+      const order = this.createOrder({
+        customer_name: draft.customer_name,
+        customer_phone: draft.customer_phone,
+        delivery_address: draft.delivery_address,
+        channel: 'walk-in',
+        fulfillment_method: 'n_a_walk_in',
+        sale_type: draft.sale_type,
+        business_date: params.business_date,
+        items: activeItems.map(i => ({
+          product_id: i.product_id,
+          quantity: i.quantity,
+          unit_price: i.unit_price,
+          discount_amount: i.discount_amount,
+        })),
+        testers: draft.testers,
+        delivery_charge: 0,
+        discount_amount: finalOrderDiscount,
+        payment_info: params.payment_info,
+        actor_id: params.actor_id,
+        actor_name: params.actor_name,
+      });
+
+      draft.status = 'completed';
+      draft.completed_order_id = order.id;
+      draft.updated_at = new Date().toISOString();
+
+      this.logAudit(
+        params.actor_id,
+        params.actor_name,
+        'walkin_draft_completed',
+        'walkin_draft',
+        draft.id,
+        `Completed sale ${order.invoice_number} from counter draft ${draft.id}`
+      );
+
+      return { order, draft };
+    } catch (err) {
+      // Restore reservation on failure so hold isn't lost
+      this.reserveDraftComponentItems(
+        draft.id,
+        holdItems,
+        params.actor_id,
+        params.actor_name,
+        `Restored hold for ${draft.id} after failed completion`
+      );
+      throw err;
+    }
+  }
+
+  // ============================================================================
+  // Messenger / New Order Drafts (Non-reserving, non-posting workspace drafts)
+  // ============================================================================
+  public listMessengerDrafts(): MessengerOrderDraft[] {
+    return Array.from(this.messengerDrafts.values()).sort((a, b) =>
+      b.updated_at.localeCompare(a.updated_at)
+    );
+  }
+
+  public getMessengerDraft(draftId: string): MessengerOrderDraft | undefined {
+    return this.messengerDrafts.get(draftId);
+  }
+
+  public saveMessengerDraft(params: {
+    id?: string;
+    order_type?: 'direct_sale' | 'merchant_fulfillment';
+    sale_type?: 'retail' | 'wholesale';
+    merchant_name?: string;
+    merchant_id?: string;
+    parcel_id?: string;
+    end_customer_name?: string;
+    customer_name?: string;
+    customer_phone?: string;
+    delivery_address?: string;
+    fulfillment_method?: FulfillmentMethod;
+    instant_delivery_provider?: 'pathao' | 'uber' | 'other';
+    delivered_by_staff?: string;
+    delivery_charge?: number;
+    discount_amount?: number;
+    extra_expenses?: OrderExtraExpense[];
+    payment_state?: 'cod' | 'prepaid';
+    prepaid_amount?: number;
+    advance_method?: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+    advance_account?: string;
+    payment_ref?: string;
+    invoice_note_type?: 'cod' | 'prepaid' | 'none';
+    invoice_note?: string;
+    packing_note?: string;
+    order_timing?: 'today' | 'scheduled' | 'pre_order';
+    scheduled_date?: string;
+    source_text?: string;
+    items?: MessengerDraftItem[];
+    testers?: OrderTesterItem[];
+    actor_id: string;
+    actor_name: string;
+  }): MessengerOrderDraft {
+    const rawItems = Array.isArray(params.items) ? params.items : [];
+    const rawTesters = Array.isArray(params.testers) ? params.testers : [];
+    const rawExtras = Array.isArray(params.extra_expenses) ? params.extra_expenses : [];
+
+    const hasAnyContent =
+      Boolean((params.customer_name || '').trim()) ||
+      Boolean((params.customer_phone || '').trim()) ||
+      Boolean((params.delivery_address || '').trim()) ||
+      Boolean((params.parcel_id || '').trim()) ||
+      Boolean((params.merchant_name || '').trim()) ||
+      Boolean((params.end_customer_name || '').trim()) ||
+      Boolean((params.source_text || '').trim()) ||
+      Boolean((params.packing_note || '').trim()) ||
+      rawItems.length > 0 ||
+      rawTesters.length > 0 ||
+      rawExtras.some(e => (Number(e.customer_fee) || 0) > 0 || (e.label || '').trim().length > 0);
+
+    if (!hasAnyContent) {
+      throw new Error('Enter customer details or add items before saving a draft.');
+    }
+
+    const normalizedItems: MessengerDraftItem[] = rawItems.map(it => {
+      const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+      const unitPrice = Math.max(0, Number(it.unit_price) || 0);
+      const discountAmt = Math.min(unitPrice * qty, Math.max(0, Number(it.discount_amount) || 0));
+      return {
+        product_id: String(it.product_id || ''),
+        product_name: String(it.product_name || 'Item'),
+        quantity: qty,
+        price_type:
+          it.price_type === 'wholesale' || it.price_type === 'custom' ? it.price_type : 'retail',
+        unit_price: unitPrice,
+        retail_price: Math.max(0, Number(it.retail_price ?? unitPrice) || 0),
+        wholesale_price: Math.max(0, Number(it.wholesale_price ?? unitPrice) || 0),
+        discount_amount: discountAmt,
+        confidence: it.confidence,
+        candidates: Array.isArray(it.candidates) ? it.candidates : undefined,
+        raw_line: it.raw_line,
+        stated_amount: it.stated_amount,
+      };
+    });
+
+    const normalizedExtras: OrderExtraExpense[] = rawExtras
+      .filter(ex => (Number(ex.customer_fee) || 0) > 0 || (ex.label || '').trim().length > 0)
+      .map((ex, idx) => ({
+        id: ex.id || `extra-draft-${Date.now()}-${idx}`,
+        preset_type: ex.preset_type || 'custom',
+        label: String(ex.label || '').trim(),
+        customer_fee: Math.max(0, Number(ex.customer_fee) || 0),
+        notes: ex.notes,
+      }));
+
+    const validatedTesters =
+      rawTesters.length > 0 ? this.validateAndNormalizeTesters(rawTesters) : undefined;
+
+    const deliveryCharge = Math.max(0, Number(params.delivery_charge) || 0);
+    const discountAmount = Math.max(0, Number(params.discount_amount) || 0);
+    const subtotal = normalizedItems.reduce(
+      (sum, it) => sum + it.unit_price * it.quantity - it.discount_amount,
+      0
+    );
+    const extraTotal = normalizedExtras.reduce((sum, ex) => sum + ex.customer_fee, 0);
+    const totalEstimate = Math.max(0, subtotal + deliveryCharge + extraTotal - discountAmount);
+
+    const existing = params.id ? this.messengerDrafts.get(params.id) : undefined;
+    const nowIso = new Date().toISOString();
+    const draftId = existing ? existing.id : `MD-${String(this.nextMessengerDraftSeq++).padStart(4, '0')}`;
+
+    const draft: MessengerOrderDraft = {
+      id: draftId,
+      order_type: params.order_type === 'merchant_fulfillment' ? 'merchant_fulfillment' : 'direct_sale',
+      sale_type: params.sale_type === 'wholesale' ? 'wholesale' : 'retail',
+      merchant_name: params.merchant_name?.trim() || undefined,
+      merchant_id: params.merchant_id?.trim() || undefined,
+      parcel_id: params.parcel_id?.trim() || undefined,
+      end_customer_name: params.end_customer_name?.trim() || undefined,
+      customer_name: (params.customer_name || '').trim(),
+      customer_phone: (params.customer_phone || '').trim(),
+      delivery_address: (params.delivery_address || '').trim(),
+      fulfillment_method: params.fulfillment_method || 'steadfast',
+      instant_delivery_provider:
+        params.fulfillment_method === 'instant_delivery'
+          ? params.instant_delivery_provider || 'pathao'
+          : undefined,
+      delivered_by_staff: params.delivered_by_staff?.trim() || undefined,
+      delivery_charge: deliveryCharge,
+      discount_amount: discountAmount,
+      extra_expenses: normalizedExtras.length > 0 ? normalizedExtras : undefined,
+      payment_state: params.payment_state === 'prepaid' ? 'prepaid' : 'cod',
+      prepaid_amount: Math.max(0, Number(params.prepaid_amount) || 0),
+      advance_method: params.advance_method || 'bkash',
+      advance_account: params.advance_account || 'acc_bkash',
+      payment_ref: params.payment_ref?.trim() || undefined,
+      invoice_note_type:
+        params.invoice_note_type === 'cod' || params.invoice_note_type === 'prepaid'
+          ? params.invoice_note_type
+          : 'none',
+      invoice_note: params.invoice_note || undefined,
+      packing_note: params.packing_note?.trim() || undefined,
+      order_timing:
+        params.order_timing === 'scheduled' || params.order_timing === 'pre_order'
+          ? params.order_timing
+          : 'today',
+      scheduled_date: params.order_timing === 'scheduled' ? params.scheduled_date || undefined : undefined,
+      source_text: params.source_text?.trim() || undefined,
+      items: normalizedItems,
+      testers: validatedTesters && validatedTesters.length > 0 ? validatedTesters : undefined,
+      total_estimate: totalEstimate,
+      created_by: existing ? existing.created_by : params.actor_id,
+      created_by_name: existing ? existing.created_by_name : params.actor_name,
+      created_at: existing ? existing.created_at : nowIso,
+      updated_at: nowIso,
+    };
+
+    this.messengerDrafts.set(draftId, draft);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      existing ? 'messenger_draft_updated' : 'messenger_draft_created',
+      'messenger_draft',
+      draftId,
+      `${draftId} ${existing ? 'updated' : 'saved'} as Messenger order draft`
+    );
+
+    return draft;
+  }
+
+  public deleteMessengerDraft(
+    draftId: string,
+    actorId: string,
+    actorName: string
+  ): { deleted: boolean; id: string } {
+    const existing = this.messengerDrafts.get(draftId);
+    if (!existing) {
+      throw new Error('Draft not found');
+    }
+    this.messengerDrafts.delete(draftId);
+    this.logAudit(
+      actorId,
+      actorName,
+      'messenger_draft_deleted',
+      'messenger_draft',
+      draftId,
+      `Deleted Messenger order draft ${draftId}`
+    );
+    return { deleted: true, id: draftId };
   }
 }
 

@@ -47,6 +47,9 @@ import {
   PaymentAccountsReportData,
   DailyBusinessControlReportData,
   FinancialCrossCheckReport,
+  WalkInDraft,
+  WalkInDraftLineRemovalReason,
+  MessengerOrderDraft,
 } from '../types';
 import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
@@ -112,14 +115,37 @@ export interface AppContextType {
   isLoading: boolean;
   isInitialized: boolean;
   activePath: string;
+  previousPath?: string | null;
   setActivePath: (path: string) => void;
+  goBack?: () => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   toggleSidebar: () => void;
+  walkInDrafts: WalkInDraft[];
+  messengerDrafts: MessengerOrderDraft[];
   createOrder: (data: any) => Promise<Order>;
   editOrder: (orderId: string, data: any) => Promise<Order>;
   movePreOrderToToday: (orderId: string) => Promise<Order>;
   bulkMovePreOrdersToToday: (orderIds: string[]) => Promise<{ moved_count: number; failed_count: number; errors: string[] }>;
+  saveMessengerDraft: (data: any) => Promise<MessengerOrderDraft>;
+  deleteMessengerDraft: (draftId: string) => Promise<void>;
+  createWalkInDraft: (data: any) => Promise<WalkInDraft>;
+  sendWalkInDraftToCounter: (draftId: string) => Promise<WalkInDraft>;
+  extendWalkInDraft: (draftId: string) => Promise<WalkInDraft>;
+  reopenWalkInDraft: (draftId: string) => Promise<WalkInDraft>;
+  cancelWalkInDraft: (draftId: string) => Promise<WalkInDraft>;
+  counterScanWalkInDraft: (
+    draftId: string,
+    payload: { barcode?: string; product_id?: string; manual_verify?: boolean }
+  ) => Promise<{ draft: WalkInDraft; matched: boolean; mismatch?: any }>;
+  counterRemoveWalkInDraftLine: (
+    draftId: string,
+    productId: string,
+    reason: WalkInDraftLineRemovalReason
+  ) => Promise<WalkInDraft>;
+  counterAddWalkInDraftMismatch: (draftId: string, mismatchId: string) => Promise<WalkInDraft>;
+  counterDismissWalkInDraftMismatch: (draftId: string, mismatchId: string) => Promise<WalkInDraft>;
+  completeWalkInDraft: (draftId: string, data: any) => Promise<{ order: Order; draft: WalkInDraft }>;
   parseMessenger: (rawText: string) => Promise<any>;
   receiveStock: (data: any) => Promise<any>;
   setOpeningStock: (data: any) => Promise<void>;
@@ -278,9 +304,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeCashierClosing, setActiveCashierClosing] = useState<CashierDailyClosing | null>(null);
   const [unclosedCashierDays, setUnclosedCashierDays] = useState<CashierDailyClosing[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [walkInDrafts, setWalkInDrafts] = useState<WalkInDraft[]>([]);
+  const [messengerDrafts, setMessengerDrafts] = useState<MessengerOrderDraft[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isInitialized, setIsInitialized] = useState<boolean>(false);
-  const [activePath, setActivePath] = useState<string>('/dashboard');
+  const [navState, setNavState] = useState<{ activePath: string; history: string[] }>({
+    activePath: '/dashboard',
+    history: [],
+  });
+  const activePath = navState.activePath;
+  const previousPath = navState.history.length > 0 ? navState.history[navState.history.length - 1] : null;
+  const setActivePath = useCallback((nextPath: string) => {
+    if (!nextPath) return;
+    setNavState(prev => {
+      if (nextPath === prev.activePath) return prev;
+      return {
+        activePath: nextPath,
+        history: [...prev.history.slice(-24), prev.activePath],
+      };
+    });
+  }, []);
+  const goBack = useCallback(() => {
+    setNavState(prev => {
+      if (prev.history.length === 0) {
+        const fallback =
+          prev.activePath.includes('daily-closing') || prev.activePath.includes('cashier-closing')
+            ? '/orders/walk-in'
+            : '/dashboard';
+        return { activePath: fallback, history: [] };
+      }
+      const target = prev.history[prev.history.length - 1];
+      return {
+        activePath: target,
+        history: prev.history.slice(0, -1),
+      };
+    });
+  }, []);
   const [sidebarOpen, setSidebarOpenState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('mirage_sidebar_open');
@@ -384,6 +443,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pmtAccsRes,
         transfersRes,
         manAdjRes,
+        walkInDraftsRes,
+        messengerDraftsRes,
       ] = await Promise.all([
         safeFetch('/api/products'),
         safeFetch('/api/orders'),
@@ -427,6 +488,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         safeFetch('/api/accounting/payment-accounts'),
         safeFetch('/api/accounting/transfers'),
         safeFetch('/api/accounting/manual-adjustments'),
+        safeFetch('/api/pos/drafts'),
+        safeFetch('/api/orders/messenger-drafts'),
       ]);
 
       setProducts(Array.isArray(prodsRes) ? prodsRes : []);
@@ -479,6 +542,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPaymentAccounts(Array.isArray(pmtAccsRes) ? pmtAccsRes : []);
       setFundTransfers(Array.isArray(transfersRes) ? transfersRes : []);
       setManualAdjustments(Array.isArray(manAdjRes) ? manAdjRes : []);
+      setWalkInDrafts(Array.isArray(walkInDraftsRes) ? walkInDraftsRes : []);
+      setMessengerDrafts(Array.isArray(messengerDraftsRes) ? messengerDraftsRes : []);
     } catch (err) {
       console.error('Failed to fetch app data:', err);
     } finally {
@@ -523,9 +588,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (parsed.type === 'order_created') {
               sound.playNewOrderAlert();
               fetchAllData();
-            } else if (parsed.type === 'order_packed' || parsed.type === 'order_dispatched' || parsed.type === 'price_updated') {
-              // price_updated: refresh so the notification bell badge + product
-              // highlight appear promptly (Point 3.2) — no sound for price changes.
+            } else if (
+              parsed.type === 'order_packed' ||
+              parsed.type === 'order_dispatched' ||
+              parsed.type === 'price_updated' ||
+              parsed.type === 'walkin_draft_updated' ||
+              parsed.type === 'messenger_draft_updated'
+            ) {
+              // price_updated / walkin_draft_updated: refresh so badges, holds, and
+              // counter verification state stay current without extra sound alerts.
               fetchAllData();
             }
           } catch {
@@ -663,6 +734,194 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updated: Order = await res.json();
     await fetchAllData();
     return updated;
+  };
+
+  const saveMessengerDraft = async (data: any): Promise<MessengerOrderDraft> => {
+    const res = await authFetch('/api/orders/messenger-drafts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to save draft');
+    }
+    const draft: MessengerOrderDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const deleteMessengerDraft = async (draftId: string): Promise<void> => {
+    const res = await authFetch(`/api/orders/messenger-drafts/${encodeURIComponent(draftId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to delete draft');
+    }
+    await fetchAllData();
+  };
+
+  const createWalkInDraft = async (data: any): Promise<WalkInDraft> => {
+    const res = await authFetch('/api/pos/drafts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to save draft');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const sendWalkInDraftToCounter = async (draftId: string): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to send draft to counter');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const extendWalkInDraft = async (draftId: string): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/extend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to extend draft hold');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const reopenWalkInDraft = async (draftId: string): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/reopen`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to reopen draft');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const cancelWalkInDraft = async (draftId: string): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to cancel draft');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const counterScanWalkInDraft = async (
+    draftId: string,
+    payload: { barcode?: string; product_id?: string; manual_verify?: boolean }
+  ): Promise<{ draft: WalkInDraft; matched: boolean; mismatch?: any }> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/counter/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to verify item');
+    }
+    const result = await res.json();
+    await fetchAllData();
+    return result;
+  };
+
+  const counterRemoveWalkInDraftLine = async (
+    draftId: string,
+    productId: string,
+    reason: WalkInDraftLineRemovalReason
+  ): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/counter/remove-line`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ product_id: productId, reason }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to remove line');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const counterAddWalkInDraftMismatch = async (
+    draftId: string,
+    mismatchId: string
+  ): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/counter/mismatch-add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mismatch_id: mismatchId }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to add mismatch item to draft');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const counterDismissWalkInDraftMismatch = async (
+    draftId: string,
+    mismatchId: string
+  ): Promise<WalkInDraft> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/counter/mismatch-dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mismatch_id: mismatchId }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to dismiss mismatch');
+    }
+    const draft: WalkInDraft = await res.json();
+    await fetchAllData();
+    return draft;
+  };
+
+  const completeWalkInDraft = async (
+    draftId: string,
+    data: any
+  ): Promise<{ order: Order; draft: WalkInDraft }> => {
+    const res = await authFetch(`/api/pos/drafts/${encodeURIComponent(draftId)}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to complete sale from draft');
+    }
+    const result: { order: Order; draft: WalkInDraft } = await res.json();
+    await fetchAllData();
+    return result;
   };
 
   const receiveStock = async (data: any) => {
@@ -2417,10 +2676,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         packagingMaterials,
         packagingMovements,
         notifications,
+        walkInDrafts,
+        messengerDrafts,
         isLoading,
         isInitialized,
         activePath,
+        previousPath,
         setActivePath,
+        goBack,
         sidebarOpen,
         setSidebarOpen,
         toggleSidebar,
@@ -2428,7 +2691,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         editOrder,
         movePreOrderToToday,
         bulkMovePreOrdersToToday,
+        saveMessengerDraft,
+        deleteMessengerDraft,
         cancelOrder,
+        createWalkInDraft,
+        sendWalkInDraftToCounter,
+        extendWalkInDraft,
+        reopenWalkInDraft,
+        cancelWalkInDraft,
+        counterScanWalkInDraft,
+        counterRemoveWalkInDraftLine,
+        counterAddWalkInDraftMismatch,
+        counterDismissWalkInDraftMismatch,
+        completeWalkInDraft,
         parseMessenger,
         receiveStock,
         setOpeningStock,

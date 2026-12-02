@@ -988,14 +988,24 @@ export function createApp() {
         gross_weight,
         is_bundle,
         bundle_components,
+        manual_verify_allowed,
       } = req.body;
 
       if (!brand || !name || !selling_price) {
         return res.status(400).json({ error: 'Brand, Name, and Selling Price are required' });
       }
 
+      const isOwnerActor = actor.user.role_key === 'owner' || actor.user.tier === 1;
+      if (manual_verify_allowed !== undefined && Boolean(manual_verify_allowed) && !isOwnerActor) {
+        return res.status(403).json({
+          error: 'Access denied: only the Owner can approve products for manual counter verification without a barcode.',
+        });
+      }
+
+      const allowManual = Boolean(manual_verify_allowed);
       const generatedSku = sku || `${brand.slice(0, 3).toUpperCase()}${String(db.products.size + 1).padStart(3, '0')}`;
-      const generatedBarcode = barcode || `MP-PRD-${generatedSku}-${Date.now().toString().slice(-4)}`;
+      const rawBarcode = typeof barcode === 'string' ? barcode.trim() : '';
+      const generatedBarcode = rawBarcode || (allowManual ? '' : `MP-PRD-${generatedSku}-${Date.now().toString().slice(-4)}`);
       const id = `PROD-${generatedSku.toLowerCase()}`;
       const conc = concentration || 'EDP';
       const size = size_variant || '100ML';
@@ -1034,6 +1044,7 @@ export function createApp() {
         low_stock_threshold: Number(low_stock_threshold) || 3,
         is_bundle: Boolean(is_bundle),
         bundle_components: bundle_components || [],
+        manual_verify_allowed: allowManual || undefined,
         display_name: displayName,
         active: true,
         created_at: new Date().toISOString(),
@@ -1227,6 +1238,18 @@ export function createApp() {
       if ('location_shop' in req.body) prod.location_shop = req.body.location_shop || undefined;
       if ('location_main' in req.body) prod.location_main = req.body.location_main || undefined;
       if (active !== undefined) prod.active = Boolean(active);
+      if ('manual_verify_allowed' in req.body) {
+        const nextManual = Boolean(req.body.manual_verify_allowed);
+        if (nextManual !== Boolean(prod.manual_verify_allowed)) {
+          const isOwnerActor = actor.user.role_key === 'owner' || actor.user.tier === 1;
+          if (!isOwnerActor) {
+            return res.status(403).json({
+              error: 'Access denied: only the Owner can approve products for manual counter verification without a barcode.',
+            });
+          }
+          prod.manual_verify_allowed = nextManual || undefined;
+        }
+      }
 
       prod.display_name = prod.is_bundle ? prod.name : `${prod.brand} ${prod.name} ${prod.concentration} ${prod.size_variant}`;
 
@@ -1673,6 +1696,175 @@ export function createApp() {
       res.json(order);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // 5b. Walk-in POS Drafts, Stock Holds & Counter Verification
+  app.get('/api/pos/drafts', (req, res) => {
+    res.json(db.listWalkInDrafts());
+  });
+
+  app.get('/api/pos/drafts/:id', (req, res) => {
+    const draft = db.getWalkInDraft(req.params.id);
+    if (!draft) return res.status(404).json({ error: 'Draft not found' });
+    res.json(draft);
+  });
+
+  app.post('/api/pos/drafts', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.createWalkInDraft({
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/send', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.sendWalkInDraftToCounter(req.params.id, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/extend', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.extendWalkInDraft(req.params.id, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/reopen', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const snapshot = db.reopenWalkInDraft(req.params.id, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', { id: req.params.id, status: 'cancelled' });
+      res.json(snapshot);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/cancel', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.cancelWalkInDraft(req.params.id, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/counter/scan', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const result = db.counterScanWalkInDraft(req.params.id, req.body || {}, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', result.draft);
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/counter/remove-line', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { product_id, reason } = req.body || {};
+      const draft = db.counterRemoveWalkInDraftLine(req.params.id, String(product_id || ''), reason, actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/counter/mismatch-add', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { mismatch_id } = req.body || {};
+      const draft = db.counterAddWalkInDraftMismatch(req.params.id, String(mismatch_id || ''), actor.id, actor.name);
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/counter/mismatch-dismiss', (req, res) => {
+    try {
+      const { mismatch_id } = req.body || {};
+      const draft = db.counterDismissWalkInDraftMismatch(req.params.id, String(mismatch_id || ''));
+      broadcastEvent('walkin_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/pos/drafts/:id/complete', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const result = db.completeWalkInDraft(req.params.id, {
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('order_created', result.order);
+      broadcastEvent('walkin_draft_updated', result.draft);
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // 5c. Messenger / New Order Drafts
+  app.get('/api/orders/messenger-drafts', (req, res) => {
+    res.json(db.listMessengerDrafts());
+  });
+
+  app.get('/api/orders/messenger-drafts/:id', (req, res) => {
+    const draft = db.getMessengerDraft(req.params.id);
+    if (!draft) return res.status(404).json({ error: 'Draft not found' });
+    res.json(draft);
+  });
+
+  app.post('/api/orders/messenger-drafts', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.saveMessengerDraft({
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('messenger_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/orders/messenger-drafts/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const result = db.deleteMessengerDraft(req.params.id, actor.id, actor.name);
+      broadcastEvent('messenger_draft_updated', { id: req.params.id, deleted: true });
+      res.json(result);
+    } catch (err: any) {
+      res.status(404).json({ error: err.message });
     }
   });
 
@@ -4970,7 +5162,18 @@ export function createApp() {
   app.put('/api/settings', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { inside_dhaka_delivery, outside_dhaka_delivery, business_name, phone, address, invoice_note_cod, invoice_note_prepaid, max_testers_per_order } = req.body;
+      const {
+        inside_dhaka_delivery,
+        outside_dhaka_delivery,
+        business_name,
+        phone,
+        address,
+        invoice_note_cod,
+        invoice_note_prepaid,
+        max_testers_per_order,
+        pos_draft_hold_minutes,
+        price_highlight_duration_hours,
+      } = req.body;
       if (inside_dhaka_delivery !== undefined) db.settings.inside_dhaka_delivery = Number(inside_dhaka_delivery);
       if (outside_dhaka_delivery !== undefined) db.settings.outside_dhaka_delivery = Number(outside_dhaka_delivery);
       if (business_name) db.settings.business_name = business_name;
@@ -4978,12 +5181,23 @@ export function createApp() {
       if (address) db.settings.address = address;
       if (invoice_note_cod !== undefined) db.settings.invoice_note_cod = String(invoice_note_cod);
       if (invoice_note_prepaid !== undefined) db.settings.invoice_note_prepaid = String(invoice_note_prepaid);
+      if (price_highlight_duration_hours !== undefined) {
+        const hrs = Number(price_highlight_duration_hours);
+        if (Number.isFinite(hrs) && hrs >= 1) db.settings.price_highlight_duration_hours = Math.floor(hrs);
+      }
       if (max_testers_per_order !== undefined) {
         const parsed = Number(max_testers_per_order);
         if (!Number.isFinite(parsed) || parsed < 0) {
           return res.status(400).json({ error: 'max_testers_per_order must be a non-negative number.' });
         }
         db.settings.max_testers_per_order = Math.floor(parsed);
+      }
+      if (pos_draft_hold_minutes !== undefined) {
+        const holdMins = Number(pos_draft_hold_minutes);
+        if (!Number.isFinite(holdMins) || holdMins < 1 || holdMins > 1440) {
+          return res.status(400).json({ error: 'pos_draft_hold_minutes must be between 1 and 1440 minutes.' });
+        }
+        db.settings.pos_draft_hold_minutes = Math.floor(holdMins);
       }
 
       db.logAudit(actor.id, actor.name, 'settings_updated', 'settings', 'company', 'Updated company settings');

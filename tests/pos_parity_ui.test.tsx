@@ -186,36 +186,23 @@ describe('Walk-in POS Parity UI — CustomerLookupInput & WalkInPOS', () => {
     expect(container.querySelector('[data-testid="pos-returning-customer-chip"]')).toBeNull();
   });
 
-  it('defaults WalkInPOS phone & name to empty, hides optional address when phone is blank, and opens TesterPickerModal to add free testers', () => {
+  it('defaults WalkInPOS phone & name to empty, collapses optional address inside details, and opens TesterPickerModal to add free testers', () => {
     act(() => {
       root.render(<WalkInPOS />);
     });
 
     const inputs = Array.from(container.querySelectorAll('input')) as HTMLInputElement[];
-    const phoneInput = inputs.find((i) => i.placeholder === '01XXXXXXXXX')!;
-    const nameInput = inputs.find((i) => i.placeholder === 'e.g. Arif Islam')!;
+    const phoneInput = inputs.find((i) => i.placeholder === '01XXXXXXXXX (blank = anonymous walk-in)')!;
+    const nameInput = inputs.find((i) => i.placeholder === 'Optional')!;
 
     expect(phoneInput.value).toBe('');
     expect(nameInput.value).toBe('');
 
-    // Optional address toggle hidden when phone is blank
-    expect(container.textContent).not.toContain('+ Add optional address');
-    expect(container.querySelector('input[placeholder="Optional customer address"]')).toBeNull();
-
-    // Entering phone reveals collapsed "+ Add optional address" toggle
-    act(() => {
-      setInputValue(phoneInput, '01999033027');
-    });
-    const addAddrBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Add optional address')
-    );
-    expect(addAddrBtn).toBeTruthy();
-    expect(container.querySelector('input[placeholder="Optional customer address"]')).toBeNull();
-
-    act(() => {
-      addAddrBtn!.click();
-    });
-    expect(container.querySelector('input[placeholder="Optional customer address"]')).toBeTruthy();
+    const addrDetails = container.querySelector('details') as HTMLDetailsElement;
+    expect(addrDetails).toBeTruthy();
+    expect(addrDetails.open).toBe(false);
+    expect(container.textContent).toContain('Add address (optional)');
+    expect(container.querySelector('input[placeholder="House, road, area"]')).toBeTruthy();
 
     // Tester button opens modal and adds a free tester to the cart
     const testerBtn = Array.from(container.querySelectorAll('button')).find((b) =>

@@ -113,6 +113,7 @@ const MainLayout: React.FC = () => {
       case '/orders/walk-in':
         return <WalkInPOS />;
       case '/orders/daily-closing':
+      case '/cashier-closing':
         return <DailyCashView />;
       case '/orders/today':
       case '/orders/today/steadfast':

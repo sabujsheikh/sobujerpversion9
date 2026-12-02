@@ -89,6 +89,9 @@ export const SettingsView: React.FC = () => {
   const [priceHighlightHours, setPriceHighlightHours] = useState<number>(
     settings?.price_highlight_duration_hours ?? 48
   );
+  const [posDraftHoldMinutes, setPosDraftHoldMinutes] = useState<number>(
+    settings?.pos_draft_hold_minutes ?? 45
+  );
   const [invoiceNoteCod, setInvoiceNoteCod] = useState<string>(
     settings?.invoice_note_cod ||
       'Cash on Delivery: Please verify your parcel upon arrival and pay the due amount in cash to the delivery agent. Authentic Mirage Perfumes guaranteed.'
@@ -129,6 +132,12 @@ export const SettingsView: React.FC = () => {
   useEffect(() => {
     setPriceNotifEnabled(currentUser?.toggles?.['notif_price_changed'] !== false);
   }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (settings?.pos_draft_hold_minutes !== undefined) {
+      setPosDraftHoldMinutes(settings.pos_draft_hold_minutes);
+    }
+  }, [settings?.pos_draft_hold_minutes]);
 
   // Approval thresholds
   const [discountThreshold, setDiscountThreshold] = useState<number>(10);
@@ -249,6 +258,7 @@ export const SettingsView: React.FC = () => {
         inside_dhaka_delivery: insideDhaka,
         outside_dhaka_delivery: outsideDhaka,
         price_highlight_duration_hours: priceHighlightHours,
+        pos_draft_hold_minutes: Math.max(1, Math.min(1440, Math.floor(Number(posDraftHoldMinutes) || 45))),
         invoice_note_cod: invoiceNoteCod,
         invoice_note_prepaid: invoiceNotePrepaid,
       });
@@ -903,6 +913,28 @@ export const SettingsView: React.FC = () => {
                     Products whose selling price changed within this duration keep their row highlighted in the Products list.
                   </p>
                 </div>
+
+                {(currentUser?.tier === 1 || currentUser?.role_key === 'owner') && (
+                  <div className="pt-2 border-t border-[var(--border)]">
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                      Walk-in POS Draft Hold Timeout (Minutes)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={posDraftHoldMinutes}
+                        onChange={(e) => setPosDraftHoldMinutes(Math.max(1, Math.min(1440, Number(e.target.value) || 45)))}
+                        className="w-28 px-3 py-1.5 border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)] rounded-lg text-[13px] tabular-nums focus:ring-1 focus:ring-[var(--accent)]"
+                      />
+                      <span className="text-[12px] text-[var(--text-secondary)]">minutes</span>
+                    </div>
+                    <p className="text-[10px] text-[var(--text-secondary)] mt-1">
+                      How long saved Walk-in POS drafts and counter queues reserve shop stock before automatically releasing (default 45 minutes).
+                    </p>
+                  </div>
+                )}
 
                 {/* Default Customer Invoice Notes Templates */}
                 <div className="pt-3 border-t border-[var(--border)] space-y-3">

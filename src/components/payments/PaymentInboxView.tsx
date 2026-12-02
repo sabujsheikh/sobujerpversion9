@@ -1,5 +1,4 @@
 import React, { useState, useMemo } from 'react';
-import { PageHeader } from '../common/PageHeader';
 import {
   Inbox,
   Search,
@@ -7,13 +6,21 @@ import {
   AlertCircle,
   Clock,
   ShieldAlert,
-  Eye,
-  RotateCcw,
-  Check,
   Building2,
   Smartphone,
-  Filter,
+  Star,
+  Tag,
+  ChevronLeft,
+  ChevronRight,
+  MoreVertical,
+  RefreshCw,
+  SlidersHorizontal,
+  ArrowUpDown,
+  ExternalLink,
+  Check,
   X,
+  FileText,
+  DollarSign,
 } from 'lucide-react';
 
 interface DemoNotification {
@@ -25,7 +32,9 @@ interface DemoNotification {
   received_at: string;
   channel?: 'Bangla QR' | 'bKash' | 'Nagad' | 'Bank Transfer' | 'Other';
   status: 'unchecked' | 'needs_review' | 'checked';
+  is_starred?: boolean;
   note?: string;
+  raw_payload?: string;
 }
 
 const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
@@ -38,7 +47,9 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-26T10:15:00.000Z',
     channel: 'Bangla QR',
     status: 'checked',
-    note: 'ORD-2026-001',
+    is_starred: true,
+    note: 'ORD-2026-001 (Khadlaj Karus Gold Absolu)',
+    raw_payload: 'BANGLA_QR_INSTANT_PAYMENT_NOTIF // TRX: BQ99887721 // AMT: 2750.00 BDT // CUST: 017****8921 // MERCHANT: MIRAGE PERFUMES',
   },
   {
     id: 'DEMO-PAY-102',
@@ -49,6 +60,8 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-26T09:42:00.000Z',
     channel: 'Bank Transfer',
     status: 'unchecked',
+    is_starred: false,
+    raw_payload: 'EBL_NOTIFICATION: Credit Card/Account Transfer 3,400.00 BDT credited. Ref: EBL8821094. Sender A/C: ****3321.',
   },
   {
     id: 'DEMO-PAY-103',
@@ -59,6 +72,8 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-26T08:20:00.000Z',
     channel: 'bKash',
     status: 'unchecked',
+    is_starred: true,
+    raw_payload: 'BKASH_MERCHANT_PAYMENT_WEBHOOK // TXNID: BRAC556102 // AMOUNT: 6250 BDT // SENDER: 019****4412 // FEE: 93.75 BDT',
   },
   {
     id: 'DEMO-PAY-104',
@@ -69,7 +84,9 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-25T22:10:00.000Z',
     channel: undefined,
     status: 'needs_review',
+    is_starred: false,
     note: 'Unmatched template or incomplete QR payload',
+    raw_payload: 'QR_UNKNOWN_PAYLOAD_FORMAT // RAW_STREAM: 0x992817A_ERR_PARSE_TIMEOUT // MANUAL INSPECTION REQUIRED',
   },
   {
     id: 'DEMO-PAY-105',
@@ -80,7 +97,9 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-25T18:05:00.000Z',
     channel: 'Nagad',
     status: 'checked',
+    is_starred: false,
     note: 'ORD-2026-042',
+    raw_payload: 'NAGAD_API_PAYMENT_SUCCESS // TXN: DBBL772019 // AMT: 4500 BDT // ACC: 018****1199 // TIMESTAMP: 2026-11-25 18:05:00',
   },
   {
     id: 'DEMO-PAY-106',
@@ -91,30 +110,25 @@ const INITIAL_DEMO_NOTIFICATIONS: DemoNotification[] = [
     received_at: '2026-11-25T14:30:00.000Z',
     channel: undefined,
     status: 'unchecked',
+    is_starred: false,
+    raw_payload: 'GENERIC_GATEWAY_CREDIT_ALERT // REF: GEN993821 // AMT: 1850.00 // PENDING VERIFICATION',
   },
 ];
 
 export const PaymentInboxView: React.FC = () => {
   const [notifications, setNotifications] = useState<DemoNotification[]>(INITIAL_DEMO_NOTIFICATIONS);
-  const [filter, setFilter] = useState<'all' | 'unchecked' | 'needs_review' | 'checked'>('all');
+  const [selectedTab, setSelectedTab] = useState<'primary' | 'unchecked' | 'needs_review' | 'starred' | 'checked'>('primary');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedNotif, setSelectedNotif] = useState<DemoNotification | null>(null);
+  const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Summary counts
-  const stats = useMemo(() => {
-    const all = notifications.length;
-    const unchecked = notifications.filter(n => n.status === 'unchecked').length;
-    const needsReview = notifications.filter(n => n.status === 'needs_review').length;
-    const checked = notifications.filter(n => n.status === 'checked').length;
-    return { all, unchecked, needsReview, checked };
-  }, [notifications]);
-
-  // Filtered list
+  // Filter notifications based on tab & search
   const filteredNotifications = useMemo(() => {
     return notifications.filter(n => {
-      if (filter === 'unchecked' && n.status !== 'unchecked') return false;
-      if (filter === 'needs_review' && n.status !== 'needs_review') return false;
-      if (filter === 'checked' && n.status !== 'checked') return false;
+      if (selectedTab === 'unchecked' && n.status !== 'unchecked') return false;
+      if (selectedTab === 'needs_review' && n.status !== 'needs_review') return false;
+      if (selectedTab === 'starred' && !n.is_starred) return false;
+      if (selectedTab === 'checked' && n.status !== 'checked') return false;
 
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
@@ -122,354 +136,499 @@ export const PaymentInboxView: React.FC = () => {
         const matchSource = n.source.toLowerCase().includes(q);
         const matchSender = n.masked_sender?.toLowerCase().includes(q) || false;
         const matchChannel = n.channel?.toLowerCase().includes(q) || false;
-        if (!matchTrx && !matchSource && !matchSender && !matchChannel) return false;
+        const matchNote = n.note?.toLowerCase().includes(q) || false;
+        if (!matchTrx && !matchSource && !matchSender && !matchChannel && !matchNote) return false;
       }
       return true;
     });
-  }, [notifications, filter, searchQuery]);
+  }, [notifications, selectedTab, searchQuery]);
 
-  const handleToggleChecked = (id: string, e?: React.MouseEvent) => {
+  const selectedNotif = useMemo(() => {
+    return notifications.find(n => n.id === selectedNotifId) || null;
+  }, [notifications, selectedNotifId]);
+
+  const counts = useMemo(() => {
+    return {
+      primary: notifications.length,
+      unchecked: notifications.filter(n => n.status === 'unchecked').length,
+      needs_review: notifications.filter(n => n.status === 'needs_review').length,
+      starred: notifications.filter(n => n.is_starred).length,
+      checked: notifications.filter(n => n.status === 'checked').length,
+    };
+  }, [notifications]);
+
+  const handleToggleStarred = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setNotifications(prev =>
+      prev.map(n => (n.id === id ? { ...n, is_starred: !n.is_starred } : n))
+    );
+  };
+
+  const handleToggleStatus = (id: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     setNotifications(prev =>
       prev.map(n => {
         if (n.id === id) {
-          const newStatus = n.status === 'checked' ? 'unchecked' : 'checked';
-          const updated = { ...n, status: newStatus as any };
-          if (selectedNotif?.id === id) {
-            setSelectedNotif(updated);
-          }
-          return updated;
+          const nextStatus = n.status === 'checked' ? 'unchecked' : 'checked';
+          return { ...n, status: nextStatus };
         }
         return n;
       })
     );
   };
 
-  return (
-    <div className="max-w-6xl mx-auto space-y-5">
-      {/* Page Header with DEMO badge */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold text-[var(--text)] tracking-tight">Payment Inbox</h1>
-            <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
-              DEMO
-            </span>
-          </div>
-          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Bank payment notifications & transaction verification inbox
-          </p>
-        </div>
+  const handleSelectAll = (checked: boolean) => {
+    if (checked) {
+      setSelectedIds(filteredNotifications.map(n => n.id));
+    } else {
+      setSelectedIds([]);
+    }
+  };
 
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--text-secondary)]" />
+  const handleToggleSelectOne = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
+  };
+
+  const handleMarkSelectedChecked = () => {
+    if (selectedIds.length === 0) return;
+    setNotifications(prev =>
+      prev.map(n => (selectedIds.includes(n.id) ? { ...n, status: 'checked' } : n))
+    );
+    setSelectedIds([]);
+  };
+
+  const handleMarkSelectedUnchecked = () => {
+    if (selectedIds.length === 0) return;
+    setNotifications(prev =>
+      prev.map(n => (selectedIds.includes(n.id) ? { ...n, status: 'unchecked' } : n))
+    );
+    setSelectedIds([]);
+  };
+
+  return (
+    <div className="max-w-[1600px] mx-auto space-y-3 font-sans pb-10">
+      {/* Gmail-style Top Utility Toolbar */}
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 shadow-xs">
+        {/* Search Bar */}
+        <div className="flex-1 max-w-2xl relative">
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3.5 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search ref ID, bank, sender..."
+              placeholder="Search mail in payment inbox (ref ID, bank, amount, sender)..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="pl-9 pr-4 py-1.5 bg-[var(--surface)] border border-[var(--border)] rounded-lg text-xs text-[var(--text)] placeholder-[var(--text-secondary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)] w-64 shadow-2xs"
+              className="w-full pl-10 pr-9 py-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl text-xs text-[var(--text)] placeholder-[var(--text-secondary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] transition-all"
             />
-          </div>
-        </div>
-      </div>
-
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <button
-          onClick={() => setFilter('all')}
-          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-            filter === 'all'
-              ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent shadow-md'
-              : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--text-secondary)]/40'
-          }`}
-        >
-          <div className="text-[11px] font-medium opacity-80 uppercase tracking-wide">All Notifications</div>
-          <div className="text-xl font-bold font-num mt-1">{stats.all}</div>
-        </button>
-
-        <button
-          onClick={() => setFilter('unchecked')}
-          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-            filter === 'unchecked'
-              ? 'bg-amber-600 text-white border-transparent shadow-md'
-              : 'bg-[var(--surface)] border-[var(--border)] hover:border-amber-500/40'
-          }`}
-        >
-          <div className="text-[11px] font-medium opacity-80 uppercase tracking-wide">Unchecked</div>
-          <div className="text-xl font-bold font-num mt-1">{stats.unchecked}</div>
-        </button>
-
-        <button
-          onClick={() => setFilter('needs_review')}
-          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-            filter === 'needs_review'
-              ? 'bg-rose-600 text-white border-transparent shadow-md'
-              : 'bg-[var(--surface)] border-[var(--border)] hover:border-rose-500/40'
-          }`}
-        >
-          <div className="text-[11px] font-medium opacity-80 uppercase tracking-wide">Needs Review</div>
-          <div className="text-xl font-bold font-num mt-1">{stats.needsReview}</div>
-        </button>
-
-        <button
-          onClick={() => setFilter('checked')}
-          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-            filter === 'checked'
-              ? 'bg-teal-700 text-white border-transparent shadow-md'
-              : 'bg-[var(--surface)] border-[var(--border)] hover:border-teal-600/40'
-          }`}
-        >
-          <div className="text-[11px] font-medium opacity-80 uppercase tracking-wide">Checked</div>
-          <div className="text-xl font-bold font-num mt-1">{stats.checked}</div>
-        </button>
-      </div>
-
-      {/* Main Table / List Container */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xs overflow-hidden">
-        {/* Filter Bar inside table header */}
-        <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <Inbox className="w-4 h-4 text-[var(--accent)]" />
-            <span className="text-xs font-bold text-[var(--text)] uppercase tracking-wide">
-              Bank Transaction Alerts ({filteredNotifications.length})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-[var(--text-secondary)] mr-1">Filter:</span>
-            {(['all', 'unchecked', 'needs_review', 'checked'] as const).map(f => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors cursor-pointer ${
-                  filter === f
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-2xs'
-                    : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] border border-[var(--border)]'
-                }`}
-              >
-                {f.replace('_', ' ')}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Notifications Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-[var(--border)] bg-[var(--surface-sunken)]/50 text-[var(--text-secondary)] font-semibold text-[11px] uppercase tracking-wider">
-                <th className="py-2.5 px-4">Notification Source / Bank</th>
-                <th className="py-2.5 px-4">Channel</th>
-                <th className="py-2.5 px-4 text-right">Amount (BDT)</th>
-                <th className="py-2.5 px-4">Transaction / Ref ID</th>
-                <th className="py-2.5 px-4">Sender / Account</th>
-                <th className="py-2.5 px-4">Received Time</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border)]">
-              {filteredNotifications.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-xs text-[var(--text-secondary)]">
-                    No payment notifications found matching the current filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredNotifications.map(n => (
-                  <tr
-                    key={n.id}
-                    onClick={() => setSelectedNotif(n)}
-                    className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer group"
-                  >
-                    <td className="py-3 px-4 font-medium text-[var(--text)] flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                      <div>
-                        <div>{n.source}</div>
-                        {n.note && <div className="text-[10px] text-[var(--text-secondary)] font-mono">{n.note}</div>}
-                      </div>
-                    </td>
-
-                    <td className="py-3 px-4">
-                      {n.channel ? (
-                        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20">
-                          {n.channel}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-[var(--text-secondary)] italic">Bank Notification</span>
-                      )}
-                    </td>
-
-                    <td className="py-3 px-4 text-right font-bold font-num text-[var(--text)]">
-                      {n.amount_bdt !== null ? `৳${n.amount_bdt.toLocaleString()}` : '—'}
-                    </td>
-
-                    <td className="py-3 px-4 font-mono font-medium text-[var(--text)]">
-                      {n.trx_id || <span className="text-[var(--text-secondary)] italic">Unparsed</span>}
-                    </td>
-
-                    <td className="py-3 px-4 font-mono text-[var(--text-secondary)]">
-                      {n.masked_sender || '—'}
-                    </td>
-
-                    <td className="py-3 px-4 text-[var(--text-secondary)] whitespace-nowrap">
-                      {new Date(n.received_at).toLocaleString([], {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </td>
-
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      {n.status === 'checked' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30">
-                          <CheckCircle2 className="w-3 h-3" /> Checked
-                        </span>
-                      ) : n.status === 'needs_review' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
-                          <ShieldAlert className="w-3 h-3" /> Needs Review
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                          <Clock className="w-3 h-3" /> Unchecked
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={e => handleToggleChecked(n.id, e)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                            n.status === 'checked'
-                              ? 'bg-[var(--surface-hover)] text-[var(--text)] hover:bg-[var(--border)]'
-                              : 'bg-teal-600 hover:bg-teal-700 text-white shadow-2xs'
-                          }`}
-                          title={n.status === 'checked' ? 'Reopen as unchecked' : 'Mark as checked'}
-                        >
-                          {n.status === 'checked' ? 'Reopen' : 'Mark Checked'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Detail Modal / Drawer */}
-      {selectedNotif && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden animate-in zoom-in-95 duration-150">
-            <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Inbox className="w-5 h-5 text-[var(--accent)]" />
-                <h3 className="font-bold text-[var(--text)]">Notification Details</h3>
-                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-mono">
-                  DEMO
-                </span>
-              </div>
+            {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSelectedNotif(null)}
-                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer p-0.5 rounded-full"
               >
-                <X className="w-5 h-5" />
+                <X className="w-3.5 h-3.5" />
               </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 text-[10px] font-mono font-bold">
+            DEMO GATEWAY
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setNotifications([...INITIAL_DEMO_NOTIFICATIONS]);
+              setSelectedIds([]);
+            }}
+            className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+            title="Refresh inbox"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Gmail-inspired Layout: Left Sidebar + Right Main Panel (or Detail View) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+        {/* Left Mailbox Navigation Sidebar (3 Cols) */}
+        <div className="lg:col-span-3 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-2.5 space-y-1 shadow-xs">
+          <div className="px-3 py-2 text-[10px] font-bold text-[var(--text-secondary)] uppercase tracking-wider">
+            Payment Streams
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTab('primary');
+              setSelectedNotifId(null);
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              selectedTab === 'primary' && !selectedNotifId
+                ? 'bg-[color-mix(in_srgb,var(--accent)_15%,var(--surface))] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Inbox className="w-4 h-4 text-[var(--accent)]" />
+              <span>Primary Inbox</span>
             </div>
+            <span className="font-mono text-[11px] font-bold">{counts.primary}</span>
+          </button>
 
-            <div className="p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-4 text-xs">
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Notification ID</span>
-                  <span className="font-mono font-medium text-[var(--text)]">{selectedNotif.id}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTab('unchecked');
+              setSelectedNotifId(null);
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              selectedTab === 'unchecked' && !selectedNotifId
+                ? 'bg-[color-mix(in_srgb,var(--accent)_15%,var(--surface))] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Clock className="w-4 h-4 text-amber-500" />
+              <span>Unchecked</span>
+            </div>
+            {counts.unchecked > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                {counts.unchecked}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTab('needs_review');
+              setSelectedNotifId(null);
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              selectedTab === 'needs_review' && !selectedNotifId
+                ? 'bg-[color-mix(in_srgb,var(--accent)_15%,var(--surface))] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-rose-500" />
+              <span>Needs Review</span>
+            </div>
+            {counts.needs_review > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-500/20 text-rose-700 dark:text-rose-300">
+                {counts.needs_review}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTab('starred');
+              setSelectedNotifId(null);
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              selectedTab === 'starred' && !selectedNotifId
+                ? 'bg-[color-mix(in_srgb,var(--accent)_15%,var(--surface))] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
+              <span>Starred</span>
+            </div>
+            <span className="font-mono text-[11px] font-bold">{counts.starred}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTab('checked');
+              setSelectedNotifId(null);
+            }}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              selectedTab === 'checked' && !selectedNotifId
+                ? 'bg-[color-mix(in_srgb,var(--accent)_15%,var(--surface))] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-teal-600" />
+              <span>Checked / Cleared</span>
+            </div>
+            <span className="font-mono text-[11px] font-bold">{counts.checked}</span>
+          </button>
+
+          <div className="pt-3 mt-3 border-t border-[var(--border)] px-3 space-y-2">
+            <div className="text-[10px] font-bold text-[var(--text-secondary)] uppercase tracking-wider">
+              Connected Channels
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text)] py-1">
+              <span className="flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-[var(--accent)]" /> Bangla QR Gateway
+              </span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500" title="Connected" />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text)] py-1">
+              <span className="flex items-center gap-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-[var(--accent)]" /> bKash / Nagad API
+              </span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500" title="Connected" />
+            </div>
+          </div>
+        </div>
+
+        {/* Right Mailbox List or Email Detail View (9 Cols) */}
+        <div className="lg:col-span-9 bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-xs overflow-hidden">
+          {selectedNotif ? (
+            /* Gmail Email Thread Reading View */
+            <div className="divide-y divide-[var(--border)] animate-in fade-in duration-150">
+              {/* Thread Action Bar */}
+              <div className="px-4 py-3 bg-[var(--surface-sunken)] flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSelectedNotifId(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-xs font-semibold hover:bg-[var(--surface-hover)] cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Back to Inbox</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatus(selectedNotif.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer shadow-2xs ${
+                      selectedNotif.status === 'checked'
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : 'bg-teal-600 hover:bg-teal-700'
+                    }`}
+                  >
+                    {selectedNotif.status === 'checked' ? 'Mark as Unchecked' : 'Mark as Checked'}
+                  </button>
                 </div>
+              </div>
 
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Review Status</span>
-                  <span className="font-semibold capitalize text-[var(--text)]">{selectedNotif.status.replace('_', ' ')}</span>
-                </div>
+              {/* Thread Header */}
+              <div className="p-6 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-bold text-[var(--text)] tracking-tight">
+                      {selectedNotif.source}
+                    </h2>
+                    <div className="text-xs text-[var(--text-secondary)] mt-1 flex items-center gap-2">
+                      <span>From: <strong>bank-gateway@mirageerp.internal</strong></span>
+                      <span>·</span>
+                      <span>{new Date(selectedNotif.received_at).toLocaleString()}</span>
+                    </div>
+                  </div>
 
-                <div className="col-span-2">
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Bank / Source</span>
-                  <span className="font-medium text-[var(--text)]">{selectedNotif.source}</span>
-                </div>
-
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Amount Received</span>
-                  <span className="text-base font-bold font-num text-[var(--text)]">
-                    {selectedNotif.amount_bdt !== null ? `৳${selectedNotif.amount_bdt.toLocaleString()} BDT` : '—'}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Transaction / Ref ID</span>
-                  <span className="font-mono font-bold text-[var(--text)]">{selectedNotif.trx_id || 'Unparsed'}</span>
-                </div>
-
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Payment Channel</span>
-                  <span className="font-medium text-[var(--text)]">
-                    {selectedNotif.channel ? (
-                      <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20">
-                        {selectedNotif.channel}
+                  <div className="flex items-center gap-2">
+                    {selectedNotif.status === 'checked' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Checked
+                      </span>
+                    ) : selectedNotif.status === 'needs_review' ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                        <ShieldAlert className="w-3.5 h-3.5" /> Needs Review
                       </span>
                     ) : (
-                      <span className="italic text-[var(--text-secondary)]">Bank Notification (Channel Unknown)</span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                        <Clock className="w-3.5 h-3.5" /> Unchecked
+                      </span>
                     )}
-                  </span>
+                  </div>
                 </div>
 
-                <div>
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Masked Sender / Account</span>
-                  <span className="font-mono text-[var(--text)]">{selectedNotif.masked_sender || '—'}</span>
+                {/* Extracted Structured Transaction Card */}
+                <div className="p-4 rounded-xl bg-[var(--surface-sunken)] border border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <span className="text-[var(--text-secondary)] block text-[10px] uppercase font-semibold">Amount BDT</span>
+                    <span className="text-base font-bold font-num text-[var(--text)]">
+                      {selectedNotif.amount_bdt !== null ? `৳${selectedNotif.amount_bdt.toLocaleString()}` : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-secondary)] block text-[10px] uppercase font-semibold">Transaction / Ref ID</span>
+                    <span className="font-mono font-bold text-[var(--text)]">{selectedNotif.trx_id || 'Unparsed'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-secondary)] block text-[10px] uppercase font-semibold">Channel</span>
+                    <span className="font-semibold text-[var(--accent)]">{selectedNotif.channel || 'Bangla QR / Bank'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-secondary)] block text-[10px] uppercase font-semibold">Sender Account</span>
+                    <span className="font-mono text-[var(--text)]">{selectedNotif.masked_sender || '—'}</span>
+                  </div>
                 </div>
 
-                <div className="col-span-2">
-                  <span className="text-[var(--text-secondary)] block text-[11px]">Received Timestamp</span>
-                  <span className="font-mono text-[var(--text)]">{new Date(selectedNotif.received_at).toLocaleString()}</span>
+                {/* Raw Gateway Payload / Email Body */}
+                <div className="space-y-2 pt-2">
+                  <div className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wide">
+                    Raw Bank Gateway / SMS Payload
+                  </div>
+                  <div className="p-4 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl font-mono text-xs text-[var(--text)] whitespace-pre-wrap leading-relaxed">
+                    {selectedNotif.raw_payload || `NOTIFICATION ID: ${selectedNotif.id}\nSOURCE: ${selectedNotif.source}\nTIMESTAMP: ${selectedNotif.received_at}\nSTATUS: VERIFIED SECURE GATEWAY`}
+                  </div>
                 </div>
 
                 {selectedNotif.note && (
-                  <div className="col-span-2 p-3 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)]">
-                    <span className="text-[var(--text-secondary)] block text-[11px] mb-0.5">Note / Reference</span>
-                    <span className="font-mono text-xs text-[var(--text)]">{selectedNotif.note}</span>
+                  <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-xl text-xs text-blue-900 dark:text-blue-200">
+                    <strong>Reference / Order Note:</strong> {selectedNotif.note}
                   </div>
                 )}
               </div>
+            </div>
+          ) : (
+            /* Gmail Email List View */
+            <div>
+              {/* List Action Bar */}
+              <div className="px-4 py-2.5 bg-[var(--surface-sunken)] border-b border-[var(--border)] flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={filteredNotifications.length > 0 && selectedIds.length === filteredNotifications.length}
+                      onChange={e => handleSelectAll(e.target.checked)}
+                      className="rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)] w-4 h-4 cursor-pointer"
+                    />
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      {selectedIds.length > 0 ? `${selectedIds.length} selected` : 'Select All'}
+                    </span>
+                  </label>
 
-              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-800 dark:text-amber-200">
-                <strong>Demo Note:</strong> Marking as Checked is a manual review action only. It does not automatically confirm payment, clear orders, or link transactions.
+                  {selectedIds.length > 0 && (
+                    <div className="flex items-center gap-1.5 ml-2">
+                      <button
+                        type="button"
+                        onClick={handleMarkSelectedChecked}
+                        className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold cursor-pointer shadow-2xs"
+                      >
+                        Mark Checked
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleMarkSelectedUnchecked}
+                        className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[11px] font-semibold hover:bg-[var(--surface-hover)] cursor-pointer"
+                      >
+                        Mark Unchecked
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-xs text-[var(--text-secondary)] font-mono">
+                  Showing {filteredNotifications.length} of {notifications.length} alerts
+                </div>
+              </div>
+
+              {/* Email Rows Table */}
+              <div className="divide-y divide-[var(--border)]">
+                {filteredNotifications.length === 0 ? (
+                  <div className="py-16 text-center space-y-2 text-[var(--text-secondary)]">
+                    <Inbox className="w-8 h-8 mx-auto opacity-40" />
+                    <p className="text-xs font-semibold text-[var(--text)]">No payment notifications in this view</p>
+                    <p className="text-[11px]">All payment gateway messages have been processed or filtered.</p>
+                  </div>
+                ) : (
+                  filteredNotifications.map(n => {
+                    const isSelected = selectedIds.includes(n.id);
+                    const isUnchecked = n.status === 'unchecked';
+                    const isNeedsReview = n.status === 'needs_review';
+
+                    return (
+                      <div
+                        key={n.id}
+                        onClick={() => setSelectedNotifId(n.id)}
+                        className={`group px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                          isUnchecked
+                            ? 'bg-[color-mix(in_srgb,var(--surface)_50%,var(--surface-sunken))] font-semibold'
+                            : 'bg-[var(--surface)] hover:bg-[var(--surface-hover)]'
+                        } ${isSelected ? 'bg-[color-mix(in_srgb,var(--accent)_8%,var(--surface))]' : ''}`}
+                      >
+                        {/* Left: Checkbox + Star + Sender */}
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {}}
+                            onClick={e => handleToggleSelectOne(n.id, e)}
+                            className="rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)] w-4 h-4 cursor-pointer shrink-0"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={e => handleToggleStarred(n.id, e)}
+                            className="text-[var(--text-secondary)] hover:text-amber-400 cursor-pointer shrink-0 p-0.5"
+                            title={n.is_starred ? 'Starred' : 'Not starred'}
+                          >
+                            <Star
+                              className={`w-4 h-4 ${
+                                n.is_starred ? 'text-amber-400 fill-amber-400' : 'opacity-40 hover:opacity-100'
+                              }`}
+                            />
+                          </button>
+
+                          <div className="min-w-0 flex items-center gap-3 flex-1">
+                            <span className={`text-xs truncate ${isUnchecked ? 'font-bold text-[var(--text)]' : 'text-[var(--text)]'}`}>
+                              {n.source}
+                            </span>
+                            <span className="text-[11px] text-[var(--text-secondary)] truncate hidden sm:inline">
+                              {n.note || n.trx_id || 'Bangla QR / Bank Transfer'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Right: Amount + Status Badge + Date */}
+                        <div className="flex items-center gap-3 shrink-0">
+                          {n.amount_bdt !== null ? (
+                            <span className="text-xs font-mono font-bold text-[var(--text)]">
+                              ৳{n.amount_bdt.toLocaleString()}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-rose-600 font-medium">Unparsed</span>
+                          )}
+
+                          {n.status === 'checked' ? (
+                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/35 hidden md:inline-block">
+                              Checked
+                            </span>
+                          ) : n.status === 'needs_review' ? (
+                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35 hidden md:inline-block">
+                              Review
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hidden md:inline-block">
+                              Unchecked
+                            </span>
+                          )}
+
+                          <span className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-nowrap">
+                            {new Date(n.received_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={e => handleToggleStatus(n.id, e)}
+                            className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-lg hover:bg-[var(--surface-sunken)] text-[var(--text-secondary)] hover:text-[var(--text)]"
+                            title={n.status === 'checked' ? 'Mark unchecked' : 'Mark checked'}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
-
-            <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedNotif(null)}
-                className="px-3.5 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => handleToggleChecked(selectedNotif.id)}
-                className={`px-4 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer shadow-2xs ${
-                  selectedNotif.status === 'checked' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-teal-600 hover:bg-teal-700'
-                }`}
-              >
-                {selectedNotif.status === 'checked' ? 'Reopen as Unchecked' : 'Mark as Checked'}
-              </button>
-            </div>
-          </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

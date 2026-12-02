@@ -157,6 +157,7 @@ export interface Product {
   batch_tracked?: boolean;
   is_bundle: boolean;
   bundle_components?: BundleComponent[];
+  manual_verify_allowed?: boolean; // Owner-approved no-barcode manual verification at POS counter
   display_name: string; // Auto-derived: Brand + Name + Concentration + Size
   active: boolean;
   created_at: string;
@@ -764,6 +765,7 @@ export interface CompanySettings {
   invoice_note_cod?: string; // Default COD invoice note template
   invoice_note_prepaid?: string; // Default Prepaid invoice note template
   max_testers_per_order?: number; // Default 5 free testers per order
+  pos_draft_hold_minutes?: number; // Default 45 minutes draft stock hold timeout
   // How long a recently-changed selling price row stays highlighted, in hours.
   // Controls the Products-table row tint (Point 3.3). Default 48 (2 days).
   price_highlight_duration_hours?: number;
@@ -773,6 +775,112 @@ export interface CompanySettings {
   courier_base_url?: string;
   steadfast_api_key?: string;
   steadfast_secret_key?: string;
+}
+
+export type WalkInDraftStatus = 'draft' | 'sent' | 'completed' | 'cancelled' | 'expired';
+export type WalkInDraftLineRemovalReason = 'Customer declined' | 'Out of stock' | 'Other';
+
+export interface WalkInDraftItem {
+  product_id: string;
+  product_name: string;
+  sku: string;
+  barcode: string;
+  quantity: number;
+  price_type: 'retail' | 'wholesale' | 'custom';
+  unit_price: number;
+  discount_amount: number;
+  scanned_count: number;
+  verified_manually: boolean;
+  removed?: boolean;
+  removal_reason?: WalkInDraftLineRemovalReason;
+}
+
+export interface WalkInDraftMismatch {
+  id: string;
+  product_id: string;
+  product_name: string;
+  sku: string;
+  kind: 'Extra unit scanned' | 'Not in draft';
+  created_at: string;
+}
+
+export interface WalkInDraft {
+  id: string;
+  status: WalkInDraftStatus;
+  customer_name: string;
+  customer_phone: string;
+  delivery_address?: string;
+  sale_type: 'retail' | 'wholesale';
+  items: WalkInDraftItem[];
+  testers?: OrderTesterItem[];
+  mismatches: WalkInDraftMismatch[];
+  order_discount_mode?: 'fixed' | 'percent';
+  order_discount_value?: number;
+  discount_amount?: number;
+  payment_method?: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card' | 'split';
+  bank_account?: 'acc_bank' | 'acc_bank_personal';
+  split_rows?: { method: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card'; amount: number }[];
+  transaction_ref?: string;
+  created_by: string;
+  created_by_name: string;
+  hold_minutes: number;
+  extended: boolean;
+  expires_at: string;
+  completed_order_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessengerDraftItem {
+  product_id: string;
+  product_name: string;
+  quantity: number;
+  price_type: 'retail' | 'wholesale' | 'custom';
+  unit_price: number;
+  retail_price: number;
+  wholesale_price: number;
+  discount_amount: number;
+  confidence?: string;
+  candidates?: { id: string; name: string; price: number }[];
+  raw_line?: string;
+  stated_amount?: number;
+}
+
+export interface MessengerOrderDraft {
+  id: string;
+  order_type: OrderType;
+  sale_type: 'retail' | 'wholesale';
+  merchant_name?: string;
+  merchant_id?: string;
+  parcel_id?: string;
+  end_customer_name?: string;
+  customer_name: string;
+  customer_phone: string;
+  delivery_address: string;
+  fulfillment_method: FulfillmentMethod;
+  instant_delivery_provider?: InstantDeliveryProvider;
+  delivered_by_staff?: string;
+  delivery_charge: number;
+  discount_amount: number;
+  extra_expenses?: OrderExtraExpense[];
+  payment_state: 'cod' | 'prepaid';
+  prepaid_amount: number;
+  advance_method: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+  advance_account: string;
+  payment_ref?: string;
+  invoice_note_type: 'cod' | 'prepaid' | 'none';
+  invoice_note?: string;
+  packing_note?: string;
+  order_timing: OrderTiming;
+  scheduled_date?: string;
+  source_text?: string;
+  items: MessengerDraftItem[];
+  testers?: OrderTesterItem[];
+  total_estimate: number;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export type ThemePreset = 'light' | 'dark' | 'system';

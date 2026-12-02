@@ -245,7 +245,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                   setActiveField('name');
                 }}
                 placeholder="e.g. Arif Islam"
-                className={`w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border rounded-xl text-[12px] text-[var(--text)] ${
+                className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-xl text-[12px] text-[var(--text)] ${
                   errors?.customerName ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
                 }`}
               />
@@ -271,7 +271,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                   setActiveField('phone');
                 }}
                 placeholder="01XXXXXXXXX"
-                className={`w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border rounded-xl text-[12px] text-[var(--text)] font-mono tabular-nums ${
+                className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-xl text-[12px] text-[var(--text)] font-mono tabular-nums ${
                   errors?.customerPhone ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
                 }`}
               />
@@ -301,7 +301,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                 setActiveField('name');
               }}
               placeholder="e.g. Arif Islam"
-              className={`w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] ${
+              className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] ${
                 errors?.customerName ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
               }`}
             />
@@ -325,7 +325,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                 setActiveField('phone');
               }}
               placeholder="01XXXXXXXXX"
-              className={`w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] font-mono tabular-nums ${
+              className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] font-mono tabular-nums ${
                 errors?.customerPhone ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
               }`}
             />
@@ -345,7 +345,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                 value={deliveryAddress}
                 onChange={e => onDeliveryAddressChange(e.target.value)}
                 placeholder="House, Road, Area, Dhaka / District"
-                className={`w-full px-2.5 py-1.5 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] ${
+                className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] ${
                   errors?.deliveryAddress ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
                 }`}
               />

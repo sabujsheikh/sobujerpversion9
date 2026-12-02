@@ -92,6 +92,7 @@ interface ProductForm {
   heart_notes: string[];
   base_notes: string[];
   main_accords: string[];
+  manual_verify_allowed: boolean;
 }
 
 const emptyForm: ProductForm = {
@@ -117,11 +118,13 @@ const emptyForm: ProductForm = {
   heart_notes: [],
   base_notes: [],
   main_accords: [],
+  manual_verify_allowed: false,
 };
 
 export const ProductsView: React.FC = () => {
   const { products, receiveStock, setOpeningStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath } = useApp();
-  const { can } = useAuth();
+  const { currentUser, can } = useAuth();
+  const isOwner = currentUser?.tier === 1 || currentUser?.role_key === 'owner';
 
   // Normalize a product's effective wholesale rule (handles legacy rows missing
   // whistle_sale_type): 'separate' when a distinct lower wholesale price is
@@ -497,6 +500,7 @@ export const ProductsView: React.FC = () => {
         base_notes: form.base_notes,
         main_accords: form.main_accords,
         gross_weight: form.gross_weight.trim() !== '' ? Number(form.gross_weight) : undefined,
+        ...(isOwner ? { manual_verify_allowed: form.manual_verify_allowed } : {}),
         is_bundle: false,
       });
       setShowAddModal(false);
@@ -532,6 +536,7 @@ export const ProductsView: React.FC = () => {
         base_notes: form.base_notes,
         main_accords: form.main_accords,
         gross_weight: form.gross_weight.trim() !== '' ? Number(form.gross_weight) : undefined,
+        ...(isOwner ? { manual_verify_allowed: form.manual_verify_allowed } : {}),
       });
       setEditingProduct(null);
       showSuccess('Product updated successfully.');
@@ -1041,13 +1046,14 @@ export const ProductsView: React.FC = () => {
           onClose={() => setShowAddModal(false)}
           onSubmit={form => handleCreate(form)}
           canEdit={can('create_edit_products') || can('edit_product_prices')}
+          isOwner={isOwner}
           isSubmitting={isSubmitting}
         />
       )}
 
       {/* Edit Product Modal */}
       {editingProduct && !showAddModal && !showBundleModal && !showReceiveModal && !showOpeningModal && !showBulkModal && (
-        <ProductModal
+          <ProductModal
           title={`Edit: ${editingProduct.sku}`}
           form={{
             brand: editingProduct.brand,
@@ -1072,10 +1078,12 @@ export const ProductsView: React.FC = () => {
             heart_notes: editingProduct.heart_notes || [],
             base_notes: editingProduct.base_notes || [],
             main_accords: editingProduct.main_accords || [],
+            manual_verify_allowed: Boolean(editingProduct.manual_verify_allowed),
           }}
           onClose={() => setEditingProduct(null)}
           onSubmit={form => handleUpdate(editingProduct.id, form)}
           canEdit={can('create_edit_products') || can('edit_product_prices')}
+          isOwner={isOwner}
           isSubmitting={isSubmitting}
           isExisting
           onDelete={() => {
@@ -1167,10 +1175,11 @@ const ProductModal: React.FC<{
   onClose: () => void;
   onSubmit: (form: ProductForm) => void;
   canEdit: boolean;
+  isOwner?: boolean;
   isSubmitting: boolean;
   onDelete?: () => void;
   isExisting?: boolean;
-}> = ({ title, form: initialForm, onClose, onSubmit, canEdit, isSubmitting, onDelete, isExisting }) => {
+}> = ({ title, form: initialForm, onClose, onSubmit, canEdit, isOwner, isSubmitting, onDelete, isExisting }) => {
   const [form, setForm] = useState<ProductForm>(initialForm);
   const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -1387,6 +1396,27 @@ const ProductModal: React.FC<{
                 </div>
               )}
             </div>
+
+            {isOwner && (
+              <div className="border border-[var(--border)] rounded-lg p-3 bg-[var(--surface-sunken)]">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.manual_verify_allowed}
+                    onChange={e => set('manual_verify_allowed', e.target.checked)}
+                    className="mt-0.5 rounded border-[var(--border)] text-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text)]">
+                      Allow manual counter verification (no-barcode item)
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Owner approval allowing Walk-in POS counter staff to verify this product manually without scanning a barcode.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            )}
 
             {confirmMsg && <div className="px-3 py-2 rounded-lg pill-amber text-sm">{confirmMsg}</div>}
           </div>

@@ -176,7 +176,7 @@ export const TesterPickerModal: React.FC<TesterPickerModalProps> = ({
             }}
             onKeyDown={handleSearchKeyDown}
             placeholder="Search tester by fragrance name, brand, SKU or barcode..."
-            className="w-full pl-9 pr-3 py-2 text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-[var(--text)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
+            className="w-full h-[44px] sm:h-10 pl-9 pr-3 text-sm sm:text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-[var(--text)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
             autoFocus
           />
         </div>
@@ -195,16 +195,16 @@ export const TesterPickerModal: React.FC<TesterPickerModalProps> = ({
                 type="button"
                 onClick={() => handleAddTester(t)}
                 disabled={totalSelected >= maxTesters}
-                className="w-full text-left p-2.5 hover:bg-[var(--surface-hover)] flex items-center justify-between text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full min-h-[48px] text-left p-2.5 hover:bg-[var(--surface-hover)] flex items-center justify-between text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <div className="min-w-0 pr-3">
                   <div className="font-bold text-[var(--text)] truncate">{t.name}</div>
-                  <div className="text-[10px] text-[var(--text-secondary)] flex items-center gap-2 mt-0.5 font-mono">
+                  <div className="text-[11px] text-[var(--text-secondary)] flex items-center gap-2 mt-0.5 tabular-nums">
                     {t.sku && <span>SKU: {t.sku}</span>}
                     {t.brand && <span>· Brand: {t.brand}</span>}
                   </div>
                 </div>
-                <span className="shrink-0 px-2 py-1 text-[10px] font-bold rounded bg-[color-mix(in_srgb,var(--status-green)_15%,var(--surface))] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_30%,transparent)]">
+                <span className="shrink-0 px-2.5 py-1.5 text-[11px] font-bold rounded bg-[color-mix(in_srgb,var(--status-green)_15%,var(--surface))] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_30%,transparent)]">
                   + Add Tester
                 </span>
               </button>
@@ -212,12 +212,12 @@ export const TesterPickerModal: React.FC<TesterPickerModalProps> = ({
           )}
         </div>
 
-        <div className="flex justify-between items-center text-[11px] text-[var(--text-secondary)] pt-1">
+        <div className="flex flex-wrap justify-between items-center gap-2 text-[11px] text-[var(--text-secondary)] pt-1">
           <span>Free tester vials have ৳0 selling price and do not affect stock or order total</span>
           <button
             type="button"
             onClick={handleClose}
-            className="px-3 py-1 text-xs font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 text-xs font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer"
           >
             Cancel
           </button>

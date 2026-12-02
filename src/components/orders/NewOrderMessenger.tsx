@@ -25,10 +25,11 @@ import {
   Layers,
   ChevronDown,
   Gift,
+  FileText,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { Product, FulfillmentMethod, OrderType, OrderTiming, OrderExtraExpense } from '../../types';
+import { Product, FulfillmentMethod, OrderType, OrderTiming, OrderExtraExpense, MessengerOrderDraft } from '../../types';
 import { InvoiceModal } from './InvoiceModal';
 import { MerchantStickerModal } from '../packing/MerchantStickerModal';
 import { CustomerLookupInput } from '../common/CustomerLookupInput';
@@ -45,7 +46,17 @@ import { ExtraExpensesEditor } from './ExtraExpensesEditor';
 export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void }> = ({
   onOrderCreated,
 }) => {
-  const { products, parseMessenger, createOrder, setActivePath, customers, settings } = useApp();
+  const {
+    products,
+    parseMessenger,
+    createOrder,
+    setActivePath,
+    customers,
+    settings,
+    messengerDrafts = [],
+    saveMessengerDraft,
+    deleteMessengerDraft,
+  } = useApp();
   const { currentUser } = useAuth();
 
   // Search & Auto-Add Refs
@@ -56,6 +67,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   const autoAddIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const parserModalRef = useRef<HTMLDivElement>(null);
   const parserTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const skipNextNoteTemplateRef = useRef<boolean>(false);
 
   // Order Parser Modal State
   const [isParserModalOpen, setIsParserModalOpen] = useState<boolean>(false);
@@ -64,6 +76,13 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   const [parserError, setParserError] = useState<string | null>(null);
   const [parserSuccessNotice, setParserSuccessNotice] = useState<string | null>(null);
   const [sourceAuditText, setSourceAuditText] = useState<string>('');
+
+  // Drafts State
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [isDraftsModalOpen, setIsDraftsModalOpen] = useState<boolean>(false);
+  const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Form Field Validation Errors
   const [fieldErrors, setFieldErrors] = useState<{
@@ -361,11 +380,11 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   // Auto-scroll the added-products container to the latest item whenever items change
   useEffect(() => {
     if (items.length > 0 && itemsScrollContainerRef.current) {
-      itemsScrollContainerRef.current.scrollTo({
+      itemsScrollContainerRef.current.scrollTo?.({
         top: itemsScrollContainerRef.current.scrollHeight,
         behavior: 'smooth',
       });
-      lastItemRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      lastItemRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
   }, [items.length]);
 
@@ -473,6 +492,10 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
 
   // Update invoice note template when payment condition changes (only when note is active)
   useEffect(() => {
+    if (skipNextNoteTemplateRef.current) {
+      skipNextNoteTemplateRef.current = false;
+      return;
+    }
     if (invoiceNoteType === 'none') {
       setInvoiceNoteText('');
     } else if (paymentState === 'prepaid') {
@@ -640,6 +663,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
 
   const handleResetForm = () => {
     cancelAutoAdd();
+    setActiveDraftId(null);
+    setSubmitError(null);
     setParserRawText('');
     setSourceAuditText('');
     setOrderType('direct_sale');
@@ -680,6 +705,139 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     setTimeout(() => {
       searchInputRef.current?.focus();
     }, 50);
+  };
+
+  const handleSaveDraft = async () => {
+    setSubmitError(null);
+    const hasContent =
+      Boolean(customerName.trim()) ||
+      Boolean(customerPhone.trim()) ||
+      Boolean(deliveryAddress.trim()) ||
+      Boolean(parcelId.trim()) ||
+      Boolean(merchantName.trim()) ||
+      Boolean(endCustomerName.trim()) ||
+      Boolean(sourceAuditText.trim()) ||
+      Boolean(packingNote.trim()) ||
+      items.length > 0 ||
+      selectedTesters.length > 0 ||
+      extraExpenses.some(e => (Number(e.customer_fee) || 0) > 0 || e.label.trim().length > 0);
+
+    if (!hasContent) {
+      setSubmitError('Enter customer details or add items before saving a draft.');
+      return;
+    }
+
+    if (!saveMessengerDraft) {
+      setSubmitError('Draft saving is unavailable right now.');
+      return;
+    }
+
+    setIsSavingDraft(true);
+    try {
+      const saved = await saveMessengerDraft({
+        id: activeDraftId || undefined,
+        order_type: orderType,
+        sale_type: saleType,
+        merchant_name: merchantName.trim() || undefined,
+        merchant_id: merchantId.trim() || undefined,
+        parcel_id: parcelId.trim() || undefined,
+        end_customer_name: endCustomerName.trim() || undefined,
+        customer_name: customerName.trim(),
+        customer_phone: customerPhone.trim(),
+        delivery_address: deliveryAddress.trim(),
+        fulfillment_method: fulfillmentMethod,
+        instant_delivery_provider:
+          fulfillmentMethod === 'instant_delivery' ? instantDeliveryProvider : undefined,
+        delivered_by_staff: fulfillmentMethod === 'in_house' ? deliveredByStaff.trim() : undefined,
+        delivery_charge: deliveryCharge,
+        discount_amount: orderDiscount,
+        extra_expenses: extraExpenses,
+        payment_state: paymentState,
+        prepaid_amount: prepaidAmount,
+        advance_method: advanceMethod,
+        advance_account: advanceAccount,
+        payment_ref: paymentRef.trim() || undefined,
+        invoice_note_type: invoiceNoteType,
+        invoice_note: invoiceNoteType === 'none' ? undefined : invoiceNoteText,
+        packing_note: packingNote.trim() || undefined,
+        order_timing: orderTiming,
+        scheduled_date: orderTiming === 'scheduled' ? scheduledDate || undefined : undefined,
+        source_text: sourceAuditText || undefined,
+        items,
+        testers: selectedTesters.length > 0 ? selectedTesters : undefined,
+      });
+
+      handleResetForm();
+      setDraftNotice(
+        activeDraftId
+          ? `Draft ${saved.id} updated.`
+          : `Draft ${saved.id} saved. Resume it anytime from Drafts.`
+      );
+      setTimeout(() => setDraftNotice(null), 4000);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to save draft.');
+    } finally {
+      setIsSavingDraft(false);
+    }
+  };
+
+  const handleLoadDraft = (draft: MessengerOrderDraft) => {
+    cancelAutoAdd();
+    setFieldErrors({});
+    setSubmitError(null);
+    setSuccessOrder(null);
+    setActiveDraftId(draft.id);
+    setOrderType(draft.order_type || 'direct_sale');
+    setSaleType(draft.sale_type || 'retail');
+    setMerchantName(draft.merchant_name || '');
+    setMerchantId(draft.merchant_id || '');
+    setParcelId(draft.parcel_id || '');
+    setEndCustomerName(draft.end_customer_name || '');
+    setCustomerName(draft.customer_name || '');
+    setCustomerPhone(draft.customer_phone || '');
+    setDeliveryAddress(draft.delivery_address || '');
+    setFulfillmentMethod(draft.fulfillment_method || 'steadfast');
+    setInstantDeliveryProvider(draft.instant_delivery_provider || 'pathao');
+    setDeliveredByStaff(draft.delivered_by_staff || '');
+    setDeliveryCharge(draft.delivery_charge ?? 70);
+    setOrderDiscount(draft.discount_amount ?? 0);
+    setExtraExpenses(Array.isArray(draft.extra_expenses) ? draft.extra_expenses : []);
+    setPaymentState(draft.payment_state || 'cod');
+    setPrepaidAmount(draft.prepaid_amount ?? 0);
+    setAdvanceMethod(draft.advance_method || 'bkash');
+    setAdvanceAccount(draft.advance_account || 'acc_bkash');
+    setPaymentRef(draft.payment_ref || '');
+    const noteType = draft.invoice_note_type || 'none';
+    if (draft.invoice_note && noteType !== 'none') {
+      skipNextNoteTemplateRef.current = true;
+    }
+    setInvoiceNoteType(noteType);
+    setInvoiceNoteText(draft.invoice_note || '');
+    setIsNoteOpen(Boolean(draft.invoice_note && noteType !== 'none'));
+    setPackingNote(draft.packing_note || '');
+    setIsPackingNoteOpen(Boolean(draft.packing_note));
+    setOrderTiming(draft.order_timing || 'today');
+    setScheduledDate(draft.scheduled_date || '');
+    setSourceAuditText(draft.source_text || '');
+    setItems(Array.isArray(draft.items) ? draft.items : []);
+    setSelectedTesters(Array.isArray(draft.testers) ? draft.testers : []);
+    setIsDraftsModalOpen(false);
+    setDraftNotice(`Resumed draft ${draft.id}.`);
+    setTimeout(() => setDraftNotice(null), 3500);
+  };
+
+  const handleDeleteDraft = async (draftId: string) => {
+    if (!deleteMessengerDraft) return;
+    try {
+      await deleteMessengerDraft(draftId);
+      if (activeDraftId === draftId) {
+        setActiveDraftId(null);
+      }
+      setDraftNotice(`Deleted draft ${draftId}.`);
+      setTimeout(() => setDraftNotice(null), 3000);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to delete draft.');
+    }
   };
 
   const handleCopyOrderSummary = () => {
@@ -896,14 +1054,18 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         orderPayload.delivery_address = deliveryAddress.trim() || '';
       }
 
+      const draftToCleanup = activeDraftId;
       const created = await createOrder(orderPayload);
+      if (draftToCleanup && deleteMessengerDraft) {
+        await deleteMessengerDraft(draftToCleanup).catch(() => {});
+      }
       handleResetForm();
       setSuccessOrder(created);
       if (onOrderCreated) {
         onOrderCreated(created);
       }
     } catch (err: any) {
-      alert(`Error creating order: ${err.message || 'Unknown error'}`);
+      setSubmitError(`Error creating order: ${err.message || 'Unknown error'}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -975,11 +1137,11 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         </div>
       )}
 
-      {/* Temporary Success Notice from Parser */}
-      {parserSuccessNotice && (
+      {/* Temporary Success Notice from Parser or Drafts */}
+      {(parserSuccessNotice || draftNotice) && (
         <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg flex items-center gap-2 text-[11px] text-[var(--text)] animate-in fade-in">
           <CheckCircle2 className="w-3.5 h-3.5 text-[var(--status-green)] shrink-0" />
-          <span>{parserSuccessNotice}</span>
+          <span>{parserSuccessNotice || draftNotice}</span>
         </div>
       )}
 
@@ -992,10 +1154,15 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             <span className="text-[11px] font-semibold text-[var(--text)] tracking-tight">
               {orderType === 'direct_sale' ? 'Direct' : 'Dropship'} · {saleType === 'wholesale' ? 'Wholesale' : 'Retail'}
             </span>
+            {activeDraftId && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-secondary)]">
+                Draft {activeDraftId}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* === REVERSIBLE UI EXPERIMENT: Compact Order Type & Pricing Selectors === */}
           {/* Compact Order Type Selector */}
           <div className="relative inline-flex items-center">
@@ -1005,7 +1172,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 setOrderType(e.target.value as OrderType);
                 setFieldErrors({});
               }}
-              className="appearance-none bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] font-medium rounded-lg pl-2.5 pr-6 py-1 cursor-pointer transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="appearance-none h-[32px] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] font-medium rounded-lg pl-2.5 pr-6 py-0 cursor-pointer transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               title="Order Type"
             >
               <option value="direct_sale">Direct</option>
@@ -1021,7 +1188,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
               onChange={e => {
                 handleApplyOrderPricingToAllItems(e.target.value as 'retail' | 'wholesale');
               }}
-              className="appearance-none bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] font-medium rounded-lg pl-2.5 pr-6 py-1 cursor-pointer transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="appearance-none h-[32px] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] font-medium rounded-lg pl-2.5 pr-6 py-0 cursor-pointer transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               title="Pricing Mode"
             >
               <option value="retail">Retail</option>
@@ -1090,11 +1257,22 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
           </div>
           */}
 
+          {/* Saved Drafts Modal Trigger */}
+          <button
+            type="button"
+            onClick={() => setIsDraftsModalOpen(true)}
+            className="h-[32px] px-2.5 py-0 text-[11px] font-medium rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer"
+            title="View saved order drafts"
+          >
+            <FileText className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>Drafts ({messengerDrafts.length})</span>
+          </button>
+
           {/* Reset button */}
           <button
             type="button"
             onClick={handleResetForm}
-            className="px-2 py-1 text-[11px] font-medium rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] flex items-center gap-1 cursor-pointer"
+            className="h-[32px] px-2 py-0 text-[11px] font-medium rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] flex items-center gap-1 cursor-pointer"
             title="Clear all fields"
           >
             <RotateCcw className="w-3 h-3" />
@@ -1108,7 +1286,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
               setIsParserModalOpen(true);
               setParserError(null);
             }}
-            className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)] hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            className="h-[32px] px-2.5 py-0 text-[11px] font-medium rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)] hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer shadow-2xs"
           >
             <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>Order Parser</span>
@@ -1150,7 +1328,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                       if (fieldErrors.parcelId) setFieldErrors(prev => ({ ...prev, parcelId: undefined }));
                     }}
                     placeholder="e.g. ALR-78219"
-                    className={`w-full px-2 py-1 bg-[var(--surface)] border rounded-md text-[11px] text-[var(--text)] font-mono ${
+                    className={`w-full h-[34px] px-2 py-0 bg-[var(--surface)] border rounded-md text-[11px] text-[var(--text)] font-mono ${
                       fieldErrors.parcelId ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
                     }`}
                   />
@@ -1162,7 +1340,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                     value={merchantName}
                     onChange={e => setMerchantName(e.target.value)}
                     placeholder="e.g. Aroma Luxe"
-                    className="w-full px-2 py-1 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)]"
+                    className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)]"
                   />
                 </div>
                 <div>
@@ -1172,7 +1350,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                     value={merchantId}
                     onChange={e => setMerchantId(e.target.value)}
                     placeholder="e.g. MER-4409"
-                    className="w-full px-2 py-1 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)] font-mono"
+                    className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)] font-mono"
                   />
                 </div>
                 <div>
@@ -1185,7 +1363,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                       if (!customerName) setCustomerName(e.target.value);
                     }}
                     placeholder="Recipient name"
-                    className="w-full px-2 py-1 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)]"
+                    className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)]"
                   />
                 </div>
               </div>
@@ -1272,7 +1450,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                       }
                     }}
                     placeholder="Search product by name, brand, SKU or barcode to add..."
-                    className="w-full pl-9 pr-8 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[12px] text-[var(--text)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
+                    className="w-full h-[38px] pl-9 pr-8 py-0 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[12px] text-[var(--text)] placeholder:text-[var(--text-secondary)] focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
                   />
                   {catalogSearch && (
                     <button
@@ -1496,7 +1674,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                                   min="0"
                                   value={it.unit_price}
                                   onChange={e => handleUpdateItemUnitPrice(idx, Number(e.target.value) || 0)}
-                                  className="w-18 pl-4 pr-1 py-0.5 text-right font-mono tabular-nums text-[11px] bg-[var(--surface-sunken)] border border-[var(--border)] rounded focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
+                                  className="w-18 h-[28px] pl-4 pr-1 py-0 text-right font-mono tabular-nums text-[11px] bg-[var(--surface-sunken)] border border-[var(--border)] rounded focus:outline-hidden focus:ring-1 focus:ring-[var(--accent)]"
                                   title="Transaction unit price (Product master price is protected)"
                                 />
                               </div>
@@ -1525,7 +1703,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                                   )
                                 );
                               }}
-                              className="w-16 px-1 py-0.5 text-right tabular-nums font-mono bg-[var(--surface-sunken)] border border-[var(--border)] rounded text-[11px]"
+                              className="w-16 h-[28px] px-1.5 py-0 text-right tabular-nums font-mono bg-[var(--surface-sunken)] border border-[var(--border)] rounded text-[11px]"
                             />
                           </td>
 
@@ -1668,7 +1846,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                       setDeliveryCharge(70);
                     }
                   }}
-                  className="w-full px-2 py-1 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px] text-[var(--text)]"
+                  className="w-full h-[34px] px-2 py-0 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px] text-[var(--text)]"
                 >
                   <option value="steadfast">Steadfast Courier</option>
                   <option value="instant_delivery">Instant Delivery (Pathao / Rider)</option>
@@ -1715,7 +1893,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   value={deliveredByStaff}
                   onChange={e => setDeliveredByStaff(e.target.value)}
                   placeholder={currentUser?.name || 'Staff Member Name'}
-                  className="w-full px-2 py-1 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px]"
+                  className="w-full h-[34px] px-2 py-0 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px]"
                 />
               </div>
             )}
@@ -1727,7 +1905,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 <select
                   value={instantDeliveryProvider}
                   onChange={e => setInstantDeliveryProvider(e.target.value as any)}
-                  className="w-full px-2 py-1 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px]"
+                  className="w-full h-[34px] px-2 py-0 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[11px]"
                 >
                   <option value="pathao">Pathao Parcel / Express</option>
                   <option value="uber">Uber Moto / Courier</option>
@@ -1780,7 +1958,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                       value={prepaidAmount}
                       onChange={e => setPrepaidAmount(Math.max(0, Number(e.target.value) || 0))}
                       placeholder="Amount (৳)"
-                      className="w-full px-2 py-1 font-mono text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md"
+                      className="w-full h-[34px] px-2 py-0 font-mono text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md"
                     />
                   </div>
                   <div>
@@ -1794,7 +1972,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                         else if (m === 'cash') setAdvanceAccount('acc_cash');
                         else setAdvanceAccount('acc_bank');
                       }}
-                      className="w-full px-2 py-1 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px]"
+                      className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px]"
                     >
                       <option value="bkash">bKash</option>
                       <option value="nagad">Nagad</option>
@@ -1873,7 +2051,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   type="date"
                   value={scheduledDate}
                   onChange={e => setScheduledDate(e.target.value)}
-                  className="w-full px-2 py-1 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px]"
+                  className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px]"
                 />
               </div>
             )}
@@ -2205,7 +2383,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                         setPrepaidAmount(newTot);
                       }
                     }}
-                    className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md focus:border-[var(--accent)]"
+                    className="w-16 h-[30px] px-1.5 py-0 text-right font-mono tabular-nums text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md focus:border-[var(--accent)]"
                   />
                 </div>
               </div>
@@ -2228,7 +2406,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                     min="0"
                     value={orderDiscount}
                     onChange={e => setOrderDiscount(Number(e.target.value) || 0)}
-                    className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md"
+                    className="w-16 h-[30px] px-1.5 py-0 text-right font-mono tabular-nums text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-md"
                   />
                 </div>
               </div>
@@ -2271,8 +2449,15 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
               )}
             </div>
 
-            {/* Actions: Copy Summary & Confirm Order */}
+            {/* Actions: Copy Summary, Save as Draft & Confirm Order */}
             <div className="space-y-1.5 pt-1">
+              {submitError && (
+                <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--status-red)] rounded-lg flex items-start gap-1.5 text-[11px] text-[var(--status-red)]">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -2285,21 +2470,33 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleCreateOrder}
-                disabled={isSubmitting || items.length === 0}
-                className="w-full py-2 px-3 text-[12px] font-semibold rounded-lg bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 shadow-2xs"
-              >
-                {isSubmitting ? (
-                  <span>Reserving Stock & Creating...</span>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Confirm & Create Order (৳{calculatedTotal.toLocaleString()})</span>
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  disabled={isSavingDraft || isSubmitting}
+                  className="sm:col-span-5 py-2 px-3 text-[12px] font-semibold rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                  <span>{isSavingDraft ? 'Saving...' : 'Save as Draft'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCreateOrder}
+                  disabled={isSubmitting || isSavingDraft || items.length === 0}
+                  className="sm:col-span-7 py-2 px-3 text-[12px] font-semibold rounded-lg bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs"
+                >
+                  {isSubmitting ? (
+                    <span>Reserving Stock & Creating...</span>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Confirm & Create Order (৳{calculatedTotal.toLocaleString()})</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2434,6 +2631,105 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       {showStickerModal && successOrder && (
         <MerchantStickerModal order={successOrder} isOpen={showStickerModal} onClose={() => setShowStickerModal(false)} />
       )}
+
+      {/* Saved Order Drafts Modal */}
+      <Modal
+        isOpen={isDraftsModalOpen}
+        onClose={() => setIsDraftsModalOpen(false)}
+        title={`Saved Order Drafts (${messengerDrafts.length})`}
+        subtitle="Non-reserving workspace drafts. Resume to continue editing or confirm when ready."
+        size="lg"
+      >
+        {messengerDrafts.length === 0 ? (
+          <div className="py-10 text-center space-y-1.5 text-[var(--text-secondary)]">
+            <FileText className="w-7 h-7 mx-auto opacity-40" />
+            <p className="text-[12px] font-semibold text-[var(--text)]">No saved order drafts</p>
+            <p className="text-[11px]">
+              Use &ldquo;Save as Draft&rdquo; to pause an in-progress order without reserving stock.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {messengerDrafts.map(draft => {
+              const title =
+                draft.order_type === 'merchant_fulfillment'
+                  ? draft.merchant_name || draft.parcel_id || draft.end_customer_name || 'Dropship Draft'
+                  : draft.customer_name || draft.customer_phone || 'Unnamed Customer';
+              const itemSummary =
+                draft.items.length > 0
+                  ? draft.items
+                      .slice(0, 2)
+                      .map(it => `${it.product_name} × ${it.quantity}`)
+                      .join(', ') + (draft.items.length > 2 ? ` +${draft.items.length - 2} more` : '')
+                  : 'No products added yet';
+              const updatedLabel = draft.updated_at
+                ? new Date(draft.updated_at).toLocaleString('en-GB', {
+                    day: '2-digit',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '';
+
+              return (
+                <div
+                  key={draft.id}
+                  className="p-3 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-mono font-bold text-[var(--text)]">{draft.id}</span>
+                      <span className="text-[12px] font-semibold text-[var(--text)] truncate">{title}</span>
+                      {draft.customer_phone && (
+                        <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                          {draft.customer_phone}
+                        </span>
+                      )}
+                      {draft.parcel_id && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--text-secondary)]">
+                          Parcel: {draft.parcel_id}
+                        </span>
+                      )}
+                      {activeDraftId === draft.id && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent)] text-white">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] truncate">{itemSummary}</p>
+                    <p className="text-[10px] text-[var(--text-secondary)]">
+                      Saved by {draft.created_by_name}
+                      {updatedLabel ? ` · ${updatedLabel}` : ''} · Est.{' '}
+                      <strong className="font-mono text-[var(--text)]">
+                        ৳{(draft.total_estimate || 0).toLocaleString()}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleLoadDraft(draft)}
+                      className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-[var(--text)] text-[var(--surface)] hover:opacity-90 cursor-pointer"
+                    >
+                      Resume
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteDraft(draft.id)}
+                      className="p-1.5 text-[11px] rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--status-red)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                      title={`Delete draft ${draft.id}`}
+                      aria-label={`Delete draft ${draft.id}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

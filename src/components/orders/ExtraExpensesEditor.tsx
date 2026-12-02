@@ -116,8 +116,8 @@ export const ExtraExpensesEditor: React.FC<ExtraExpensesEditorProps> = ({
                 onChange={(e) =>
                   handlePresetChange(idx, e.target.value as ExtraExpensePreset)
                 }
-                className={`px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-medium ${
-                  compact ? 'text-[11px]' : 'text-xs'
+                className={`px-2 py-0 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-medium ${
+                  compact ? 'h-[32px] text-[11px]' : 'h-[36px] text-xs'
                 } ${row.preset_type === 'custom' ? 'w-32 shrink-0' : 'flex-1 min-w-0'}`}
               >
                 {EXTRA_EXPENSE_PRESETS.map((p) => (
@@ -133,8 +133,8 @@ export const ExtraExpensesEditor: React.FC<ExtraExpensesEditorProps> = ({
                   value={row.label}
                   onChange={(e) => handleUpdateRow(idx, { label: e.target.value })}
                   placeholder="Label"
-                  className={`flex-1 min-w-0 px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] ${
-                    compact ? 'text-[11px]' : 'text-xs'
+                  className={`flex-1 min-w-0 px-2 py-0 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] ${
+                    compact ? 'h-[32px] text-[11px]' : 'h-[36px] text-xs'
                   }`}
                 />
               )}
@@ -153,8 +153,8 @@ export const ExtraExpensesEditor: React.FC<ExtraExpensesEditorProps> = ({
                     })
                   }
                   placeholder="0"
-                  className={`w-full pl-5 pr-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono tabular-nums font-semibold text-[var(--text)] text-right ${
-                    compact ? 'text-[11px]' : 'text-xs'
+                  className={`w-full pl-5 pr-2 py-0 rounded-md border border-[var(--border)] bg-[var(--surface)] font-mono tabular-nums font-semibold text-[var(--text)] text-right ${
+                    compact ? 'h-[32px] text-[11px]' : 'h-[36px] text-xs'
                   }`}
                 />
               </div>
