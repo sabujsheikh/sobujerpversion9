@@ -3,24 +3,11 @@
  * Same-origin requests are automatically Bearer-authenticated by fetchAuth.
  */
 
-async function extractError(res: Response): Promise<string> {
-  const text = await res.text();
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.error === 'string') return parsed.error;
-    if (parsed && typeof parsed.message === 'string') return parsed.message;
-  } catch {
-    // Plain text fallback
-  }
-  return text || `Request failed (${res.status})`;
-}
+import { parseJsonResponse } from '../../lib/fetchAuth';
 
 async function apiJson<T = any>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
-  if (!res.ok) {
-    throw new Error(await extractError(res));
-  }
-  return res.json();
+  return parseJsonResponse<T>(res, 'HR API request failed');
 }
 
 export const hrApi = {

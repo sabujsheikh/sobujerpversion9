@@ -22,6 +22,11 @@ import {
 import { useApp } from '../../context/AppContext';
 import { Order, OrderType, OrderTiming, OrderExtraExpense } from '../../types';
 import { ExtraExpensesEditor } from './ExtraExpensesEditor';
+import {
+  getBdPhoneValidationError,
+  isValidBdPhone,
+  normalizeBdPhone,
+} from '../../lib/phone';
 
 interface EditOrderModalProps {
   order: Order | null;
@@ -179,8 +184,14 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
       return;
     }
 
-    if (!customerName.trim() || !customerPhone.trim()) {
-      setErrorMessage('Customer name and phone number are required.');
+    if (!customerName.trim()) {
+      setErrorMessage('Customer name is required.');
+      return;
+    }
+    const phoneRequired = order.channel !== 'walk-in' || orderType === 'merchant_fulfillment';
+    const phoneErr = getBdPhoneValidationError(customerPhone, { required: phoneRequired });
+    if (phoneErr) {
+      setErrorMessage(phoneErr);
       return;
     }
 
@@ -214,9 +225,10 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         customer_fee: Math.max(0, Number(ex.customer_fee) || 0),
       }));
 
+      const normalizedPhone = customerPhone.trim() ? normalizeBdPhone(customerPhone) : '';
       const payload = {
         customer_name: customerName,
-        customer_phone: customerPhone,
+        customer_phone: normalizedPhone,
         delivery_address: deliveryAddress,
         order_type: orderType,
         merchant_name: orderType === 'merchant_fulfillment' ? (merchantName.trim() || undefined) : undefined,
@@ -543,9 +555,16 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                   <Phone className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-2.5" />
                   <input
                     type="text"
-                    required
+                    required={order.channel !== 'walk-in' || orderType === 'merchant_fulfillment'}
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
+                    onBlur={() => {
+                      if (isValidBdPhone(customerPhone)) {
+                        const norm = normalizeBdPhone(customerPhone);
+                        if (norm && norm !== customerPhone) setCustomerPhone(norm);
+                      }
+                    }}
+                    placeholder="01XXXXXXXXX"
                     className="w-full pl-8 pr-3 py-2 bg-[var(--surface)] border border-[var(--border)] rounded-lg text-xs font-mono font-medium text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)]"
                   />
                 </div>

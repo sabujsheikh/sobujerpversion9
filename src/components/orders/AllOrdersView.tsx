@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Search,
   Printer,
@@ -38,6 +38,7 @@ import { ManualSaleModal } from './ManualSaleModal';
 import { generateShippingLabelPdf } from '../../lib/labelPdf';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { generateOrderSheetPdf } from '../../lib/orderSheetPdf';
+import { parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   fulfillmentLabel,
@@ -45,6 +46,7 @@ import {
   orderCodStatus,
   getRelativeTime,
   getCustomerStats,
+  buildOrdersSyncSignature,
 } from './orderHelpers';
 
 export const AllOrdersView: React.FC = () => {
@@ -68,7 +70,9 @@ export const AllOrdersView: React.FC = () => {
   const [serverPageSize, setServerPageSize] = useState(25);
   const effectivePageSize = serverPageSize === 0 ? 100000 : serverPageSize;
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [pageRefreshKey, setPageRefreshKey] = useState(0);
+  const ordersSyncKey = useMemo(() => buildOrdersSyncSignature(orders), [orders]);
 
   // Tabs for All Orders: all | delivered | dispatched | confirmed | completed
   const [activeTab, setActiveTab] = useState<'all' | 'delivered' | 'dispatched' | 'confirmed' | 'completed'>('all');
@@ -204,8 +208,9 @@ export const AllOrdersView: React.FC = () => {
     if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
     setIsLoadingOrders(true);
+    setFetchError(null);
     fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
-      .then((res) => res.json())
+      .then((res) => parseJsonResponse(res, 'Failed to load orders'))
       .then((result) => {
         if (controller.signal.aborted) return;
         setPageOrders(result.orders || []);
@@ -214,7 +219,10 @@ export const AllOrdersView: React.FC = () => {
         setServerStatusCounts(result.status_counts || {});
       })
       .catch((err) => {
-        if (err.name !== 'AbortError') console.error('Failed to fetch all orders:', err);
+        if (err.name !== 'AbortError') {
+          console.error('Failed to fetch all orders:', err);
+          setFetchError(err?.message || 'Failed to load orders.');
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setIsLoadingOrders(false);
@@ -230,6 +238,7 @@ export const AllOrdersView: React.FC = () => {
     currentPage,
     searchQuery,
     pageRefreshKey,
+    ordersSyncKey,
   ]);
 
   const isOrderBooked = (order: Order) =>
@@ -361,8 +370,8 @@ export const AllOrdersView: React.FC = () => {
   };
 
   const handleBulkPrintStickers = () => {
-    const targets = orders.filter(
-      (o) => selectedOrderIds.includes(o.id) && o.fulfillment_method === 'steadfast' && isOrderBooked(o)
+    const targets = selectedOrdersList.filter(
+      (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && isOrderBooked(o)
     );
     if (targets.length === 0) return;
     targets.forEach((target) => {
@@ -374,8 +383,8 @@ export const AllOrdersView: React.FC = () => {
   };
 
   const handleBulkPrintInvoices = () => {
-    const targets = orders.filter(
-      (o) => selectedOrderIds.includes(o.id) && o.order_type !== 'merchant_fulfillment'
+    const targets = selectedOrdersList.filter(
+      (o) => o.order_type !== 'merchant_fulfillment'
     );
     if (targets.length === 0) return;
     targets.forEach((target) => {
@@ -468,6 +477,22 @@ export const AllOrdersView: React.FC = () => {
             className="p-1 text-rose-600 hover:text-rose-800 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {fetchError && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-rose-500/10 border border-rose-500/25 text-rose-800 dark:text-rose-300 rounded-xl text-xs font-semibold">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPageRefreshKey((v) => v + 1)}
+            className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] hover:bg-rose-700 cursor-pointer"
+          >
+            Retry
           </button>
         </div>
       )}
@@ -585,8 +610,7 @@ export const AllOrdersView: React.FC = () => {
 
               <button
                 onClick={() => {
-                  const targets = orders.filter((o) => selectedOrderIds.includes(o.id));
-                  generateOrderSheetPdf(targets, courierBookings, 'Order History Summary Sheet');
+                  generateOrderSheetPdf(selectedOrdersList, courierBookings, 'Order History Summary Sheet');
                 }}
                 className="erp-btn-ghost text-xs flex items-center gap-1.5"
                 title="Print an itemized summary sheet"

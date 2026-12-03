@@ -13,6 +13,12 @@ import {
   DEFAULT_MAX_TESTERS_PER_ORDER,
   getTotalTesterQty,
 } from './TesterPicker';
+import {
+  convertBengaliDigits,
+  getBdPhoneValidationError,
+  isValidBdPhone,
+  normalizeBdPhone,
+} from '../../lib/phone';
 
 type PosViewMode = 'new' | 'drafts' | 'counter';
 type OrderDiscountMode = 'fixed' | 'percent';
@@ -62,12 +68,6 @@ const DEFAULT_HOLD_MINUTES = 45;
 
 const formatCurrency = (n: number): string =>
   `\u09F3${Math.round(n).toLocaleString('en-US')}`;
-
-const normalizePhoneDigits = (raw: string): string => raw.replace(/[\s+\-]/g, '');
-
-const isValidBdPhone = (digits: string): boolean =>
-  (digits.length === 11 && digits.startsWith('01')) ||
-  (digits.length === 13 && digits.startsWith('8801'));
 
 const formatShortDate = (iso?: string): string => {
   if (!iso) return '';
@@ -145,6 +145,7 @@ export const WalkInPOS: React.FC = () => {
     }
   });
   const [showCustSug, setShowCustSug] = useState<boolean>(false);
+  const [phoneTouched, setPhoneTouched] = useState<boolean>(false);
   const custBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [cart, setCart] = useState<CartLine[]>(() => {
@@ -552,39 +553,41 @@ export const WalkInPOS: React.FC = () => {
   const matchingCustomers = useMemo(() => {
     const q = customerName.trim().toLowerCase();
     if (!q) return [];
+    const phoneQ = normalizeBdPhone(q) || convertBengaliDigits(q).replace(/\D/g, '');
     return nonAnonCustomers
       .filter(
         (c: any) =>
           (c.name || '').toLowerCase().includes(q) ||
-          normalizePhoneDigits(c.phone || '').includes(normalizePhoneDigits(q))
+          (phoneQ.length > 0 && normalizeBdPhone(c.phone || '').includes(phoneQ))
       )
       .slice(0, 6);
   }, [nonAnonCustomers, customerName]);
 
   const matchedCustomerByPhone = useMemo(() => {
-    const digits = normalizePhoneDigits(customerPhone.trim());
-    if (!digits || !isValidBdPhone(digits)) return null;
-    const tail = digits.slice(-11);
+    if (!isValidBdPhone(customerPhone)) return null;
+    const norm = normalizeBdPhone(customerPhone);
     return (
       nonAnonCustomers.find((c: any) => {
-        const cDigits = normalizePhoneDigits(c.phone || '');
-        return cDigits === digits || cDigits.endsWith(tail);
+        const cNorm = normalizeBdPhone(c.phone || '');
+        return cNorm && cNorm === norm;
       }) || null
     );
   }, [nonAnonCustomers, customerPhone]);
 
   const phoneNoteText = useMemo(() => {
-    const digits = normalizePhoneDigits(customerPhone.trim());
-    if (!digits) return 'Blank = anonymous walk-in sale.';
-    if (!isValidBdPhone(digits)) return '';
+    const trimmed = customerPhone.trim();
+    if (!trimmed) return 'Blank = anonymous walk-in sale.';
+    if (!isValidBdPhone(trimmed)) return '';
+    const norm = normalizeBdPhone(trimmed);
+    const prefix = trimmed !== norm ? `Normalized: ${norm} · ` : '';
     if (matchedCustomerByPhone) {
       const count = matchedCustomerByPhone.order_count || 0;
       const lastDate = formatShortDate(matchedCustomerByPhone.last_order_date);
       return lastDate
-        ? `Returning customer: ${count} orders, last purchase ${lastDate}`
-        : `Returning customer: ${count} orders`;
+        ? `${prefix}Returning customer: ${count} orders, last purchase ${lastDate}`
+        : `${prefix}Returning customer: ${count} orders`;
     }
-    return 'No existing customer match';
+    return `${prefix}No existing customer match`;
   }, [customerPhone, matchedCustomerByPhone]);
 
   const liveDrafts = useMemo(
@@ -723,6 +726,7 @@ export const WalkInPOS: React.FC = () => {
     setBankAccount('acc_bank');
     setSplitRows(initialSplitRows());
     setTransactionRef('');
+    setPhoneTouched(false);
     setErrorMsg('');
     try {
       sessionStorage.removeItem('mirage_pos_cart');
@@ -775,14 +779,21 @@ export const WalkInPOS: React.FC = () => {
       showToast('Add items first');
       return;
     }
+    const phoneErr = getBdPhoneValidationError(customerPhone, { required: false });
+    if (phoneErr) {
+      setPhoneTouched(true);
+      setErrorMsg(phoneErr);
+      return;
+    }
     if (!createWalkInDraft) return;
     setErrorMsg('');
     setIsSubmitting(true);
     try {
+      const normalizedPhone = customerPhone.trim() ? normalizeBdPhone(customerPhone) : '';
       const draft = await createWalkInDraft({
         status: targetStatus,
         customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
+        customer_phone: normalizedPhone,
         delivery_address: deliveryAddress.trim() || undefined,
         sale_type: wholesaleMode ? 'wholesale' : 'retail',
         order_discount_mode: orderDiscountMode,
@@ -901,6 +912,12 @@ export const WalkInPOS: React.FC = () => {
     setErrorMsg('');
     if (view === 'new') {
       if (cart.length === 0) return;
+      const phoneErr = getBdPhoneValidationError(customerPhone, { required: false });
+      if (phoneErr) {
+        setPhoneTouched(true);
+        setErrorMsg(phoneErr);
+        return;
+      }
       if (paymentMethod === 'split' && splitSum !== roundedTotalDue) {
         setErrorMsg('Split amounts must add up to the total due.');
         return;
@@ -908,9 +925,10 @@ export const WalkInPOS: React.FC = () => {
       if (!createOrder) return;
       setIsSubmitting(true);
       try {
+        const normalizedPhone = customerPhone.trim() ? normalizeBdPhone(customerPhone) : '';
         const order = await createOrder({
           customer_name: customerName.trim(),
-          customer_phone: customerPhone.trim(),
+          customer_phone: normalizedPhone,
           delivery_address: deliveryAddress.trim() || undefined,
           channel: 'walk-in',
           fulfillment_method: 'n_a_walk_in',
@@ -1000,15 +1018,20 @@ export const WalkInPOS: React.FC = () => {
     const railPhone = isReadOnly ? counterDraft?.customer_phone || '' : customerPhone;
     const railAddress = isReadOnly ? counterDraft?.delivery_address || '' : deliveryAddress;
 
+    const railPhoneError =
+      !isReadOnly && phoneTouched && railPhone.trim()
+        ? getBdPhoneValidationError(railPhone, { required: false })
+        : null;
+
     const railPhoneNote = (() => {
-      const digits = normalizePhoneDigits(railPhone.trim());
-      if (!digits) return 'Blank = anonymous walk-in sale.';
-      if (!isValidBdPhone(digits)) return '';
+      const trimmed = railPhone.trim();
+      if (!trimmed) return 'Blank = anonymous walk-in sale.';
+      if (!isValidBdPhone(trimmed)) return '';
       if (isReadOnly) {
-        const tail = digits.slice(-11);
+        const norm = normalizeBdPhone(trimmed);
         const found = nonAnonCustomers.find((c: any) => {
-          const cd = normalizePhoneDigits(c.phone || '');
-          return cd === digits || cd.endsWith(tail);
+          const cNorm = normalizeBdPhone(c.phone || '');
+          return cNorm && cNorm === norm;
         });
         if (found) {
           const lastDate = formatShortDate(found.last_order_date);
@@ -1104,21 +1127,42 @@ export const WalkInPOS: React.FC = () => {
           </label>
           <input
             type="text"
-            inputMode="numeric"
+            inputMode="text"
             placeholder="01XXXXXXXXX (blank = anonymous walk-in)"
             value={railPhone}
             readOnly={isReadOnly}
             onChange={e => {
               if (isReadOnly) return;
-              setCustomerPhone(e.target.value);
+              const nextVal = e.target.value;
+              setCustomerPhone(nextVal);
+              if (!nextVal.trim() || isValidBdPhone(nextVal)) {
+                setPhoneTouched(false);
+              }
+              if (errorMsg) setErrorMsg('');
             }}
-            className={`h-[44px] w-full border border-[var(--border)] rounded-lg px-3 py-0 text-[14px] text-[var(--text)] tabular-nums placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1 ${
-              isReadOnly ? 'bg-[var(--surface-sunken)]' : 'bg-[var(--surface)]'
-            }`}
+            onBlur={() => {
+              if (isReadOnly) return;
+              setPhoneTouched(true);
+              if (isValidBdPhone(railPhone)) {
+                const norm = normalizeBdPhone(railPhone);
+                if (norm && norm !== railPhone) {
+                  setCustomerPhone(norm);
+                }
+              }
+            }}
+            className={`h-[44px] w-full border rounded-lg px-3 py-0 text-[14px] text-[var(--text)] tabular-nums placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1 ${
+              railPhoneError ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
+            } ${isReadOnly ? 'bg-[var(--surface-sunken)]' : 'bg-[var(--surface)]'}`}
           />
-          <div className="text-[12px] text-[var(--text-muted)] mt-1 min-h-[16px]">
-            {railPhoneNote}
-          </div>
+          {railPhoneError ? (
+            <div className="text-[12px] text-[var(--status-red)] mt-1 min-h-[16px]">
+              {railPhoneError}
+            </div>
+          ) : (
+            <div className="text-[12px] text-[var(--text-muted)] mt-1 min-h-[16px]">
+              {railPhoneNote}
+            </div>
+          )}
         </div>
 
         <details open={Boolean(railAddress)}>

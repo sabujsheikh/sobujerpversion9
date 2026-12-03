@@ -133,6 +133,42 @@ export function createApp() {
 
   app.use(express.json({ limit: '10mb' }));
 
+  // Persist MirageDB state synchronously before any successful mutating /api response completes
+  app.use('/api', (req, res, next) => {
+    const isMutation =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+    const isReadOnlyPost =
+      req.path === '/orders/parse-messenger' || req.path === '/events/ticket';
+    if (!isMutation || isReadOnlyPost) {
+      return next();
+    }
+
+    let persisted = false;
+    const flushIfSuccess = () => {
+      if (!persisted && res.statusCode < 400) {
+        persisted = true;
+        db.persistToDisk();
+      }
+    };
+
+    const origJson = res.json.bind(res);
+    const origSend = res.send.bind(res);
+    res.json = ((body?: any) => {
+      flushIfSuccess();
+      return origJson(body);
+    }) as typeof res.json;
+    res.send = ((body?: any) => {
+      flushIfSuccess();
+      return origSend(body);
+    }) as typeof res.send;
+    res.on('finish', flushIfSuccess);
+
+    next();
+  });
+
   // Resolve active authenticated user strictly from verified session token (no spoofable header or default Owner fallback)
   const getAuthenticatedUser = (req: express.Request): User | null => {
     const cachedUser = (req as any).user as User | undefined;
@@ -1707,6 +1743,43 @@ export function createApp() {
     res.json({ orders, total, page: safePage, page_size: pageSize, total_pages: totalPages, status_counts: statusCounts });
   });
 
+  // 5c. Messenger / New Order Drafts (must precede /api/orders/:id)
+  app.get('/api/orders/messenger-drafts', (req, res) => {
+    res.json(db.listMessengerDrafts());
+  });
+
+  app.get('/api/orders/messenger-drafts/:id', (req, res) => {
+    const draft = db.getMessengerDraft(req.params.id);
+    if (!draft) return res.status(404).json({ error: 'Draft not found' });
+    res.json(draft);
+  });
+
+  app.post('/api/orders/messenger-drafts', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const draft = db.saveMessengerDraft({
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('messenger_draft_updated', draft);
+      res.json(draft);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/orders/messenger-drafts/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const result = db.deleteMessengerDraft(req.params.id, actor.id, actor.name);
+      broadcastEvent('messenger_draft_updated', { id: req.params.id, deleted: true });
+      res.json(result);
+    } catch (err: any) {
+      res.status(404).json({ error: err.message });
+    }
+  });
+
   app.get('/api/orders/:id', (req, res) => {
     const order = db.orders.get(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
@@ -1853,43 +1926,6 @@ export function createApp() {
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
-    }
-  });
-
-  // 5c. Messenger / New Order Drafts
-  app.get('/api/orders/messenger-drafts', (req, res) => {
-    res.json(db.listMessengerDrafts());
-  });
-
-  app.get('/api/orders/messenger-drafts/:id', (req, res) => {
-    const draft = db.getMessengerDraft(req.params.id);
-    if (!draft) return res.status(404).json({ error: 'Draft not found' });
-    res.json(draft);
-  });
-
-  app.post('/api/orders/messenger-drafts', (req, res) => {
-    try {
-      const actor = getAuthenticatedActor(req);
-      const draft = db.saveMessengerDraft({
-        ...req.body,
-        actor_id: actor.id,
-        actor_name: actor.name,
-      });
-      broadcastEvent('messenger_draft_updated', draft);
-      res.json(draft);
-    } catch (err: any) {
-      res.status(400).json({ error: err.message });
-    }
-  });
-
-  app.delete('/api/orders/messenger-drafts/:id', (req, res) => {
-    try {
-      const actor = getAuthenticatedActor(req);
-      const result = db.deleteMessengerDraft(req.params.id, actor.id, actor.name);
-      broadcastEvent('messenger_draft_updated', { id: req.params.id, deleted: true });
-      res.json(result);
-    } catch (err: any) {
-      res.status(404).json({ error: err.message });
     }
   });
 
@@ -6333,6 +6369,20 @@ export function createApp() {
     })
   );
 
+  // Never let unmatched /api/* requests fall through to Vite/static SPA HTML fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Always return JSON for errors thrown within /api/* routes
+  app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (res.headersSent) return;
+    const status = typeof err?.status === 'number' ? err.status : 500;
+    res.status(status).json({
+      error: typeof err?.message === 'string' && err.message ? err.message : 'Internal server error',
+    });
+  });
+
   return { app, broadcastEvent };
 }
 
@@ -6359,9 +6409,19 @@ export async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Mirage ERP] Server running on http://0.0.0.0:${PORT}`);
   });
+
+  const handleShutdown = () => {
+    db.persistToDisk();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 
 const currentFilePath = fileURLToPath(import.meta.url);

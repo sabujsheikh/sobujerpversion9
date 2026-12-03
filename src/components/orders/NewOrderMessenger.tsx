@@ -42,6 +42,11 @@ import {
   getTotalTesterQty,
 } from './TesterPicker';
 import { ExtraExpensesEditor } from './ExtraExpensesEditor';
+import {
+  getBdPhoneValidationError,
+  isValidBdPhone,
+  normalizeBdPhone,
+} from '../../lib/phone';
 
 export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void }> = ({
   onOrderCreated,
@@ -479,8 +484,13 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   const reviewMismatchWarning =
     parsedStatedTotal > 0 &&
     items.some(it => it.product_id && it.confidence !== 'unmatched') &&
-    calculatedTotal !== parsedStatedTotal
-      ? `Total amount does not match the parsed message — expected ৳${calculatedTotal.toLocaleString()}, message states ৳${parsedStatedTotal.toLocaleString()}.`
+    calculatedTotal !== parsedStatedTotal &&
+    !(effectivePrepaidAmount > 0 && remainingDueAmount === parsedStatedTotal)
+      ? `Total amount does not match the parsed message — expected ${
+          effectivePrepaidAmount > 0
+            ? `৳${calculatedTotal.toLocaleString()} gross / ৳${remainingDueAmount.toLocaleString()} due`
+            : `৳${calculatedTotal.toLocaleString()}`
+        }, message states ৳${parsedStatedTotal.toLocaleString()}.`
       : null;
 
   const defaultCodTemplate =
@@ -535,14 +545,14 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     return () => window.clearTimeout(dismissTimer);
   }, [successOrder]);
 
-  const existingCustomer =
-    customerPhone.trim().length >= 10
-      ? customers.find(
-          c =>
-            c.phone === customerPhone.replace(/[^0-9]/g, '') ||
-            c.phone.endsWith(customerPhone.replace(/[^0-9]/g, '').slice(-11))
-        )
-      : null;
+  const normalizedCustomerPhone = useMemo(
+    () => normalizeBdPhone(customerPhone),
+    [customerPhone]
+  );
+
+  const existingCustomer = isValidBdPhone(customerPhone)
+    ? customers.find(c => normalizeBdPhone(c.phone || '') === normalizedCustomerPhone)
+    : null;
 
   // Order Parser execution: Parses text, applies extracted data, closes modal, and resets input
   const handleExecuteParser = async () => {
@@ -565,7 +575,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       if (res.end_customer_name) setEndCustomerName(res.end_customer_name);
 
       setCustomerName(res.customer_name || res.end_customer_name || '');
-      setCustomerPhone(res.phone || '');
+      const parsedPhoneNormalized = normalizeBdPhone(res.phone || '');
+      setCustomerPhone(isValidBdPhone(parsedPhoneNormalized) ? parsedPhoneNormalized : (res.phone || ''));
       setDeliveryAddress(res.address || '');
       const parsedFulfillment = res.fulfillment_method || 'steadfast';
       setFulfillmentMethod(parsedFulfillment);
@@ -588,22 +599,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         setTimingReason(null);
       }
 
-      // Detect payment keywords or default to prepaid for instant delivery
-      const lower = parserRawText.toLowerCase();
-      if (
-        parsedFulfillment === 'instant_delivery' ||
-        lower.includes('paid') ||
-        lower.includes('prepaid') ||
-        lower.includes('bkash paid') ||
-        lower.includes('nagad paid') ||
-        lower.includes('advance paid')
-      ) {
-        handlePaymentStateChange('prepaid');
-      } else {
-        handlePaymentStateChange('cod');
-      }
-
-      // Map parsed items
+      // Map parsed items first so we have exact newly computed gross total
       const mappedItems = (res.items || []).map((it: any) => {
         const isConfidentMatch = it.confidence === 'high' || it.confidence === 'medium';
         const matchedProd = isConfidentMatch ? products.find(p => p.id === it.matched_product_id) : null;
@@ -647,6 +643,65 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
           }))
         : [];
       setExtraExpenses(mappedExtras);
+
+      const newItemsSubtotal = mappedItems.reduce(
+        (sum: number, it: any) => sum + (it.unit_price || 0) * (it.quantity || 1),
+        0
+      );
+      const newExtraTotal = mappedExtras.reduce(
+        (sum, exp) => sum + Math.max(0, Number(exp.customer_fee) || 0),
+        0
+      );
+      const newCalculatedTotal = Math.max(
+        0,
+        newItemsSubtotal + Number(parsedDelivery || 0) + newExtraTotal - Number(orderDiscount || 0)
+      );
+
+      // Detect partial advance payment or full prepaid
+      const parsedAdvance = Number(res.advance_paid) || 0;
+      const lower = parserRawText.toLowerCase();
+      if (parsedAdvance > 0) {
+        setPaymentState('prepaid');
+        setPrepaidAmount(parsedAdvance);
+        if (res.advance_method) {
+          const m = res.advance_method as 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+          setAdvanceMethod(m);
+          if (m === 'bkash') setAdvanceAccount('acc_bkash');
+          else if (m === 'nagad') setAdvanceAccount('acc_nagad');
+          else if (m === 'cash') setAdvanceAccount('acc_cash');
+          else setAdvanceAccount('acc_bank');
+        }
+        if (res.advance_ref) {
+          setPaymentRef(res.advance_ref);
+        }
+        if (invoiceNoteType !== 'none') {
+          setInvoiceNoteType('prepaid');
+        }
+      } else if (
+        res.is_full_prepaid ||
+        parsedFulfillment === 'instant_delivery' ||
+        /\b(?:full\s*paid|paid\s*in\s*full|prepaid|bkash\s*paid|nagad\s*paid|advance\s*paid)\b/i.test(lower)
+      ) {
+        setPaymentState('prepaid');
+        setPrepaidAmount(newCalculatedTotal);
+        if (res.advance_method) {
+          const m = res.advance_method as 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+          setAdvanceMethod(m);
+          if (m === 'bkash') setAdvanceAccount('acc_bkash');
+          else if (m === 'nagad') setAdvanceAccount('acc_nagad');
+          else if (m === 'cash') setAdvanceAccount('acc_cash');
+          else setAdvanceAccount('acc_bank');
+        }
+        if (invoiceNoteType !== 'none') {
+          setInvoiceNoteType('prepaid');
+        }
+      } else {
+        setPaymentState('cod');
+        setPrepaidAmount(0);
+        if (invoiceNoteType !== 'none') {
+          setInvoiceNoteType('cod');
+        }
+      }
 
       // Close modal and reset textarea for next order
       setParserRawText('');
@@ -743,7 +798,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         parcel_id: parcelId.trim() || undefined,
         end_customer_name: endCustomerName.trim() || undefined,
         customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
+        customer_phone: isValidBdPhone(customerPhone)
+          ? normalizeBdPhone(customerPhone)
+          : customerPhone.trim(),
         delivery_address: deliveryAddress.trim(),
         fulfillment_method: fulfillmentMethod,
         instant_delivery_provider:
@@ -946,7 +1003,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     } = {};
 
     if (!customerName.trim()) errors.customerName = 'Customer name is required.';
-    if (!customerPhone.trim()) errors.customerPhone = 'Mobile number is required.';
+    const phoneErr = getBdPhoneValidationError(customerPhone, { required: true });
+    if (phoneErr) errors.customerPhone = phoneErr;
     if (orderType === 'direct_sale') {
       if (!deliveryAddress.trim()) errors.deliveryAddress = 'Delivery address is required.';
     } else {
@@ -972,10 +1030,12 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
+      setSubmitError(Object.values(errors).find(Boolean) || 'Please fill in all required fields.');
       return;
     }
 
     setFieldErrors({});
+    setSubmitError(null);
     setIsSubmitting(true);
 
     try {
@@ -1035,9 +1095,11 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         })),
       };
 
+      const canonicalPhone = normalizeBdPhone(customerPhone);
+
       if (orderType === 'direct_sale') {
         orderPayload.customer_name = customerName.trim();
-        orderPayload.customer_phone = customerPhone.trim();
+        orderPayload.customer_phone = canonicalPhone;
         orderPayload.delivery_address = deliveryAddress.trim();
         orderPayload.invoice_note_type = invoiceNoteType;
         orderPayload.invoice_note = invoiceNoteType === 'none' ? undefined : invoiceNoteText;
@@ -1050,7 +1112,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         orderPayload.merchant_name = merchantName.trim() || undefined;
         orderPayload.end_customer_name = endCustomerName.trim() || undefined;
         orderPayload.customer_name = customerName.trim();
-        orderPayload.customer_phone = customerPhone.trim();
+        orderPayload.customer_phone = canonicalPhone;
         orderPayload.delivery_address = deliveryAddress.trim() || '';
       }
 
@@ -1377,6 +1439,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
               onCustomerPhoneChange={val => {
                 setCustomerPhone(val);
                 if (fieldErrors.customerPhone) setFieldErrors(prev => ({ ...prev, customerPhone: undefined }));
+                if (submitError) setSubmitError(null);
               }}
               deliveryAddress={deliveryAddress}
               onDeliveryAddressChange={val => {

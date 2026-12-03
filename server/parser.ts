@@ -1,6 +1,12 @@
 import { db } from './db';
 import { Product } from '../src/types';
 import { GoogleGenAI } from '@google/genai';
+import {
+  convertBengaliDigits,
+  extractBdPhoneFromText,
+  isValidBdPhone,
+  normalizeBdPhone,
+} from '../src/lib/phone';
 
 export interface ParsedItemCandidate {
   raw_line: string;
@@ -29,6 +35,11 @@ export interface ParseResult {
   delivery_charge: number;
   extra_expenses?: ParsedExtraExpense[];
   extra_fee_total?: number;
+  advance_paid?: number;
+  advance_method?: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+  advance_ref?: string;
+  is_full_prepaid?: boolean;
+  payable_due?: number;
   stated_total: number;
   calculated_total: number;
   items: ParsedItemCandidate[];
@@ -276,6 +287,127 @@ function extractQuantityProductLine(line: string): { rawProd: string; quantity: 
   return null;
 }
 
+type PaymentMethodHint = 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+
+function detectPaymentMethodHint(text: string): PaymentMethodHint | undefined {
+  const lower = text.toLowerCase();
+  if (/\bbkash\b/i.test(lower)) return 'bkash';
+  if (/\bnagad\b/i.test(lower)) return 'nagad';
+  if (/\bbank\b|\btransfer\b|\bbftn\b|\bnpsb\b/i.test(lower)) return 'bank';
+  if (/\bcard\b|\bvisa\b|\bmastercard\b/i.test(lower)) return 'card';
+  if (/\bcash\b/i.test(lower)) return 'cash';
+  return undefined;
+}
+
+function extractAdvanceLine(line: string): {
+  amount: number;
+  method?: PaymentMethodHint;
+  ref?: string;
+  isFullPaid?: boolean;
+} | null {
+  const trimmed = line.trim();
+  // Full paid marker without specific partial amount
+  if (
+    /^(?:(?:bkash|nagad|rocket|upay|bank|card|cash)\s*)?(?:full\s*(?:paid|prepaid|payment)|paid\s*in\s*full|100%\s*(?:paid|prepaid))$/i.test(
+      trimmed
+    )
+  ) {
+    return {
+      amount: 0,
+      method: detectPaymentMethodHint(trimmed),
+      isFullPaid: true,
+    };
+  }
+
+  // Pattern 1: keyword first, e.g. "advanced-860 taka", "advance paid: 860 tk via bkash", "bkash - 860"
+  const prefixMatch = trimmed.match(
+    /^(?:advance(?:d)?(?:\s*(?:paid|payment|amount|money|tk|taka))?|adv(?:\s*(?:paid|amount|payment))?|prepaid(?:\s*(?:amount|payment))?|booking\s*(?:money|amount|paid)|down\s*payment|partial\s*(?:paid|payment)|already\s*paid|paid(?:\s*amount)?|deposit|(?:bkash|nagad|rocket|upay|bank|card)(?:\s*(?:advance(?:d)?|paid|payment|transfer))?)\s*(?:by|via|on|in)?\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?(?:\s*(?:by|via|on|in)?\s*(?:bkash|nagad|rocket|upay|bank|card|cash))?(?:\s*(?:trx(?:\s*id)?|txn(?:\s*id)?|ref)\s*[-:=#]?\s*([a-zA-Z0-9_-]{4,}))?$/i
+  );
+  if (prefixMatch) {
+    return {
+      amount: parseInt(prefixMatch[1], 10) || 0,
+      method: detectPaymentMethodHint(trimmed),
+      ref: prefixMatch[2] ? prefixMatch[2].trim() : undefined,
+    };
+  }
+
+  // Pattern 2: amount first, e.g. "860 taka advance", "860 tk bkash paid"
+  const suffixMatch = trimmed.match(
+    /^(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?\s*(?:advance(?:d)?(?:\s*paid)?|adv(?:\s*paid)?|prepaid|paid|deposit|(?:bkash|nagad|rocket|upay|bank)\s*(?:advance(?:d)?|paid)?)(?:\s*(?:by|via|on)?\s*(?:bkash|nagad|bank|card|cash))?$/i
+  );
+  if (suffixMatch) {
+    return {
+      amount: parseInt(suffixMatch[1], 10) || 0,
+      method: detectPaymentMethodHint(trimmed),
+    };
+  }
+
+  return null;
+}
+
+function isHeaderOrDateLine(line: string): boolean {
+  const trimmed = line.trim();
+  // Standalone dates like "18/11/26", "18-11-2026", "2026-11-18", "Date: 18/11/26"
+  if (/^(?:date\s*[-:=]\s*)?(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}[./-]\d{1,2}[./-]\d{1,2})$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^(?:date\s*[-:=]\s*)?\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s,]+\d{2,4}$/i.test(trimmed)) {
+    return true;
+  }
+  // Confirm / Order serial headers like "Confirm:9", "order confirm :3", "Order #12"
+  if (/^(?:order\s*)?confirm(?:ed|ation)?(?:\s*order)?(?:\s*(?:no\.?|#))?\s*[-:=#]*\s*\d*$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^(?:order|sl|serial)\s*(?:no\.?|#|:|-)?\s*\d+$/i.test(trimmed)) {
+    return true;
+  }
+  // Visual separator lines
+  if (/^[-_=*~.\s]{3,}$/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function looksLikeAddressLine(line: string): boolean {
+  const lower = line.toLowerCase();
+  // Multiple comma-separated parts or slash house numbers like "308/ 1"
+  if ((line.includes(',') && line.length > 18) || /\b\d+\s*\/\s*\d+\b/.test(line)) {
+    return true;
+  }
+  return /\b(?:house|h\s*[-#:]?\s*\d|road|rd\s*[-#:]?\s*\d|flat|floor|lift|sector|sec|block|blk|lane|plot|avenue|ave|building|bldg|tower|castle|plaza|complex|market|gate|opposite|near|beside|behind|masjid|mosque|school|college|hospital|hotel|bazar|bazaar|village|post|thana|upazila|district|dhaka|chattogram|chittagong|sylhet|rajshahi|khulna|barishal|rangpur|mymensingh|cumilla|comilla|gazipur|narayanganj|savar|mirpur|dhanmondi|banani|gulshan|uttara|mohammadpur|bashundhara|badda|rampura|khilgaon|motijheel|farmgate|baridhara)\b/i.test(
+    lower
+  );
+}
+
+function cleanAddressSegment(segment: string): string {
+  return segment.replace(/[\s,]+$/, '').replace(/^[\s,]+/, '').trim();
+}
+
+function buildTotalMismatch(
+  calculatedTotal: number,
+  statedTotal: number,
+  advancePaid: number
+): { total_mismatch: boolean; total_mismatch_message?: string; payable_due: number } {
+  const payableDue = Math.max(0, calculatedTotal - advancePaid);
+  if (statedTotal <= 0) {
+    return { total_mismatch: false, payable_due: payableDue };
+  }
+  const matchesGross = calculatedTotal === statedTotal;
+  const matchesPayableDue = advancePaid > 0 && payableDue === statedTotal;
+  if (matchesGross || matchesPayableDue) {
+    return { total_mismatch: false, payable_due: payableDue };
+  }
+  const expectedText =
+    advancePaid > 0
+      ? `৳${calculatedTotal} gross / ৳${payableDue} due after advance`
+      : `৳${calculatedTotal}`;
+  return {
+    total_mismatch: true,
+    total_mismatch_message: `Total amount does not match the calculated amount — expected ${expectedText}, message states ৳${statedTotal}.`,
+    payable_due: payableDue,
+  };
+}
+
 export async function parseMessengerOrder(rawText: string): Promise<ParseResult> {
   const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -298,27 +430,38 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
 
   let customerName = '';
   let phone = '';
-  const addressParts: string[] = [];
+  const explicitAddressParts: string[] = [];
+  const textCandidates: { text: string; beforePhone: boolean }[] = [];
   let deliveryCharge = (fulfillmentMethod === 'instant_delivery' || fulfillmentMethod === 'self_pickup') ? 0 : 70;
   let deliveryChargeExplicit = false;
   let statedTotal = 0;
+  let advancePaid = 0;
+  let advanceMethod: PaymentMethodHint | undefined;
+  let advanceRef: string | undefined;
+  let isFullPrepaid = false;
   const parsedExtraExpenses: ParsedExtraExpense[] = [];
   const parsedItemLines: { line: string; rawProd: string; amount: number; quantity?: number }[] = [];
 
   // Regex patterns
-  const phoneRegex = /(?:\+?880|0)1[3-9]\d{8}/;
-  const deliveryRegex = /(?:deliv(?:e|a)ry|delivery\s*charge|dc)\s*[-:=]?\s*(\d+)/i;
-  const totalRegex = /(?:total|grand\s*total|sum)\s*[-:=]?\s*(\d+)/i;
-  const giftWrapWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(gift\s*wrap(?:ping)?|wrapping(?:\s*(?:fee|charge|cost))?|gift\s*pack(?:aging)?)\s*[-:=]?\s*(\d+)\s*(?:taka|tk|bdt)?$/i;
-  const specialPkgWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(special\s*pack(?:aging)?|gift\s*box|premium\s*box|box\s*(?:fee|charge))\s*[-:=]?\s*(\d+)\s*(?:taka|tk|bdt)?$/i;
-  const rushFeeWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(rush\s*(?:fee|charge|delivery)|urgent\s*(?:fee|charge|delivery)|express\s*(?:fee|charge))\s*[-:=]?\s*(\d+)\s*(?:taka|tk|bdt)?$/i;
-  const otherExpenseWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(other\s*(?:expense|charge|fee)|extra\s*(?:expense|charge|fee)|service\s*(?:charge|fee))\s*[-:=]?\s*(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const deliveryRegex = /^(?:(?:deliv(?:e|a)ry|dealiv(?:e|a)ry|dlv|courier|shipping)(?:\s*(?:charge|fee|cost))?|dc)\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const freeDeliveryRegex = /^(?:free\s*(?:deliv(?:e|a)ry|dealiv(?:e|a)ry|shipping)|(?:deliv(?:e|a)ry|dealiv(?:e|a)ry|dc)(?:\s*(?:charge|fee))?\s*[-:=]?\s*(?:free|0\s*(?:taka|tk|bdt)?))$/i;
+  const totalRegex = /^(?:grand\s*total|net\s*total|due\s*total|total\s*due|cod(?:\s*amount)?|remaining(?:\s*due)?|payable(?:\s*amount)?|total|sum)\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const subtotalRegex = /^sub\s*[- ]?total\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const giftWrapWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(gift\s*wrap(?:ping)?|wrapping(?:\s*(?:fee|charge|cost))?|gift\s*pack(?:aging)?)\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const specialPkgWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(special\s*pack(?:aging)?|gift\s*box|premium\s*box|box\s*(?:fee|charge))\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const rushFeeWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(rush\s*(?:fee|charge|delivery)|urgent\s*(?:fee|charge|delivery)|express\s*(?:fee|charge))\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
+  const otherExpenseWithAmtRegex = /^(?:(?:please\s+)?(?:add\s+)?)?(other\s*(?:expense|charge|fee)|extra\s*(?:expense|charge|fee)|service\s*(?:charge|fee))\s*[-:=]?\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(?:taka|tk|bdt)?$/i;
   const standaloneExtraRequestRegex = /^(?:please\s+)?(?:add\s+|do\s+)?(gift\s*wrap(?:ping)?|special\s*pack(?:aging)?|gift\s*box|rush\s*(?:fee|delivery))\s*(?:needed|required|please)?$/i;
 
   let phoneFound = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+
+    // Skip date stamps, confirm headers, and divider lines cleanly
+    if (isHeaderOrDateLine(line)) {
+      continue;
+    }
 
     // Check Dropship / Merchant Fulfillment indicator line
     if (/^(?:merchant\s*fulfillment|dropship(?:\s*order)?|reseller\s*order)$/i.test(line)) {
@@ -356,6 +499,21 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
       endCustomerName = endCustomerMatch[1].trim();
       customerName = endCustomerName;
       orderType = 'merchant_fulfillment';
+      continue;
+    }
+
+    // Check explicit Customer Name label
+    const explicitNameMatch = line.match(/^(?:customer\s*name|cust\s*name|name|customer)\s*[-:=]\s*(.+)$/i);
+    if (explicitNameMatch) {
+      customerName = explicitNameMatch[1].trim();
+      continue;
+    }
+
+    // Check explicit Address label
+    const explicitAddressMatch = line.match(/^(?:delivery\s*address|shipping\s*address|full\s*address|address|addr)\s*[-:=]\s*(.+)$/i);
+    if (explicitAddressMatch) {
+      const cleanedAddr = cleanAddressSegment(explicitAddressMatch[1]);
+      if (cleanedAddr) explicitAddressParts.push(cleanedAddr);
       continue;
     }
 
@@ -428,11 +586,39 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
       continue;
     }
 
-    // Check delivery charge
+    // Check delivery charge (including free delivery)
+    if (freeDeliveryRegex.test(line)) {
+      deliveryCharge = 0;
+      deliveryChargeExplicit = true;
+      continue;
+    }
     const delivMatch = line.match(deliveryRegex);
     if (delivMatch) {
       deliveryCharge = parseInt(delivMatch[1], 10);
       deliveryChargeExplicit = true;
+      continue;
+    }
+
+    // Check advance / prepaid payment lines BEFORE product matching!
+    const advMatch = extractAdvanceLine(line);
+    if (advMatch) {
+      if (advMatch.amount > 0) {
+        advancePaid += advMatch.amount;
+      }
+      if (advMatch.isFullPaid) {
+        isFullPrepaid = true;
+      }
+      if (advMatch.method && !advanceMethod) {
+        advanceMethod = advMatch.method;
+      }
+      if (advMatch.ref && !advanceRef) {
+        advanceRef = advMatch.ref;
+      }
+      continue;
+    }
+
+    // Ignore Subtotal lines as total overrides (wait for Grand Total / Total)
+    if (subtotalRegex.test(line)) {
       continue;
     }
 
@@ -443,44 +629,50 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
       continue;
     }
 
-    // Check phone
-    const phoneMatch = line.match(phoneRegex);
-    if (phoneMatch && !phoneFound) {
-      phone = phoneMatch[0];
-      phoneFound = true;
-      continue;
+    // Check phone (standalone or labeled; supports +880/880/00880, redundant 0, dots, parens, spaces, hyphens, Bengali digits)
+    if (!phoneFound) {
+      const explicitPhoneLabelMatch = line.match(/^(?:phone|mobile|cell|contact|mob|phn|tel|number)\s*[-:=]\s*(.+)$/i);
+      const extractedPhone = extractBdPhoneFromText(explicitPhoneLabelMatch ? explicitPhoneLabelMatch[1] : line);
+      if (extractedPhone) {
+        phone = extractedPhone;
+        phoneFound = true;
+        continue;
+      }
+      if (explicitPhoneLabelMatch) {
+        const rawLabeled = convertBengaliDigits(explicitPhoneLabelMatch[1]).trim();
+        if (rawLabeled) {
+          phone = normalizeBdPhone(rawLabeled) || rawLabeled;
+          phoneFound = true;
+          continue;
+        }
+      }
     }
 
-    // Check if line is "Confirm: X" or headers
-    if (/^confirm\s*:\s*\d+/i.test(line) || /^order\s*#?\d+/i.test(line)) {
-      continue;
-    }
-
-    // Check product line with amount e.g. "karus gold-2750 taka" or "Dunescape: 3400"
-    const prodLineMatch = line.match(/^([a-zA-Z0-9\s\.\,\'\(\)\-]+?)\s*[-:=]\s*(\d+)\s*(?:taka|tk|bdt)?$/i);
+    // Check product line with amount e.g. "karus gold-2750 taka" or "Blue by Ahmed-2300 taka"
+    const prodLineMatch = line.match(
+      /^([a-zA-Z0-9\s\.\,\'\(\)\-&\/]+?)\s*[-:=]\s*(?:(?:tk\.?|bdt|৳)\s*)?(\d+)\s*(taka|tk|bdt)?$/i
+    );
     if (prodLineMatch) {
       const pName = prodLineMatch[1].trim();
       const amt = parseInt(prodLineMatch[2], 10);
-      if (pName && amt > 100) {
+      const hasCurrency = Boolean(prodLineMatch[3]) || /(?:tk\.?|bdt|৳)/i.test(line);
+      // Avoid confusing address postal codes (e.g. "Mirpur 10, Dhaka - 1216") with product prices
+      const isAddressPostal = !hasCurrency && looksLikeAddressLine(pName);
+      if (pName && amt > 100 && !isAddressPostal) {
         parsedItemLines.push({ line, rawProd: pName, amount: amt });
         continue;
       }
     }
 
-    // Quantity-style Messenger lines, e.g. "CDNIM EDP 100ML 1 pcs"
-    // or "2x CDNIM EDT". The catalog matcher remains authoritative for the
-    // product assignment; this only extracts the product text and quantity.
+    // Quantity-style Messenger lines, e.g. "CDNIM EDP 100ML 1 pcs" or "2x CDNIM EDT".
     const quantityLine = extractQuantityProductLine(line);
     if (quantityLine && quantityLine.rawProd) {
       parsedItemLines.push({ line, rawProd: quantityLine.rawProd, amount: 0, quantity: quantityLine.quantity });
       continue;
     }
 
-    // Some confirmations contain only a catalog-recognizable product line,
-    // such as "CDNIM EDP", without price or an explicit quantity. Preserve it
-    // as one unit when the existing catalog matcher is confident; unknown
-    // lines continue through the normal customer/address fallback.
-    if (/[a-z]/i.test(line) && !/\d{4,}/.test(line)) {
+    // Catalog-recognizable product line without price/quantity
+    if (/[a-z]/i.test(line) && !/\d{4,}/.test(line) && !looksLikeAddressLine(line)) {
       const catalogMatch = matchProduct(line, 0);
       if (catalogMatch.confidence === 'high' || catalogMatch.confidence === 'ambiguous') {
         parsedItemLines.push({ line, rawProd: line, amount: 0 });
@@ -488,13 +680,41 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
       }
     }
 
-    // Otherwise before phone is name, after phone is address
-    if (!phoneFound && !customerName && line.length < 50 && !/\d{4,}/.test(line)) {
-      customerName = line.replace(/^(name|customer)\s*[-:]\s*/i, '').trim();
-    } else if (phoneFound && !line.toLowerCase().includes('total') && !line.toLowerCase().includes('charge')) {
-      addressParts.push(line);
+    // Remaining descriptive lines: collect for Customer Name / Delivery Address classification
+    const cleanedLine = cleanAddressSegment(line);
+    if (cleanedLine) {
+      textCandidates.push({ text: cleanedLine, beforePhone: !phoneFound });
     }
   }
+
+  // Classify unlabeled text candidates into Customer Name + Address (preserving pre-phone addresses!)
+  const usedAsName = new Set<number>();
+  if (!customerName) {
+    // 1. Prefer a pre-phone line that does not look like a street/house address
+    const prePhoneNameIdx = textCandidates.findIndex(
+      (c) => c.beforePhone && !looksLikeAddressLine(c.text) && c.text.length < 60 && !/\d{4,}/.test(c.text)
+    );
+    if (prePhoneNameIdx >= 0) {
+      customerName = textCandidates[prePhoneNameIdx].text;
+      usedAsName.add(prePhoneNameIdx);
+    } else {
+      // 2. Fallback: first short pre-phone candidate (if not clearly an address)
+      const fallbackIdx = textCandidates.findIndex(
+        (c) => c.beforePhone && !looksLikeAddressLine(c.text) && c.text.length < 60
+      );
+      if (fallbackIdx >= 0) {
+        customerName = textCandidates[fallbackIdx].text;
+        usedAsName.add(fallbackIdx);
+      }
+    }
+  }
+
+  const addressParts: string[] = [...explicitAddressParts];
+  textCandidates.forEach((cand, idx) => {
+    if (usedAsName.has(idx)) return;
+    if (/^total\b|^delivery\b|^charge\b/i.test(cand.text)) return;
+    addressParts.push(cand.text);
+  });
 
   // Cross check dropship keywords in entire text
   if (/\b(?:dropship|merchant fulfillment|reseller order)\b/i.test(rawText)) {
@@ -512,8 +732,16 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
     }
   }
 
-  // If rule-based extracted at least phone or items or merchant info or extra expenses, assemble
-  if (phone || parsedItemLines.length > 0 || parsedExtraExpenses.length > 0 || merchantName || merchantId || parcelId) {
+  const shouldUseRuleBased =
+    Boolean(phone) ||
+    parsedItemLines.length > 0 ||
+    parsedExtraExpenses.length > 0 ||
+    Boolean(merchantName) ||
+    Boolean(merchantId) ||
+    Boolean(parcelId) ||
+    advancePaid > 0;
+
+  if (shouldUseRuleBased) {
     const items: ParsedItemCandidate[] = parsedItemLines.map(pl => {
       const match = matchProduct(pl.rawProd, pl.amount);
       return {
@@ -533,11 +761,7 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
     const itemSubtotal = items.reduce((sum, it) => sum + (it.unit_price * it.quantity), 0);
     const extraFeeTotal = parsedExtraExpenses.reduce((sum, ex) => sum + (ex.customer_fee || 0), 0);
     const calculatedTotal = itemSubtotal + deliveryCharge + extraFeeTotal;
-
-    const totalMismatch = statedTotal > 0 && calculatedTotal !== statedTotal;
-    const totalMismatchMessage = totalMismatch
-      ? `Total amount does not match the calculated amount — expected ৳${calculatedTotal}, message states ৳${statedTotal}.`
-      : undefined;
+    const mismatchInfo = buildTotalMismatch(calculatedTotal, statedTotal, advancePaid);
 
     const timing = detectOrderTiming(rawText, items);
 
@@ -548,11 +772,16 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
       delivery_charge: deliveryCharge,
       extra_expenses: parsedExtraExpenses,
       extra_fee_total: extraFeeTotal,
+      advance_paid: advancePaid > 0 ? advancePaid : undefined,
+      advance_method: advanceMethod,
+      advance_ref: advanceRef,
+      is_full_prepaid: isFullPrepaid || (advancePaid > 0 && calculatedTotal > 0 && advancePaid >= calculatedTotal) || undefined,
+      payable_due: mismatchInfo.payable_due,
       stated_total: statedTotal || calculatedTotal,
       calculated_total: calculatedTotal,
       items,
-      total_mismatch: totalMismatch,
-      total_mismatch_message: totalMismatchMessage,
+      total_mismatch: mismatchInfo.total_mismatch,
+      total_mismatch_message: mismatchInfo.total_mismatch_message,
       raw_text: rawText,
       parser_used: 'rule_based',
       fulfillment_method: fulfillmentMethod,
@@ -572,7 +801,7 @@ export async function parseMessengerOrder(rawText: string): Promise<ParseResult>
   if (process.env.GEMINI_API_KEY) {
     try {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const prompt = `You are an order parser for a perfume store in Bangladesh.
+      const prompt = `You are an order parser for Mirage Perfumes in Bangladesh.
 Extract the customer order from this Messenger text into strict JSON format:
 {
   "order_type": "direct_sale" or "merchant_fulfillment",
@@ -584,6 +813,9 @@ Extract the customer order from this Messenger text into strict JSON format:
   "phone": "string",
   "address": "string",
   "delivery_charge": number,
+  "advance_paid": number,
+  "advance_method": "bkash" or "nagad" or "bank" or "card" or "cash" or null,
+  "full_prepaid": boolean,
   "extra_expenses": [
     { "preset_type": "gift_wrapping" or "special_packaging" or "rush_fee" or "custom", "label": "string", "customer_fee": number }
   ],
@@ -599,10 +831,14 @@ Extract the customer order from this Messenger text into strict JSON format:
 }
 
 Instructions:
+- Top lines like dates ("18/11/26") or confirmation numbers ("Confirm: 9", "order confirm :3") are headers, NEVER customer_name.
+- Customer name and address frequently appear BEFORE the mobile number (e.g. name on one line, street address on next line, then phone). Do not omit pre-phone address lines.
+- Lines like "advanced-860 taka", "advance 500", "bkash paid 1000", "paid 500", "booking money 500" are ADVANCE PAYMENTS ("advance_paid"), NEVER perfume items in "items".
+- If "full paid" / "paid in full" appears without a number, set "full_prepaid": true.
+- In Bangladesh Messenger orders, when an advance is paid, "Total" may state the remaining COD due (products + delivery - advance_paid) or the gross total. Return whatever number is written as "stated_total".
 - If this order is from an external reseller/merchant or dropship (contains merchant name, merchant ID, parcel ID, or dropship markers), set order_type to "merchant_fulfillment".
 - For merchant fulfillment orders, extract merchant_name, merchant_id, parcel_id, and end_customer_name when identifiable.
-- NEVER invent missing information. If any optional field is absent, set it to null. Partial information is normal.
-- If it is a normal retail sale, set order_type to "direct_sale".
+- NEVER invent missing information. If any optional field is absent, set it to null (or 0 for advance_paid).
 - Detect extra service charges such as gift wrapping ("gift_wrapping"), special packaging / gift box ("special_packaging"), rush/urgent delivery fee ("rush_fee"), or other service fees ("custom") in "extra_expenses" instead of treating them as perfume items.
 - Detect Instant Delivery, Pathao, or Uber wording as fulfillment_method "instant_delivery" and identify the provider when present. Detect self-pickup or in-house delivery when explicitly stated. Otherwise use "steadfast".
 - Order Timing: Default to "today". If customer requests delivery on a future date/time, set order_timing to "scheduled" and provide "scheduled_date" (in YYYY-MM-DD format). If the message indicates a pre-order, advance booking, or awaiting stock arrival, set order_timing to "pre_order".
@@ -622,21 +858,23 @@ Respond with raw JSON only.`;
       const cleanJson = responseText.replace(/```(?:json)?/g, '').trim();
       const parsed = JSON.parse(cleanJson);
 
-      const items: ParsedItemCandidate[] = (parsed.items || []).map((it: any) => {
-        const match = matchProduct(it.raw_name, it.stated_amount || 0);
-        return {
-          raw_line: `${it.raw_name} - ${it.stated_amount || ''}`,
-          raw_product_name: it.raw_name,
-          matched_product_id: match.matched_product?.id,
-          matched_product: match.matched_product,
-          product_name: match.matched_product ? match.matched_product.display_name : it.raw_name,
-          stated_amount: it.stated_amount || match.unit_price,
-          unit_price: match.unit_price,
-          quantity: it.quantity || match.quantity,
-          confidence: match.confidence,
-          candidates: match.candidates,
-        };
-      });
+      const items: ParsedItemCandidate[] = (parsed.items || [])
+        .filter((it: any) => it && it.raw_name && !extractAdvanceLine(String(it.raw_name)))
+        .map((it: any) => {
+          const match = matchProduct(it.raw_name, it.stated_amount || 0);
+          return {
+            raw_line: `${it.raw_name} - ${it.stated_amount || ''}`,
+            raw_product_name: it.raw_name,
+            matched_product_id: match.matched_product?.id,
+            matched_product: match.matched_product,
+            product_name: match.matched_product ? match.matched_product.display_name : it.raw_name,
+            stated_amount: it.stated_amount || match.unit_price,
+            unit_price: match.unit_price,
+            quantity: it.quantity || match.quantity,
+            confidence: match.confidence,
+            candidates: match.candidates,
+          };
+        });
 
       const aiOrderType = (parsed.order_type === 'merchant_fulfillment' || parsed.merchant_name || parsed.merchant_id || parsed.parcel_id)
         ? 'merchant_fulfillment'
@@ -672,8 +910,11 @@ Respond with raw JSON only.`;
       const extraFeeTotal = aiExtraExpenses.reduce((sum, ex) => sum + ex.customer_fee, 0);
       const itemSubtotal = items.reduce((sum, it) => sum + (it.unit_price * it.quantity), 0);
       const calculatedTotal = itemSubtotal + delivCharge + extraFeeTotal;
-      const statedTot = parsed.stated_total || calculatedTotal;
-      const totalMismatch = statedTot > 0 && calculatedTotal !== statedTot;
+      const aiAdvancePaid = Math.max(0, Number(parsed.advance_paid) || advancePaid || 0);
+      const aiAdvanceMethod = parsed.advance_method || advanceMethod;
+      const aiFullPrepaid = Boolean(parsed.full_prepaid) || isFullPrepaid || (aiAdvancePaid > 0 && calculatedTotal > 0 && aiAdvancePaid >= calculatedTotal);
+      const statedTot = parsed.stated_total || statedTotal || calculatedTotal;
+      const mismatchInfo = buildTotalMismatch(calculatedTotal, statedTot, aiAdvancePaid);
 
       const ruleTiming = detectOrderTiming(rawText, items);
       const aiTiming = (parsed.order_timing === 'scheduled' || parsed.order_timing === 'pre_order' || parsed.order_timing === 'today')
@@ -683,20 +924,29 @@ Respond with raw JSON only.`;
       const finalScheduledDate = parsed.scheduled_date || ruleTiming.scheduled_date;
       const finalTimingReason = parsed.timing_reason || ruleTiming.timing_reason;
 
+      const rawAiPhone = parsed.phone ? convertBengaliDigits(String(parsed.phone)).trim() : '';
+      const normAiPhone = rawAiPhone ? normalizeBdPhone(rawAiPhone) : '';
+      const parsedPhone = isValidBdPhone(normAiPhone)
+        ? normAiPhone
+        : (extractBdPhoneFromText(rawAiPhone) || rawAiPhone || phone);
+
       return {
-        customer_name: parsed.customer_name || aiEndCustName || 'Valued Customer',
-        phone: parsed.phone || '',
-        address: parsed.address || '',
+        customer_name: parsed.customer_name || aiEndCustName || customerName || 'Valued Customer',
+        phone: parsedPhone || '',
+        address: parsed.address || addressParts.join(', ') || '',
         delivery_charge: delivCharge,
         extra_expenses: aiExtraExpenses,
         extra_fee_total: extraFeeTotal,
+        advance_paid: aiAdvancePaid > 0 ? aiAdvancePaid : undefined,
+        advance_method: aiAdvanceMethod,
+        advance_ref: advanceRef,
+        is_full_prepaid: aiFullPrepaid || undefined,
+        payable_due: mismatchInfo.payable_due,
         stated_total: statedTot,
         calculated_total: calculatedTotal,
         items,
-        total_mismatch: totalMismatch,
-        total_mismatch_message: totalMismatch
-          ? `Total amount does not match the calculated amount — expected ৳${calculatedTotal}, message states ৳${statedTot}.`
-          : undefined,
+        total_mismatch: mismatchInfo.total_mismatch,
+        total_mismatch_message: mismatchInfo.total_mismatch_message,
         raw_text: rawText,
         parser_used: 'gemini_ai',
         fulfillment_method: aiFulfillmentMethod,
@@ -718,12 +968,17 @@ Respond with raw JSON only.`;
   // Raw manual entry fallback
   return {
     customer_name: customerName || endCustomerName || '',
-    phone: '',
-    address: '',
-    delivery_charge: 70,
-    extra_expenses: [],
-    extra_fee_total: 0,
-    stated_total: 0,
+    phone: phone || '',
+    address: addressParts.join(', ') || '',
+    delivery_charge: deliveryChargeExplicit ? deliveryCharge : 70,
+    extra_expenses: parsedExtraExpenses,
+    extra_fee_total: parsedExtraExpenses.reduce((sum, ex) => sum + (ex.customer_fee || 0), 0),
+    advance_paid: advancePaid > 0 ? advancePaid : undefined,
+    advance_method: advanceMethod,
+    advance_ref: advanceRef,
+    is_full_prepaid: isFullPrepaid || undefined,
+    payable_due: 0,
+    stated_total: statedTotal || 0,
     calculated_total: 0,
     items: [],
     total_mismatch: false,

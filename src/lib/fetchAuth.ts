@@ -117,3 +117,64 @@ export function installFetchAuthInterceptor(): void {
   window.fetch = createAuthFetchWrapper(originalFetch, target);
   target[INTERCEPTOR_MARKER] = true;
 }
+
+function isLikelyHtmlPayload(text: string, contentType: string | null): boolean {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  const trimmed = text.trimStart().slice(0, 32).toLowerCase();
+  return trimmed.startsWith('<!doctype') || trimmed.startsWith('<html');
+}
+
+export async function parseJsonResponse<T = any>(
+  res: Response,
+  fallbackError = 'Request failed'
+): Promise<T> {
+  const text = await res.text();
+  const contentType = res.headers?.get?.('content-type') || null;
+  const isHtml = isLikelyHtmlPayload(text, contentType);
+
+  let parsed: any = undefined;
+  if (text && !isHtml) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+  }
+
+  if (!res.ok) {
+    const serverMessage =
+      (parsed && typeof parsed.error === 'string' && parsed.error) ||
+      (parsed && typeof parsed.message === 'string' && parsed.message);
+    if (serverMessage) {
+      throw new Error(serverMessage);
+    }
+    if (isHtml) {
+      throw new Error(`${fallbackError}: Server is unavailable or returned an unexpected HTML page (${res.status}). Please retry.`);
+    }
+    throw new Error(text.trim() || `${fallbackError} (${res.status})`);
+  }
+
+  if (isHtml) {
+    throw new Error(`${fallbackError}: Server returned an HTML page instead of JSON. Please refresh or try again.`);
+  }
+
+  if (!text.trim()) {
+    return {} as T;
+  }
+
+  if (parsed === undefined) {
+    throw new Error(`${fallbackError}: Server returned an invalid JSON response.`);
+  }
+
+  return parsed as T;
+}
+
+export async function tryParseJsonResponse<T = any>(res: Response): Promise<T | null> {
+  if (!res.ok) return null;
+  try {
+    return await parseJsonResponse<T>(res);
+  } catch {
+    return null;
+  }
+}

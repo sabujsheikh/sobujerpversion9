@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Phone,
@@ -19,10 +19,12 @@ import { OrderWorkspaceModal } from './OrderWorkspaceModal';
 import { CustomerProfileModal } from './CustomerProfileModal';
 import { CancelOrderModal } from './CancelOrderModal';
 import { EditOrderModal } from './EditOrderModal';
+import { parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   orderPaymentState,
   getCustomerStats,
+  buildOrdersSyncSignature,
 } from './orderHelpers';
 
 export const ScheduledOrdersView: React.FC = () => {
@@ -41,7 +43,9 @@ export const ScheduledOrdersView: React.FC = () => {
   const [serverPageSize, setServerPageSize] = useState(25);
   const effectivePageSize = serverPageSize === 0 ? 100000 : serverPageSize;
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [pageRefreshKey, setPageRefreshKey] = useState(0);
+  const ordersSyncKey = useMemo(() => buildOrdersSyncSignature(orders), [orders]);
 
   // Tabs for Scheduled: all | due_today | upcoming | future | overdue
   const [activeTab, setActiveTab] = useState<'all' | 'due_today' | 'upcoming' | 'future' | 'overdue'>('all');
@@ -84,8 +88,9 @@ export const ScheduledOrdersView: React.FC = () => {
     if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
     setIsLoadingOrders(true);
+    setFetchError(null);
     fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
-      .then((res) => res.json())
+      .then((res) => parseJsonResponse(res, 'Failed to load scheduled orders'))
       .then((result) => {
         if (controller.signal.aborted) return;
         setPageOrders(result.orders || []);
@@ -93,14 +98,17 @@ export const ScheduledOrdersView: React.FC = () => {
         setServerTotalPages(result.total_pages || 1);
       })
       .catch((err) => {
-        if (err.name !== 'AbortError') console.error('Failed to fetch scheduled orders:', err);
+        if (err.name !== 'AbortError') {
+          console.error('Failed to fetch scheduled orders:', err);
+          setFetchError(err?.message || 'Failed to load scheduled orders.');
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setIsLoadingOrders(false);
       });
 
     return () => controller.abort();
-  }, [effectivePageSize, currentPage, searchQuery, pageRefreshKey]);
+  }, [effectivePageSize, currentPage, searchQuery, pageRefreshKey, ordersSyncKey]);
 
   // Calculate days difference from today
   const getScheduleDiffDays = (scheduledDate?: string) => {
@@ -217,6 +225,22 @@ export const ScheduledOrdersView: React.FC = () => {
           <span className="text-amber-700 dark:text-amber-300 font-bold">{serverTotal}</span>
         </div>
       </div>
+
+      {fetchError && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-rose-500/10 border border-rose-500/25 text-rose-800 dark:text-rose-300 rounded-xl text-xs font-semibold">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPageRefreshKey((v) => v + 1)}
+            className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] hover:bg-rose-700 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex flex-col gap-3">

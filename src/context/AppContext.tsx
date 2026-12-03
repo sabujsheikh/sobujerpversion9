@@ -53,6 +53,7 @@ import {
 } from '../types';
 import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
+import { parseJsonResponse, tryParseJsonResponse } from '../lib/fetchAuth';
 
 export interface AppContextType {
   products: Product[];
@@ -409,7 +410,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const authH = getAuthHeaders();
       const safeFetch = (url: string) =>
         fetch(url, { headers: authH })
-          .then(r => (r.ok ? r.json() : null))
+          .then(r => tryParseJsonResponse(r))
           .catch(() => null);
 
       const [
@@ -601,14 +602,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               sound.playNewOrderAlert();
               fetchAllData();
             } else if (
+              parsed.type === 'order_updated' ||
+              parsed.type === 'orders_bulk_updated' ||
+              parsed.type === 'order_cancelled' ||
+              parsed.type === 'courier_booked' ||
               parsed.type === 'order_packed' ||
               parsed.type === 'order_dispatched' ||
               parsed.type === 'price_updated' ||
               parsed.type === 'walkin_draft_updated' ||
               parsed.type === 'messenger_draft_updated'
             ) {
-              // price_updated / walkin_draft_updated: refresh so badges, holds, and
-              // counter verification state stay current without extra sound alerts.
+              // Refresh so orders, badges, holds, and verification state stay current without extra sound alerts.
               fetchAllData();
             }
           } catch {
@@ -657,11 +661,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ raw_text: rawText }),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to parse text');
-    }
-    return res.json();
+    return parseJsonResponse(res, 'Failed to parse text');
   };
 
   const createOrder = async (data: any): Promise<Order> => {
@@ -675,11 +675,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to create order');
-    }
-    const created: Order = await res.json();
+    const created = await parseJsonResponse<Order>(res, 'Failed to create order');
     await fetchAllData();
     return created;
   };
@@ -690,60 +686,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/orders/${orderId}`, {
+    const res = await authFetch(`/api/orders/${orderId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to edit order');
-    }
-    const updated: Order = await res.json();
+    const updated = await parseJsonResponse<Order>(res, 'Failed to edit order');
     await fetchAllData();
     return updated;
   };
 
   const movePreOrderToToday = async (orderId: string): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/move-to-today`, {
+    const res = await authFetch(`/api/orders/${orderId}/move-to-today`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to move order to Today');
-    }
-    const updated: Order = await res.json();
+    const updated = await parseJsonResponse<Order>(res, 'Failed to move order to Today');
     await fetchAllData();
     return updated;
   };
 
   const bulkMovePreOrdersToToday = async (orderIds: string[]): Promise<{ moved_count: number; failed_count: number; errors: string[] }> => {
-    const res = await fetch('/api/orders/bulk-move-to-today', {
+    const res = await authFetch('/api/orders/bulk-move-to-today', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_ids: orderIds }),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to move pre-orders to Today');
-    }
-    const result = await res.json();
+    const result = await parseJsonResponse<{ moved_count: number; failed_count: number; errors: string[] }>(
+      res,
+      'Failed to move pre-orders to Today'
+    );
     await fetchAllData();
     return result;
   };
 
   const cancelOrder = async (orderId: string, reason: string): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/cancel`, {
+    const res = await authFetch(`/api/orders/${orderId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to cancel order');
-    }
-    const updated: Order = await res.json();
+    const updated = await parseJsonResponse<Order>(res, 'Failed to cancel order');
     await fetchAllData();
     return updated;
   };
@@ -754,11 +737,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to save draft');
-    }
-    const draft: MessengerOrderDraft = await res.json();
+    const draft = await parseJsonResponse<MessengerOrderDraft>(res, 'Failed to save draft');
     await fetchAllData();
     return draft;
   };
@@ -767,10 +746,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const res = await authFetch(`/api/orders/messenger-drafts/${encodeURIComponent(draftId)}`, {
       method: 'DELETE',
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to delete draft');
-    }
+    await parseJsonResponse(res, 'Failed to delete draft');
     await fetchAllData();
   };
 
@@ -942,16 +918,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/inventory/receive', {
+    const res = await authFetch('/api/inventory/receive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to receive stock');
-    }
-    const result = await res.json();
+    const result = await parseJsonResponse(res, 'Failed to receive stock');
     await fetchAllData();
     return result;
   };
@@ -962,15 +934,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/inventory/opening-stock', {
+    const res = await authFetch('/api/inventory/opening-stock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to set opening stock');
-    }
+    await parseJsonResponse(res, 'Failed to set opening stock');
     await fetchAllData();
   };
 
@@ -980,15 +949,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/accounting/opening-balance', {
+    const res = await authFetch('/api/accounting/opening-balance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to set opening balance');
-    }
+    await parseJsonResponse(res, 'Failed to set opening balance');
     await fetchAllData();
   };
 
@@ -998,16 +964,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/inventory/transfer', {
+    const res = await authFetch('/api/inventory/transfer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to transfer stock');
-    }
-    const result = await res.json();
+    const result = await parseJsonResponse(res, 'Failed to transfer stock');
     await fetchAllData();
     return result;
   };
@@ -1272,16 +1234,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/inventory/adjustment', {
+    const res = await authFetch('/api/inventory/adjustment', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to post stock movement');
-    }
-    const result = await res.json();
+    const result = await parseJsonResponse(res, 'Failed to post stock movement');
     await fetchAllData();
     return result;
   };

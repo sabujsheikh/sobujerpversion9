@@ -186,3 +186,12 @@ export const getCustomerStats = (
     allOrders: customerOrders,
   };
 };
+
+export const buildOrdersSyncSignature = (orders: Order[]): string =>
+  orders
+    .map(
+      (o) =>
+        `${o.id}:${o.status}:${o.updated_at || o.created_at || ''}:${o.order_timing || ''}:${o.courier_booked ? 1 : 0}:${o.moved_to_today_at || ''}`
+    )
+    .join('|');
+

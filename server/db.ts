@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -9,6 +12,7 @@ import {
   resolveEffectiveCapabilities,
   getSyncedTogglesFromOverrides,
 } from '../src/lib/permissions';
+import { isValidBdPhone, normalizeBdPhone } from '../src/lib/phone';
 import {
   Product,
   Warehouse,
@@ -193,6 +197,29 @@ export function getInitialSeedPassword(): string {
   return getInitialOwnerPassword();
 }
 
+function getDevOwnerPasswordHashOverride(): string | null {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.VITEST)
+  ) {
+    return null;
+  }
+  try {
+    const authFile = path.resolve(process.cwd(), 'data', 'dev-owner-auth.json');
+    if (!fs.existsSync(authFile)) return null;
+    const raw = fs.readFileSync(authFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    const hash = typeof parsed?.password_hash === 'string' ? parsed.password_hash.trim() : '';
+    if (hash && /^[0-9a-f]{32}:[0-9a-f]{128}$/i.test(hash)) {
+      return hash;
+    }
+  } catch {
+    // Ignore invalid/unreadable dev override file
+  }
+  return null;
+}
+
 function getSecretKey(): Buffer {
   const isProd = process.env.NODE_ENV === 'production';
   const configured = process.env.APP_ENCRYPTION_KEY?.trim();
@@ -284,8 +311,15 @@ export function verifyPassword(password: string, storedHash?: string): boolean {
   return password === storedHash;
 }
 
-// In-Memory canonical relational database with persistence & transactional guarantees
+export interface MirageDBOptions {
+  stateFilePath?: string | null;
+  disablePersistence?: boolean;
+}
+
+// In-Memory canonical relational database with atomic disk persistence & transactional guarantees
 export class MirageDB {
+  private readonly persistenceFilePath: string | null = null;
+  private isHydratingFromDisk = false;
   public products: Map<string, Product> = new Map();
   public warehouses: Map<string, Warehouse> = new Map();
   public inventory: Map<string, InventoryRecord> = new Map(); // key: `${product_id}_${warehouse_id}`
@@ -398,12 +432,343 @@ export class MirageDB {
   private nextAuditId = 1;
   private nextJournalId = 1;
 
-  constructor() {
+  constructor(options: MirageDBOptions = {}) {
+    this.persistenceFilePath = this.resolvePersistenceFilePath(options);
     this.seedInitialData();
+    if (this.persistenceFilePath && fs.existsSync(this.persistenceFilePath)) {
+      this.loadFromDisk();
+    }
     try {
       packagingEngine.verifyLedger(this);
     } catch (err) {
       console.error('Failed to run verifyLedger on startup:', err);
+    }
+    if (this.persistenceFilePath && !fs.existsSync(this.persistenceFilePath)) {
+      this.persistToDisk();
+    }
+  }
+
+  public getPersistenceFilePath(): string | null {
+    return this.persistenceFilePath;
+  }
+
+  private resolvePersistenceFilePath(options: MirageDBOptions = {}): string | null {
+    if (options.disablePersistence === true || options.stateFilePath === null) {
+      return null;
+    }
+    const explicitPath = (
+      options.stateFilePath !== undefined
+        ? options.stateFilePath
+        : process.env.MIRAGE_DB_STATE_FILE
+    )?.trim();
+    const isTestEnv = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+    if (isTestEnv && !explicitPath) {
+      return null;
+    }
+
+    const dataRoot = path.resolve(process.cwd(), 'data');
+    const candidate = explicitPath
+      ? path.resolve(explicitPath)
+      : path.resolve(dataRoot, 'mirage-erp-state.json');
+
+    const tmpRoot = path.resolve(os.tmpdir());
+    const isInside = (target: string, root: string) =>
+      target === root || target.startsWith(root + path.sep);
+
+    if (!isInside(candidate, dataRoot) && !(isTestEnv && isInside(candidate, tmpRoot))) {
+      throw new Error(`Invalid persistence file path outside allowed data directory: ${candidate}`);
+    }
+    return candidate;
+  }
+
+  private serializeState(): Record<string, any> {
+    return {
+      version: 1,
+      saved_at: new Date().toISOString(),
+      maps: {
+        products: Array.from(this.products.entries()),
+        warehouses: Array.from(this.warehouses.entries()),
+        inventory: Array.from(this.inventory.entries()),
+        customers: Array.from(this.customers.entries()),
+        orders: Array.from(this.orders.entries()),
+        walkInDrafts: Array.from(this.walkInDrafts.entries()),
+        messengerDrafts: Array.from(this.messengerDrafts.entries()),
+        courierBookings: Array.from(this.courierBookings.entries()),
+        suppliers: Array.from(this.suppliers.entries()),
+        purchaseOrders: Array.from(this.purchaseOrders.entries()),
+        purchaseReturns: Array.from(this.purchaseReturns.entries()),
+        customerReturns: Array.from(this.customerReturns.entries()),
+        supplierPayments: Array.from(this.supplierPayments.entries()),
+        cashierDailyClosings: Array.from(this.cashierDailyClosings.entries()),
+        expenses: Array.from(this.expenses.entries()),
+        expenseCategories: Array.from(this.expenseCategories.entries()),
+        expenseTemplates: Array.from(this.expenseTemplates.entries()),
+        expenseBudgets: Array.from(this.expenseBudgets.entries()),
+        employees: Array.from(this.employees.entries()),
+        payrollRecords: Array.from(this.payrollRecords.entries()),
+        approvalRequests: Array.from(this.approvalRequests.entries()),
+        competitorPrices: Array.from(this.competitorPrices.entries()),
+        pricingRules: Array.from(this.pricingRules.entries()),
+        pricingCampaigns: Array.from(this.pricingCampaigns.entries()),
+        packagingMaterials: Array.from(this.packagingMaterials.entries()),
+        packagingRules: Array.from(this.packagingRules.entries()),
+        packagingCounts: Array.from(this.packagingCounts.entries()),
+        packagingPurchases: Array.from(this.packagingPurchases.entries()),
+        packagingMonthCloses: Array.from(this.packagingMonthCloses.entries()),
+        backupPayloads: Array.from(this.backupPayloads.entries()),
+        accounts: Array.from(this.accounts.entries()),
+        paymentAccounts: Array.from(this.paymentAccounts.entries()),
+        fundTransfers: Array.from(this.fundTransfers.entries()),
+        accountDeposits: Array.from(this.accountDeposits.entries()),
+        accountWithdrawals: Array.from(this.accountWithdrawals.entries()),
+        manualAdjustments: Array.from(this.manualAdjustments.entries()),
+        settlementBatches: Array.from(this.settlementBatches.entries()),
+        journalIdempotencyKeys: Array.from(this.journalIdempotencyKeys.entries()),
+        users: Array.from(this.users.entries()),
+        sessions: Array.from(this.sessions.entries()),
+        loginAttempts: Array.from(this.loginAttempts.entries()),
+      },
+      arrays: {
+        stockMovements: this.stockMovements,
+        reservationEvents: this.reservationEvents,
+        courierWebhookLogs: this.courierWebhookLogs,
+        cashRegisterLogs: this.cashRegisterLogs,
+        packagingStockMovements: this.packagingStockMovements,
+        backups: this.backups,
+        journalEntries: this.journalEntries,
+        auditLogs: this.auditLogs,
+        notifications: this.notifications,
+        batches: this.batches,
+        damagedStock: this.damagedStock,
+      },
+      objects: {
+        courierApiConfig: this.courierApiConfig,
+        packagingSettings: this.packagingSettings,
+        securitySettings: this.securitySettings,
+        settings: this.settings,
+      },
+      counters: {
+        nextWalkInDraftSeq: this.nextWalkInDraftSeq,
+        nextMessengerDraftSeq: this.nextMessengerDraftSeq,
+        nextClosingSeq: this.nextClosingSeq,
+        nextTransferSeq: this.nextTransferSeq,
+        nextDepositSeq: this.nextDepositSeq,
+        nextWithdrawalSeq: this.nextWithdrawalSeq,
+        nextAdjustmentSeq: this.nextAdjustmentSeq,
+        nextInvoiceNumber: this.nextInvoiceNumber,
+        nextPONumber: this.nextPONumber,
+        nextPRNumber: this.nextPRNumber,
+        nextCustReturnNumber: this.nextCustReturnNumber,
+        nextExpenseNumber: this.nextExpenseNumber,
+        nextPayslipNumber: this.nextPayslipNumber,
+        nextApprovalNumber: this.nextApprovalNumber,
+        nextPayNumber: this.nextPayNumber,
+        nextSettlementBatchNumber: this.nextSettlementBatchNumber,
+        nextMovementId: this.nextMovementId,
+        nextAuditId: this.nextAuditId,
+        nextJournalId: this.nextJournalId,
+      },
+    };
+  }
+
+  private hydrateState(parsed: any): void {
+    if (!parsed || typeof parsed !== 'object' || !parsed.maps || typeof parsed.maps !== 'object') {
+      throw new Error('Malformed persisted MirageDB state payload');
+    }
+
+    const restoreMap = <V>(target: Map<string, V>, rawEntries: unknown) => {
+      if (!Array.isArray(rawEntries)) return;
+      target.clear();
+      for (const entry of rawEntries) {
+        if (Array.isArray(entry) && entry.length >= 2 && typeof entry[0] === 'string') {
+          target.set(entry[0], entry[1] as V);
+        }
+      }
+    };
+
+    const m = parsed.maps;
+    restoreMap(this.products, m.products);
+    restoreMap(this.warehouses, m.warehouses);
+    restoreMap(this.inventory, m.inventory);
+    restoreMap(this.customers, m.customers);
+    restoreMap(this.orders, m.orders);
+    restoreMap(this.walkInDrafts, m.walkInDrafts);
+    restoreMap(this.messengerDrafts, m.messengerDrafts);
+    restoreMap(this.courierBookings, m.courierBookings);
+    restoreMap(this.suppliers, m.suppliers);
+    restoreMap(this.purchaseOrders, m.purchaseOrders);
+    restoreMap(this.purchaseReturns, m.purchaseReturns);
+    restoreMap(this.customerReturns, m.customerReturns);
+    restoreMap(this.supplierPayments, m.supplierPayments);
+    restoreMap(this.cashierDailyClosings, m.cashierDailyClosings);
+    restoreMap(this.expenses, m.expenses);
+    restoreMap(this.expenseCategories, m.expenseCategories);
+    restoreMap(this.expenseTemplates, m.expenseTemplates);
+    restoreMap(this.expenseBudgets, m.expenseBudgets);
+    restoreMap(this.employees, m.employees);
+    restoreMap(this.payrollRecords, m.payrollRecords);
+    restoreMap(this.approvalRequests, m.approvalRequests);
+    restoreMap(this.competitorPrices, m.competitorPrices);
+    restoreMap(this.pricingRules, m.pricingRules);
+    restoreMap(this.pricingCampaigns, m.pricingCampaigns);
+    restoreMap(this.packagingMaterials, m.packagingMaterials);
+    restoreMap(this.packagingRules, m.packagingRules);
+    restoreMap(this.packagingCounts, m.packagingCounts);
+    restoreMap(this.packagingPurchases, m.packagingPurchases);
+    restoreMap(this.packagingMonthCloses, m.packagingMonthCloses);
+    restoreMap(this.backupPayloads, m.backupPayloads);
+    restoreMap(this.accounts, m.accounts);
+    restoreMap(this.paymentAccounts, m.paymentAccounts);
+    restoreMap(this.fundTransfers, m.fundTransfers);
+    restoreMap(this.accountDeposits, m.accountDeposits);
+    restoreMap(this.accountWithdrawals, m.accountWithdrawals);
+    restoreMap(this.manualAdjustments, m.manualAdjustments);
+    restoreMap(this.settlementBatches, m.settlementBatches);
+    restoreMap(this.journalIdempotencyKeys, m.journalIdempotencyKeys);
+    restoreMap(this.users, m.users);
+    restoreMap(this.sessions, m.sessions);
+    restoreMap(this.loginAttempts, m.loginAttempts);
+
+    const a = parsed.arrays || {};
+    if (Array.isArray(a.stockMovements)) this.stockMovements = a.stockMovements;
+    if (Array.isArray(a.reservationEvents)) this.reservationEvents = a.reservationEvents;
+    if (Array.isArray(a.courierWebhookLogs)) this.courierWebhookLogs = a.courierWebhookLogs;
+    if (Array.isArray(a.cashRegisterLogs)) this.cashRegisterLogs = a.cashRegisterLogs;
+    if (Array.isArray(a.packagingStockMovements)) this.packagingStockMovements = a.packagingStockMovements;
+    if (Array.isArray(a.backups)) this.backups = a.backups;
+    if (Array.isArray(a.journalEntries)) this.journalEntries = a.journalEntries;
+    if (Array.isArray(a.auditLogs)) this.auditLogs = a.auditLogs;
+    if (Array.isArray(a.notifications)) this.notifications = a.notifications;
+    if (Array.isArray(a.batches)) this.batches = a.batches;
+    if (Array.isArray(a.damagedStock)) this.damagedStock = a.damagedStock;
+
+    const o = parsed.objects || {};
+    if (o.courierApiConfig && typeof o.courierApiConfig === 'object') {
+      this.courierApiConfig = { ...this.courierApiConfig, ...o.courierApiConfig };
+    }
+    if (o.packagingSettings && typeof o.packagingSettings === 'object') {
+      this.packagingSettings = { ...this.packagingSettings, ...o.packagingSettings };
+    }
+    if (o.securitySettings && typeof o.securitySettings === 'object') {
+      this.securitySettings = { ...this.securitySettings, ...o.securitySettings };
+    }
+    if (o.settings && typeof o.settings === 'object') {
+      this.settings = {
+        ...this.settings,
+        ...o.settings,
+        max_testers_per_order: o.settings.max_testers_per_order ?? DEFAULT_MAX_TESTERS_PER_ORDER,
+        pos_draft_hold_minutes: o.settings.pos_draft_hold_minutes ?? DEFAULT_POS_DRAFT_HOLD_MINUTES,
+      };
+    }
+
+    const c = parsed.counters || {};
+    const numOr = (val: unknown, fallback: number) =>
+      typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    this.nextWalkInDraftSeq = numOr(c.nextWalkInDraftSeq, this.nextWalkInDraftSeq);
+    this.nextMessengerDraftSeq = numOr(c.nextMessengerDraftSeq, this.nextMessengerDraftSeq);
+    this.nextClosingSeq = numOr(c.nextClosingSeq, this.nextClosingSeq);
+    this.nextTransferSeq = numOr(c.nextTransferSeq, this.nextTransferSeq);
+    this.nextDepositSeq = numOr(c.nextDepositSeq, this.nextDepositSeq);
+    this.nextWithdrawalSeq = numOr(c.nextWithdrawalSeq, this.nextWithdrawalSeq);
+    this.nextAdjustmentSeq = numOr(c.nextAdjustmentSeq, this.nextAdjustmentSeq);
+    this.nextInvoiceNumber = numOr(c.nextInvoiceNumber, this.nextInvoiceNumber);
+    this.nextPONumber = numOr(c.nextPONumber, this.nextPONumber);
+    this.nextPRNumber = numOr(c.nextPRNumber, this.nextPRNumber);
+    this.nextCustReturnNumber = numOr(c.nextCustReturnNumber, this.nextCustReturnNumber);
+    this.nextExpenseNumber = numOr(c.nextExpenseNumber, this.nextExpenseNumber);
+    this.nextPayslipNumber = numOr(c.nextPayslipNumber, this.nextPayslipNumber);
+    this.nextApprovalNumber = numOr(c.nextApprovalNumber, this.nextApprovalNumber);
+    this.nextPayNumber = numOr(c.nextPayNumber, this.nextPayNumber);
+    this.nextSettlementBatchNumber = numOr(c.nextSettlementBatchNumber, this.nextSettlementBatchNumber);
+    this.nextMovementId = numOr(c.nextMovementId, this.nextMovementId);
+    this.nextAuditId = numOr(c.nextAuditId, this.nextAuditId);
+    this.nextJournalId = numOr(c.nextJournalId, this.nextJournalId);
+
+    // Ensure invoice number counter never collides with existing orders
+    let maxInvoiceSeq = 0;
+    for (const ord of this.orders.values()) {
+      const match = String(ord.invoice_number || '').match(/INV-2026-(\d+)/);
+      if (match) {
+        const parsedSeq = parseInt(match[1], 10);
+        if (Number.isFinite(parsedSeq) && parsedSeq > maxInvoiceSeq) {
+          maxInvoiceSeq = parsedSeq;
+        }
+      }
+    }
+    if (maxInvoiceSeq >= this.nextInvoiceNumber) {
+      this.nextInvoiceNumber = maxInvoiceSeq + 1;
+    }
+
+    // Prune expired sessions and stale lockouts on boot
+    const now = Date.now();
+    const timeoutMs = (this.securitySettings.session_timeout_minutes || 60) * 60 * 1000;
+    for (const [token, sess] of this.sessions.entries()) {
+      if (!sess || !sess.userId || now - sess.lastActiveAt > timeoutMs || !this.users.has(sess.userId)) {
+        this.sessions.delete(token);
+      }
+    }
+    for (const [key, attempt] of this.loginAttempts.entries()) {
+      if (attempt?.lockedUntil && attempt.lockedUntil <= now) {
+        this.loginAttempts.delete(key);
+      }
+    }
+
+    // Preserve local dev owner password override if present
+    const devOwnerHash = getDevOwnerPasswordHashOverride();
+    const ownerUser = this.users.get('usr_owner');
+    if (devOwnerHash && ownerUser) {
+      ownerUser.password = devOwnerHash;
+      this.users.set('usr_owner', ownerUser);
+    }
+
+    this.getAnonymousWalkInCustomer();
+  }
+
+  public loadFromDisk(): boolean {
+    if (!this.persistenceFilePath || !fs.existsSync(this.persistenceFilePath)) {
+      return false;
+    }
+    this.isHydratingFromDisk = true;
+    try {
+      const raw = fs.readFileSync(this.persistenceFilePath, 'utf8');
+      if (!raw.trim()) return false;
+      const parsed = JSON.parse(raw);
+      this.hydrateState(parsed);
+      return true;
+    } catch (err) {
+      console.error('[MirageDB] Failed to load persisted state from disk; backing up corrupt file and using seeded baseline:', err);
+      try {
+        const corruptBackup = `${this.persistenceFilePath}.corrupt-${Date.now()}`;
+        fs.renameSync(this.persistenceFilePath, corruptBackup);
+      } catch {
+        // Ignore rename failure
+      }
+      return false;
+    } finally {
+      this.isHydratingFromDisk = false;
+    }
+  }
+
+  public persistToDisk(): boolean {
+    if (!this.persistenceFilePath || this.isHydratingFromDisk) {
+      return false;
+    }
+    try {
+      const dir = path.dirname(this.persistenceFilePath);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const payload = JSON.stringify(this.serializeState());
+      const tmpPath = `${this.persistenceFilePath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.persistenceFilePath);
+      try {
+        fs.chmodSync(this.persistenceFilePath, 0o600);
+      } catch {
+        // Ignore chmod error on platforms that do not support it
+      }
+      return true;
+    } catch (err) {
+      console.error('[MirageDB] Failed to persist state to disk:', err);
+      return false;
     }
   }
 
@@ -793,11 +1158,9 @@ export class MirageDB {
   }
 
   public normalizePhone(phone: string): string {
-    const cleaned = phone.replace(/[^0-9+]/g, '');
-    if (cleaned.startsWith('+8801')) return '01' + cleaned.slice(5);
-    if (cleaned.startsWith('8801')) return '01' + cleaned.slice(4);
-    if (cleaned.startsWith('01') && cleaned.length === 11) return cleaned;
-    return cleaned;
+    const raw = (phone || '').trim();
+    if (!raw) return '';
+    return normalizeBdPhone(raw);
   }
 
   public getMaxTestersPerOrder(): number {
@@ -1167,7 +1530,8 @@ export class MirageDB {
 
     // 0. Mandatory Field Validations (Section 1)
     const isWalkInChannel = params.channel === 'walk-in';
-    const hasPhone = Boolean(params.customer_phone && params.customer_phone.trim());
+    const rawPhone = (params.customer_phone || '').trim();
+    const hasPhone = Boolean(rawPhone);
     if (orderType === 'merchant_fulfillment') {
       if (!params.parcel_id || !params.parcel_id.trim()) {
         throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
@@ -1178,6 +1542,9 @@ export class MirageDB {
       if (!hasPhone) {
         throw new Error('Mobile Number is required for Dropship Fulfillment orders.');
       }
+      if (!isValidBdPhone(rawPhone)) {
+        throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019).');
+      }
     } else if (!isWalkInChannel) {
       if (!params.customer_name || !params.customer_name.trim()) {
         throw new Error('Customer Name is required for Direct Sale orders.');
@@ -1185,10 +1552,15 @@ export class MirageDB {
       if (!hasPhone) {
         throw new Error('Mobile Number is required for Direct Sale orders.');
       }
+      if (!isValidBdPhone(rawPhone)) {
+        throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019).');
+      }
       const deliveryAddress = params.delivery_address || (params as any).delivery_address_text;
       if (!deliveryAddress || !deliveryAddress.trim()) {
         throw new Error('Delivery Address is required for Direct Sale orders.');
       }
+    } else if (hasPhone && !isValidBdPhone(rawPhone)) {
+      throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019), or leave blank for anonymous walk-in.');
     }
 
     const shopFloorWh = 'wh_shop';
@@ -1601,6 +1973,8 @@ export class MirageDB {
       created_at: new Date().toISOString(),
     });
 
+    this.persistToDisk();
+
     return order;
   }
 
@@ -1638,6 +2012,7 @@ export class MirageDB {
 
     const nextOrderType = params.order_type || order.order_type || 'direct_sale';
     const nextFulfillment = params.fulfillment_method || order.fulfillment_method;
+    const effectivePhone = (params.customer_phone !== undefined ? params.customer_phone : order.customer_phone || '').trim();
     if (nextOrderType === 'merchant_fulfillment') {
       if (!(params.parcel_id !== undefined ? params.parcel_id : order.parcel_id || '').trim()) {
         throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
@@ -1645,18 +2020,24 @@ export class MirageDB {
       if (!(params.customer_name !== undefined ? params.customer_name : order.customer_name || '').trim()) {
         throw new Error('Customer Name is required for Dropship Fulfillment orders.');
       }
-      if (!(params.customer_phone !== undefined ? params.customer_phone : order.customer_phone || '').trim()) {
+      if (!effectivePhone) {
         throw new Error('Mobile Number is required for Dropship Fulfillment orders.');
+      }
+      if (!isValidBdPhone(effectivePhone)) {
+        throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019).');
       }
       if (nextFulfillment === 'instant_delivery') {
         throw new Error('Instant Delivery is available only for Direct / Mirage orders.');
       }
     } else if (order.channel !== 'walk-in') {
       if (!(params.customer_name !== undefined ? params.customer_name : order.customer_name || '').trim()) throw new Error('Customer Name is required for Direct Sale orders.');
-      if (!(params.customer_phone !== undefined ? params.customer_phone : order.customer_phone || '').trim()) throw new Error('Mobile Number is required for Direct Sale orders.');
+      if (!effectivePhone) throw new Error('Mobile Number is required for Direct Sale orders.');
+      if (!isValidBdPhone(effectivePhone)) throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019).');
       if (!(params.delivery_address !== undefined ? params.delivery_address : order.delivery_address_text || '').trim()) {
         throw new Error('Delivery Address is required for Direct Sale orders.');
       }
+    } else if (params.customer_phone !== undefined && effectivePhone && !isValidBdPhone(effectivePhone)) {
+      throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019), or leave blank for anonymous walk-in.');
     }
     if (params.delivery_charge !== undefined && (!Number.isFinite(params.delivery_charge) || params.delivery_charge < 0)) {
       throw new Error('Delivery charge must be a valid non-negative amount.');
@@ -1793,7 +2174,9 @@ export class MirageDB {
 
     // 2. Customer details & fulfillment update
     if (params.customer_name) order.customer_name = params.customer_name.trim();
-    if (params.customer_phone) order.customer_phone = this.normalizePhone(params.customer_phone);
+    if (params.customer_phone !== undefined) {
+      order.customer_phone = params.customer_phone.trim() ? this.normalizePhone(params.customer_phone) : '';
+    }
     if (params.delivery_address !== undefined) order.delivery_address_text = params.delivery_address.trim();
     if (params.fulfillment_method) order.fulfillment_method = params.fulfillment_method;
     if (params.instant_delivery_provider !== undefined) order.instant_delivery_provider = params.instant_delivery_provider;
@@ -1867,6 +2250,8 @@ export class MirageDB {
       read: false,
       created_at: new Date().toISOString(),
     });
+
+    this.persistToDisk();
 
     return order;
   }
@@ -1947,6 +2332,8 @@ export class MirageDB {
       read: false,
       created_at: new Date().toISOString(),
     });
+
+    this.persistToDisk();
 
     return order;
   }
@@ -8627,6 +9014,8 @@ export class MirageDB {
       { status: 'cancelled', cancel_reason: reason, refunded_amount: refundedAmount }
     );
 
+    this.persistToDisk();
+
     return order;
   }
 
@@ -9287,6 +9676,8 @@ export class MirageDB {
       console.error('Failed to run verifyLedger after restore:', err);
     }
 
+    this.persistToDisk();
+
     return { success: true, restored_counts: counts };
   }
 
@@ -9300,6 +9691,7 @@ export class MirageDB {
       'security_config',
       `Updated security policies: Timeout ${this.securitySettings.session_timeout_minutes}m, Require 2FA Admin: ${this.securitySettings.require_2fa_admin}`
     );
+    this.persistToDisk();
     return this.securitySettings;
   }
 
@@ -9318,6 +9710,7 @@ export class MirageDB {
     if (user) {
       user.last_login_at = new Date().toISOString();
     }
+    this.persistToDisk();
     return token;
   }
 
@@ -10012,7 +10405,7 @@ export class MirageDB {
     paymentAccountsData.forEach(p => this.paymentAccounts.set(p.id, p));
 
     // 3. Initial Users (Section 20.0, 20.0a)
-    const ownerPasswordHash = hashPassword(getInitialOwnerPassword());
+    const ownerPasswordHash = getDevOwnerPasswordHashOverride() || hashPassword(getInitialOwnerPassword());
     const staffPasswordHash = hashPassword(getInitialSeedPassword());
     const rawUsersData: User[] = [
       {
@@ -12188,6 +12581,10 @@ export class MirageDB {
     if (!Array.isArray(params.items) || params.items.length === 0) {
       throw new Error('Add items first');
     }
+    const rawDraftPhone = (params.customer_phone || '').trim();
+    if (rawDraftPhone && !isValidBdPhone(rawDraftPhone)) {
+      throw new Error('Mobile Number must be a valid 11-digit Bangladeshi number (013–019), or leave blank for anonymous walk-in.');
+    }
     const normalizedItems: WalkInDraftItem[] = [];
     for (const rawItem of params.items) {
       if (!Number.isInteger(rawItem.quantity) || rawItem.quantity <= 0) {
@@ -12294,6 +12691,8 @@ export class MirageDB {
       draftId,
       `${draftId} ${status === 'sent' ? 'sent to counter' : 'saved as draft'} with ${holdMinutes} min stock reservation`
     );
+
+    this.persistToDisk();
 
     return draft;
   }
@@ -12666,6 +13065,8 @@ export class MirageDB {
         `Completed sale ${order.invoice_number} from counter draft ${draft.id}`
       );
 
+      this.persistToDisk();
+
       return { order, draft };
     } catch (err) {
       // Restore reservation on failure so hold isn't lost
@@ -12850,6 +13251,8 @@ export class MirageDB {
       `${draftId} ${existing ? 'updated' : 'saved'} as Messenger order draft`
     );
 
+    this.persistToDisk();
+
     return draft;
   }
 
@@ -12871,6 +13274,7 @@ export class MirageDB {
       draftId,
       `Deleted Messenger order draft ${draftId}`
     );
+    this.persistToDisk();
     return { deleted: true, id: draftId };
   }
 }

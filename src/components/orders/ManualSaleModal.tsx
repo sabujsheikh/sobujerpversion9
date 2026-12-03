@@ -26,6 +26,7 @@ import { useAuth } from '../../context/AuthContext';
 import { Product, OrderStatus, FulfillmentMethod } from '../../types';
 import { CustomerLookupInput } from '../common/CustomerLookupInput';
 import { Modal } from '../common/Modal';
+import { getBdPhoneValidationError, normalizeBdPhone } from '../../lib/phone';
 
 interface ManualSaleItem {
   product_id: string;
@@ -270,8 +271,9 @@ export const ManualSaleModal: React.FC<ManualSaleModalProps> = ({
     if (!customerName.trim()) {
       errs.customerName = 'Customer name is required';
     }
-    if (!customerPhone.trim()) {
-      errs.customerPhone = 'Customer mobile number is required';
+    const phoneErr = getBdPhoneValidationError(customerPhone, { required: true });
+    if (phoneErr) {
+      errs.customerPhone = phoneErr;
     }
     if (items.length === 0) {
       errs.items = 'Please add at least one product to the sale';
@@ -323,7 +325,7 @@ export const ManualSaleModal: React.FC<ManualSaleModalProps> = ({
 
       const payload = {
         customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
+        customer_phone: normalizeBdPhone(customerPhone),
         delivery_address: deliveryAddress.trim() || undefined,
         channel,
         order_type: 'direct_sale',

@@ -103,7 +103,12 @@ export const Sidebar: React.FC = () => {
           day: '2-digit',
         }).format(new Date(o.created_at))
       : '';
-    return oDate === dhakaToday;
+    const isCreatedToday = oDate === dhakaToday;
+    const isMovedToday = Boolean(o.moved_to_today_at && o.moved_to_today_at.slice(0, 10) === dhakaToday);
+    const isPendingTodayOrder =
+      (o.order_timing === 'today' || !o.order_timing) &&
+      ['pending', 'confirmed', 'packed'].includes(o.status);
+    return isCreatedToday || isMovedToday || isPendingTodayOrder;
   });
 
   const todaySubCounts: Record<string, number> = {

@@ -2,6 +2,11 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { User, Phone, MapPin, CheckCircle2, Search, X } from 'lucide-react';
 import { Customer } from '../../types';
 import { useApp } from '../../context/AppContext';
+import {
+  getBdPhoneValidationError,
+  isValidBdPhone,
+  normalizeBdPhone,
+} from '../../lib/phone';
 
 export interface CustomerLookupInputProps {
   customerName: string;
@@ -42,6 +47,7 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
   const [activeField, setActiveField] = useState<'name' | 'phone' | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [matchedCustomer, setMatchedCustomer] = useState<Customer | null>(null);
+  const [phoneTouched, setPhoneTouched] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const eligibleCustomers = useMemo(
@@ -52,14 +58,14 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
   const getLastOrderDate = (cust: Customer): string | null => {
     let raw = cust.last_order_date || '';
     if (!raw && Array.isArray(orders) && orders.length > 0) {
-      const custPhoneClean = (cust.phone || '').replace(/[^0-9]/g, '');
+      const custPhoneClean = normalizeBdPhone(cust.phone || '');
       const matching = orders
         .filter(
           (o) =>
             o.status !== 'cancelled' &&
             (o.customer_id === cust.id ||
               (custPhoneClean.length > 0 &&
-                (o.customer_phone || '').replace(/[^0-9]/g, '') === custPhoneClean))
+                normalizeBdPhone(o.customer_phone || '') === custPhoneClean))
         )
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
       if (matching[0]?.created_at) {
@@ -84,27 +90,34 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const strippedPhone = useMemo(
-    () => customerPhone.replace(/[\s+-]/g, ''),
+  const localBdPhone = useMemo(
+    () => normalizeBdPhone(customerPhone),
     [customerPhone]
   );
 
   const isCompleteBdPhone = useMemo(
-    () => /^(01\d{9}|8801\d{9})$/.test(strippedPhone),
-    [strippedPhone]
+    () => isValidBdPhone(customerPhone),
+    [customerPhone]
   );
 
-  const localBdPhone = useMemo(
-    () => (strippedPhone.startsWith('8801') ? strippedPhone.slice(2) : strippedPhone),
-    [strippedPhone]
-  );
+  const inlinePhoneError = useMemo(() => {
+    if (errors?.customerPhone) return errors.customerPhone;
+    if (!phoneTouched) return null;
+    if (!customerPhone.trim()) return null;
+    return getBdPhoneValidationError(customerPhone, { required: phoneRequired });
+  }, [errors?.customerPhone, phoneTouched, customerPhone, phoneRequired]);
+
+  useEffect(() => {
+    if (!customerPhone.trim() || isCompleteBdPhone) {
+      setPhoneTouched(false);
+    }
+  }, [customerPhone, isCompleteBdPhone]);
 
   // Check if current phone already matches an existing customer exactly
   useEffect(() => {
     if (isCompleteBdPhone) {
       const exact = eligibleCustomers.find(c => {
-        const cPhone = (c.phone || '').replace(/[\s+-]/g, '').replace(/[^0-9]/g, '');
-        const cLocal = cPhone.startsWith('8801') ? cPhone.slice(2) : cPhone;
+        const cLocal = normalizeBdPhone(c.phone || '');
         return cLocal && cLocal === localBdPhone;
       });
       setMatchedCustomer(exact || null);
@@ -117,12 +130,11 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
     if (!isCompleteBdPhone) return [];
     return eligibleCustomers
       .filter(c => {
-        const cPhone = (c.phone || '').replace(/[\s+-]/g, '').replace(/[^0-9]/g, '');
-        const cLocal = cPhone.startsWith('8801') ? cPhone.slice(2) : cPhone;
-        return Boolean(cLocal) && (cLocal === localBdPhone || cPhone === strippedPhone);
+        const cLocal = normalizeBdPhone(c.phone || '');
+        return Boolean(cLocal) && cLocal === localBdPhone;
       })
       .slice(0, 6);
-  }, [eligibleCustomers, isCompleteBdPhone, localBdPhone, strippedPhone]);
+  }, [eligibleCustomers, isCompleteBdPhone, localBdPhone]);
 
   const nameMatches = useMemo(() => {
     const cleanName = customerName.trim().toLowerCase();
@@ -270,13 +282,27 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                   setIsOpen(true);
                   setActiveField('phone');
                 }}
+                onBlur={() => {
+                  setPhoneTouched(true);
+                  if (isValidBdPhone(customerPhone)) {
+                    const norm = normalizeBdPhone(customerPhone);
+                    if (norm && norm !== customerPhone) {
+                      onCustomerPhoneChange(norm);
+                    }
+                  }
+                }}
                 placeholder="01XXXXXXXXX"
                 className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-xl text-[12px] text-[var(--text)] font-mono tabular-nums ${
-                  errors?.customerPhone ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
+                  inlinePhoneError ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
                 }`}
               />
             </div>
-            {errors?.customerPhone && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{errors.customerPhone}</p>}
+            {inlinePhoneError && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{inlinePhoneError}</p>}
+            {isCompleteBdPhone && customerPhone.trim() !== localBdPhone && (
+              <p className="text-[10px] text-[var(--status-green)] mt-0.5 font-mono">
+                11-digit BD format: {localBdPhone}
+              </p>
+            )}
             {isCompleteBdPhone && phoneMatches.length === 0 && (
               <p className="text-xs text-[var(--text-muted)] mt-1">No existing customer match</p>
             )}
@@ -324,12 +350,26 @@ export const CustomerLookupInput: React.FC<CustomerLookupInputProps> = ({
                 setIsOpen(true);
                 setActiveField('phone');
               }}
+              onBlur={() => {
+                setPhoneTouched(true);
+                if (isValidBdPhone(customerPhone)) {
+                  const norm = normalizeBdPhone(customerPhone);
+                  if (norm && norm !== customerPhone) {
+                    onCustomerPhoneChange(norm);
+                  }
+                }
+              }}
               placeholder="01XXXXXXXXX"
               className={`w-full h-[36px] px-2.5 py-0 bg-[var(--surface-sunken)] border rounded-lg text-[12px] text-[var(--text)] font-mono tabular-nums ${
-                errors?.customerPhone ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
+                inlinePhoneError ? 'border-[var(--status-red)]' : 'border-[var(--border)]'
               }`}
             />
-            {errors?.customerPhone && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{errors.customerPhone}</p>}
+            {inlinePhoneError && <p className="text-[10px] text-[var(--status-red)] mt-0.5">{inlinePhoneError}</p>}
+            {isCompleteBdPhone && customerPhone.trim() !== localBdPhone && (
+              <p className="text-[10px] text-[var(--status-green)] mt-0.5 font-mono">
+                11-digit BD format: {localBdPhone}
+              </p>
+            )}
             {isCompleteBdPhone && phoneMatches.length === 0 && (
               <p className="text-xs text-[var(--text-muted)] mt-1">No existing customer match</p>
             )}
