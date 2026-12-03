@@ -122,7 +122,7 @@ const emptyForm: ProductForm = {
 };
 
 export const ProductsView: React.FC = () => {
-  const { products, receiveStock, setOpeningStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath } = useApp();
+  const { products, receiveStock, setOpeningStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath, focusedProductId, clearFocusedProduct } = useApp();
   const { currentUser, can } = useAuth();
   const isOwner = currentUser?.tier === 1 || currentUser?.role_key === 'owner';
 
@@ -172,6 +172,9 @@ export const ProductsView: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [focusedFilterId, setFocusedFilterId] = useState<string | null>(null);
+  const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
+  const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
 
   // Delete confirmation state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -217,6 +220,45 @@ export const ProductsView: React.FC = () => {
     } catch {}
   }, [products]);
 
+  // If navigating from TopBar global product search, show the exact main product row
+  useEffect(() => {
+    if (!focusedProductId) return;
+    const matched = products.find(p => p.id === focusedProductId);
+    if (!matched) return;
+
+    setFocusedFilterId(matched.id);
+    setSearchQuery(matched.sku || matched.display_name || matched.name);
+    setCategoryFilter('all');
+    setGenderFilter('all');
+    setTypeFilter('all');
+    setConcentrationFilter('all');
+    setBrandFilter('all');
+    setSizeFilter('all');
+    setLowStockOnly(false);
+    setDetailsProduct(null);
+    setEditingProduct(null);
+    setHighlightedProductId(matched.id);
+    clearFocusedProduct();
+  }, [focusedProductId, products, clearFocusedProduct]);
+
+  useEffect(() => {
+    if (!highlightedProductId) return;
+    const scrollTimer = window.setTimeout(() => {
+      const rowEl = rowRefs.current.get(highlightedProductId);
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        rowEl.focus({ preventScroll: true });
+      }
+    }, 50);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedProductId(null);
+    }, 6000);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightedProductId]);
+
   // More Filters popover: dismiss on click-anywhere-outside or Escape.
   useEffect(() => {
     if (!showMoreFilters) return;
@@ -238,6 +280,7 @@ export const ProductsView: React.FC = () => {
 
   // Any filter/search active \u2192 show a compact "Clear filters" control.
   const anyFilterActive =
+    Boolean(focusedFilterId) ||
     searchQuery.trim() !== '' ||
     categoryFilter !== 'all' ||
     genderFilter !== 'all' ||
@@ -248,6 +291,8 @@ export const ProductsView: React.FC = () => {
     lowStockOnly;
 
   const clearAllFilters = () => {
+    setFocusedFilterId(null);
+    setHighlightedProductId(null);
     setSearchQuery('');
     setCategoryFilter('all');
     setGenderFilter('all');
@@ -387,6 +432,10 @@ export const ProductsView: React.FC = () => {
   };
 
   const filteredProducts = useMemo(() => {
+    if (focusedFilterId) {
+      const exactMatch = products.filter(p => p.id === focusedFilterId);
+      if (exactMatch.length > 0) return exactMatch;
+    }
     return products.filter(p => {
       if (categoryFilter !== 'all' && p.category_name !== categoryFilter) return false;
       if (genderFilter !== 'all' && p.gender !== genderFilter) return false;
@@ -406,7 +455,7 @@ export const ProductsView: React.FC = () => {
       }
       return true;
     });
-  }, [products, categoryFilter, genderFilter, typeFilter, concentrationFilter, brandFilter, sizeFilter, lowStockOnly, searchQuery]);
+  }, [products, focusedFilterId, categoryFilter, genderFilter, typeFilter, concentrationFilter, brandFilter, sizeFilter, lowStockOnly, searchQuery]);
 
   // Recently price-updated products are pinned to the top (newest first); all
   // other products keep their existing order below them.
@@ -619,7 +668,7 @@ export const ProductsView: React.FC = () => {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Inventory"
+        eyebrow="Products & Inventory"
         title="Products"
         desc={`${products.length} SKUs registered \u00B7 ${products.filter(p => (p.stock_available ?? 0) <= 0).length} out of stock \u00B7 ${products.filter(p => (p.stock_available ?? 0) > 0 && (p.stock_available ?? 0) <= (p.low_stock_threshold ?? 3)).length} low stock`}
         actions={
@@ -740,7 +789,10 @@ export const ProductsView: React.FC = () => {
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
           <input
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
+            onChange={e => {
+              setFocusedFilterId(null);
+              setSearchQuery(e.target.value);
+            }}
             placeholder="Name, brand, SKU, barcode..."
             className="erp-input pl-8 w-64"
           />
@@ -889,11 +941,20 @@ export const ProductsView: React.FC = () => {
                 const margin = p.avg_cost && p.selling_price
                   ? Math.round(((p.selling_price - p.avg_cost) / p.selling_price) * 100)
                   : null;
+                const isFocusedHighlight = highlightedProductId === p.id;
                 return (
                   <tr
                     key={p.id}
+                    data-product-id={p.id}
+                    ref={el => {
+                      if (el) rowRefs.current.set(p.id, el);
+                      else rowRefs.current.delete(p.id);
+                    }}
                     tabIndex={0}
-                    onClick={e => handleRowActivate(e, p.id)}
+                    onClick={e => {
+                      if (highlightedProductId) setHighlightedProductId(null);
+                      handleRowActivate(e, p.id);
+                    }}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
                         if (selectionMode) {
@@ -905,7 +966,17 @@ export const ProductsView: React.FC = () => {
                       }
                     }}
                     aria-selected={selectionMode ? selectedIds.has(p.id) : undefined}
-                    className={`dense-table-row-clickable ${selectionMode && selectedIds.has(p.id) ? 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] outline outline-1 outline-[var(--accent)]' : ''} ${!selectionMode && isRecentlyRepriced(p) ? 'bg-[color-mix(in_srgb,var(--accent-secondary)_10%,transparent)]' : !selectionMode && isLowStock ? 'bg-[color-mix(in_srgb,var(--status-amber)_4%,transparent)]' : ''} cursor-pointer`}
+                    className={`dense-table-row-clickable ${
+                      isFocusedHighlight
+                        ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] ring-2 ring-inset ring-[var(--accent)]'
+                        : selectionMode && selectedIds.has(p.id)
+                        ? 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] outline outline-1 outline-[var(--accent)]'
+                        : !selectionMode && isRecentlyRepriced(p)
+                        ? 'bg-[color-mix(in_srgb,var(--accent-secondary)_10%,transparent)]'
+                        : !selectionMode && isLowStock
+                        ? 'bg-[color-mix(in_srgb,var(--status-amber)_4%,transparent)]'
+                        : ''
+                    } cursor-pointer`}
                   >
                     {selectionMode && (
                       <td className="text-center" onClick={e => e.stopPropagation()}>

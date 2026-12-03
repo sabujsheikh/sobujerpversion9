@@ -276,7 +276,7 @@ export const StockLedgerView: React.FC = () => {
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       <PageHeader
-        eyebrow="Inventory"
+        eyebrow="Products & Inventory"
         title="Stock Movements"
         actions={
           can("adjust_stock") ? (

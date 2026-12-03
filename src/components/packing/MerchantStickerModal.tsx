@@ -27,14 +27,14 @@ export const MerchantStickerModal: React.FC<MerchantStickerModalProps> = ({
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-[var(--card)] rounded-xl shadow-2xl max-w-md w-full border border-[var(--border)] overflow-hidden my-8">
         {/* Header Toolbar */}
-        <div className="bg-[var(--accent)] text-white p-4 flex items-center justify-between no-print">
+        <div className="bg-[var(--accent)] text-[var(--accent-contrast)] p-4 flex items-center justify-between no-print">
           <div className="flex items-center gap-2">
             <Tag className="w-5 h-5 text-[var(--accent-secondary)]" />
             <div>
-              <h3 className="text-sm font-bold tracking-wide">
+              <h3 className="text-sm font-bold tracking-wide text-[var(--accent-contrast)]">
                 Dropship Fulfillment Sticker
               </h3>
-              <p className="text-[11px] text-white/80">
+              <p className="text-[11px] opacity-80">
                 Thermal parcel label for dropship order
               </p>
             </div>
@@ -50,7 +50,7 @@ export const MerchantStickerModal: React.FC<MerchantStickerModalProps> = ({
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 hover:bg-white/10 rounded text-white/80 hover:text-white cursor-pointer"
+              className="p-1.5 hover:bg-white/10 rounded opacity-80 hover:opacity-100 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -58,9 +58,9 @@ export const MerchantStickerModal: React.FC<MerchantStickerModalProps> = ({
         </div>
 
         {/* Privacy Note Banner */}
-        <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2 flex items-center gap-2 text-[11px] text-amber-700 dark:text-amber-300">
-          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600" />
-          <span>Privacy Enforced: Contains only merchant & parcel identifiers. Product names, SKUs, and pricing are hidden.</span>
+        <div className="bg-[color-mix(in_srgb,var(--status-amber)_10%,var(--surface))] border-b border-[color-mix(in_srgb,var(--status-amber)_25%,transparent)] px-4 py-2 flex items-center gap-2 text-[11px] text-[var(--status-amber)]">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>Contains only merchant & parcel identifiers. Product names, SKUs, and pricing are excluded.</span>
         </div>
 
         {/* Thermal Sticker Preview (100mm x 100mm aspect ratio) */}

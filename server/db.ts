@@ -485,6 +485,39 @@ export class MirageDB {
     this.auditLogs.unshift(entry);
   }
 
+  public resolveChartAccount(idOrPaymentAccountId?: string): Account | undefined {
+    if (!idOrPaymentAccountId) return undefined;
+    const direct = this.accounts.get(idOrPaymentAccountId);
+    if (direct) return direct;
+    const pmt = this.paymentAccounts.get(idOrPaymentAccountId);
+    if (pmt) return this.accounts.get(pmt.linked_chart_account_id);
+    return undefined;
+  }
+
+  public syncAccountBalancesFromJournalEntries(): void {
+    this.accounts.forEach(acc => {
+      acc.balance = 0;
+    });
+    for (const entry of this.journalEntries) {
+      for (const line of entry.lines) {
+        const acc = this.resolveChartAccount(line.account_id);
+        if (!acc) continue;
+        if (acc.type === 'asset' || acc.type === 'expense') {
+          acc.balance += (Number(line.debit) || 0) - (Number(line.credit) || 0);
+        } else {
+          acc.balance += (Number(line.credit) || 0) - (Number(line.debit) || 0);
+        }
+      }
+    }
+    this.accounts.forEach(acc => {
+      acc.balance = Math.round(acc.balance * 100) / 100;
+    });
+    this.paymentAccounts.forEach(pmt => {
+      const coa = this.accounts.get(pmt.linked_chart_account_id);
+      if (coa) pmt.current_balance = coa.balance;
+    });
+  }
+
   public postJournal(
     date: string,
     refType: string,
@@ -568,7 +601,8 @@ export class MirageDB {
       is_reversed: false,
       reversal_of: reversalOf,
       lines: lines.map(l => {
-        const acc = this.accounts.get(l.account_id);
+        const acc = this.resolveChartAccount(l.account_id);
+        const resolvedId = acc ? acc.id : l.account_id;
         if (acc) {
           // Asset & Expense increase with Debit, decrease with Credit
           if (acc.type === 'asset' || acc.type === 'expense') {
@@ -577,9 +611,10 @@ export class MirageDB {
             // Liability, Equity, Income increase with Credit, decrease with Debit
             acc.balance += (Number(l.credit) || 0) - (Number(l.debit) || 0);
           }
+          acc.balance = Math.round(acc.balance * 100) / 100;
         }
         return {
-          account_id: l.account_id,
+          account_id: resolvedId,
           account_name: acc ? acc.name : l.account_id,
           debit: Math.round((Number(l.debit) || 0) * 100) / 100,
           credit: Math.round((Number(l.credit) || 0) * 100) / 100,
@@ -695,7 +730,7 @@ export class MirageDB {
       if (!line.account_id) {
         throw new Error('Account selection is required for every line.');
       }
-      const acc = this.accounts.get(line.account_id);
+      const acc = this.resolveChartAccount(line.account_id);
       if (!acc) {
         throw new Error(`Account not found: ${line.account_id}`);
       }
@@ -1137,6 +1172,12 @@ export class MirageDB {
       if (!params.parcel_id || !params.parcel_id.trim()) {
         throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
       }
+      if (!params.customer_name || !params.customer_name.trim()) {
+        throw new Error('Customer Name is required for Dropship Fulfillment orders.');
+      }
+      if (!hasPhone) {
+        throw new Error('Mobile Number is required for Dropship Fulfillment orders.');
+      }
     } else if (!isWalkInChannel) {
       if (!params.customer_name || !params.customer_name.trim()) {
         throw new Error('Customer Name is required for Direct Sale orders.');
@@ -1413,7 +1454,7 @@ export class MirageDB {
     }
 
     // 7. Post Double-Entry Journal for Walk-In or Delivered Manual Entry
-    if (isDelivered && payments.some(p => p.status === 'completed')) {
+    if ((isDelivered || payments.some(p => p.status === 'completed' && p.amount > 0)) && payments.some(p => p.status === 'completed')) {
       const lines: { account_id: string; debit: number; credit: number }[] = [];
       // Payment debits for completed payments
       payments.filter(p => p.status === 'completed').forEach(p => {
@@ -1597,15 +1638,22 @@ export class MirageDB {
 
     const nextOrderType = params.order_type || order.order_type || 'direct_sale';
     const nextFulfillment = params.fulfillment_method || order.fulfillment_method;
-    if (nextOrderType === 'merchant_fulfillment' && !(params.parcel_id || order.parcel_id || '').trim()) {
-      throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
-    }
-    if (nextOrderType === 'merchant_fulfillment' && nextFulfillment === 'instant_delivery') {
-      throw new Error('Instant Delivery is available only for Direct / Mirage orders.');
-    }
-    if (nextOrderType !== 'merchant_fulfillment' && order.channel !== 'walk-in') {
-      if (!(params.customer_name || order.customer_name || '').trim()) throw new Error('Customer Name is required for Direct Sale orders.');
-      if (!(params.customer_phone || order.customer_phone || '').trim()) throw new Error('Mobile Number is required for Direct Sale orders.');
+    if (nextOrderType === 'merchant_fulfillment') {
+      if (!(params.parcel_id !== undefined ? params.parcel_id : order.parcel_id || '').trim()) {
+        throw new Error('Merchant Parcel ID is required for Dropship Fulfillment orders.');
+      }
+      if (!(params.customer_name !== undefined ? params.customer_name : order.customer_name || '').trim()) {
+        throw new Error('Customer Name is required for Dropship Fulfillment orders.');
+      }
+      if (!(params.customer_phone !== undefined ? params.customer_phone : order.customer_phone || '').trim()) {
+        throw new Error('Mobile Number is required for Dropship Fulfillment orders.');
+      }
+      if (nextFulfillment === 'instant_delivery') {
+        throw new Error('Instant Delivery is available only for Direct / Mirage orders.');
+      }
+    } else if (order.channel !== 'walk-in') {
+      if (!(params.customer_name !== undefined ? params.customer_name : order.customer_name || '').trim()) throw new Error('Customer Name is required for Direct Sale orders.');
+      if (!(params.customer_phone !== undefined ? params.customer_phone : order.customer_phone || '').trim()) throw new Error('Mobile Number is required for Direct Sale orders.');
       if (!(params.delivery_address !== undefined ? params.delivery_address : order.delivery_address_text || '').trim()) {
         throw new Error('Delivery Address is required for Direct Sale orders.');
       }
@@ -2256,6 +2304,11 @@ export class MirageDB {
     else if (rawStatus.includes('rto') || rawStatus === 'returned') bookingStatus = 'rto';
     else if (rawStatus === 'in_review' || rawStatus === 'pending') bookingStatus = 'booked';
 
+    const completedDirectPaid = (order.payments || [])
+      .filter(p => p.status === 'completed' && p.method !== 'cod_pending')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const derivedRemainingCod = Math.max(0, order.total - completedDirectPaid);
+
     // Create / Update Courier Booking Record (Section 12.1 & 41)
     const bookingId = `BK-${order.id}`;
     const booking: CourierBooking = {
@@ -2268,7 +2321,7 @@ export class MirageDB {
       booking_id: consignmentIdStr,
       consignment_no: tracking,
       status: bookingStatus,
-      cod_amount: order.courier_cod_amount !== undefined ? order.courier_cod_amount : (order.due_amount !== undefined ? order.due_amount : order.total),
+      cod_amount: order.courier_cod_amount !== undefined ? order.courier_cod_amount : (order.due_amount !== undefined ? order.due_amount : derivedRemainingCod),
       delivery_charge: customerCharge,
       estimated_charge: estimatedCharge,
       actual_charge: actualCharge,
@@ -2654,31 +2707,44 @@ export class MirageDB {
       throw new Error(`Cannot reconcile courier payout for ${booking.invoice_number}: actual confirmed courier charge is pending. Please confirm Steadfast actual charge or enter it manually first.`);
     }
 
-    const targetAccount = params.payment_account_id || 'acc_bank';
-    const acc = this.accounts.get(targetAccount);
+    const acc = this.resolveChartAccount(params.payment_account_id || 'acc_bank');
     if (!acc) throw new Error('Target payout account not found');
+    const targetAccount = acc.id;
 
     // Expected Payout = COD Amount - Steadfast Actual Delivery Charge
-    const netPayout = params.actual_payout !== undefined ? params.actual_payout : (booking.cod_amount - booking.actual_charge);
+    const expectedNet = booking.cod_amount - booking.actual_charge;
+    const netPayout = params.actual_payout !== undefined ? Number(params.actual_payout) : expectedNet;
+    const discrepancy = Math.round((netPayout - expectedNet) * 100) / 100;
 
-    booking.payout_status = 'reconciled';
+    booking.payout_status = discrepancy !== 0 ? 'discrepancy' : 'reconciled';
     booking.payout_amount = netPayout;
     if (params.notes) booking.notes = params.notes;
 
     // Post Double-Entry Journal for Steadfast Payout (Section 15.0 & 15.2)
-    // Dr Bank / MFS (Net cash received)
-    // Dr Courier Expenses (Actual Steadfast delivery charge)
-    // Cr Courier Receivable (Total COD cleared)
+    const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
+    if (netPayout > 0) {
+      journalLines.push({ account_id: targetAccount, debit: netPayout, credit: 0, line_desc: `Net COD payout received from Steadfast` });
+    } else if (netPayout < 0) {
+      journalLines.push({ account_id: targetAccount, debit: 0, credit: Math.abs(netPayout), line_desc: `Net freight deduction paid to Steadfast` });
+    }
+    if (booking.actual_charge > 0) {
+      journalLines.push({ account_id: 'acc_courier_exp', debit: booking.actual_charge, credit: 0, line_desc: `Steadfast confirmed courier fee for ${booking.invoice_number}` });
+    }
+    if (discrepancy < 0) {
+      journalLines.push({ account_id: 'acc_courier_discrepancy', debit: Math.abs(discrepancy), credit: 0, line_desc: `Payout shortage adjustment for ${booking.invoice_number}` });
+    } else if (discrepancy > 0) {
+      journalLines.push({ account_id: 'acc_courier_discrepancy', debit: 0, credit: discrepancy, line_desc: `Payout surplus adjustment for ${booking.invoice_number}` });
+    }
+    if (booking.cod_amount > 0) {
+      journalLines.push({ account_id: 'acc_courier_rec', debit: 0, credit: booking.cod_amount, line_desc: `Cleared COD receivable for ${booking.invoice_number}` });
+    }
+
     this.postJournal(
       new Date().toISOString().slice(0, 10),
       'courier_payout',
       booking.id,
       `Steadfast Payout Settlement: ${booking.invoice_number} (${booking.consignment_no})`,
-      [
-        { account_id: targetAccount, debit: netPayout, credit: 0, line_desc: `Net COD payout received from Steadfast` },
-        { account_id: 'acc_courier_exp', debit: booking.actual_charge, credit: 0, line_desc: `Steadfast confirmed courier fee for ${booking.invoice_number}` },
-        { account_id: 'acc_courier_rec', debit: 0, credit: booking.cod_amount, line_desc: `Cleared COD receivable for ${booking.invoice_number}` },
-      ],
+      journalLines,
       params.actor_name || 'Accountant',
       undefined,
       'courier_settlement',
@@ -2913,9 +2979,9 @@ export class MirageDB {
       throw new Error(`Payment amount (৳${amt}) cannot exceed remaining balance due (৳${remainingReceivable})`);
     }
 
-    const targetAccount = params.payment_account_id || 'acc_bkash';
-    const acc = this.accounts.get(targetAccount);
+    const acc = this.resolveChartAccount(params.payment_account_id || 'acc_bkash');
     if (!acc) throw new Error('Payment account not found');
+    const targetAccount = acc.id;
 
     const paymentTxn: PaymentTransaction = {
       id: `PAY-${Date.now()}-${this.nextPayNumber++}`,
@@ -2945,6 +3011,8 @@ export class MirageDB {
     const booking = Array.from(this.courierBookings.values()).find(
       b => b.order_id === order.id || b.invoice_number === order.invoice_number
     );
+    order.due_amount = remainingCod;
+    order.courier_cod_amount = remainingCod;
     if (booking) {
       booking.cod_amount = remainingCod;
       booking.updated_at = new Date().toISOString();
@@ -3104,8 +3172,8 @@ export class MirageDB {
       : netCalculatedPayout;
 
     const discrepancyAmount = actualBankPayout - netCalculatedPayout;
-    const targetAccount = params.deposit_account_id || 'acc_bank';
-    const acc = this.accounts.get(targetAccount);
+    const acc = this.resolveChartAccount(params.deposit_account_id || 'acc_bank');
+    const targetAccount = acc ? acc.id : 'acc_bank';
 
     const batchId = `BATCH-${Date.now()}`;
     const batchNumber = `ST-BATCH-${new Date().getFullYear()}-${String(this.nextSettlementBatchNumber++).padStart(4, '0')}`;
@@ -3191,8 +3259,8 @@ export class MirageDB {
     }
 
     if (params.deposit_account_id) {
-      batch.deposit_account_id = params.deposit_account_id;
-      const acc = this.accounts.get(params.deposit_account_id);
+      const acc = this.resolveChartAccount(params.deposit_account_id);
+      batch.deposit_account_id = acc ? acc.id : params.deposit_account_id;
       if (acc) batch.deposit_account_name = acc.name;
     }
     if (params.deposit_reference !== undefined) batch.deposit_reference = params.deposit_reference;
@@ -3240,9 +3308,9 @@ export class MirageDB {
     }
 
     if (params.deposit_account_id) {
-      batch.deposit_account_id = params.deposit_account_id;
-      const acc = this.accounts.get(params.deposit_account_id);
-      if (acc) batch.deposit_account_name = acc.name;
+      const resolved = this.resolveChartAccount(params.deposit_account_id);
+      batch.deposit_account_id = resolved ? resolved.id : params.deposit_account_id;
+      if (resolved) batch.deposit_account_name = resolved.name;
     }
     if (params.deposit_reference !== undefined) batch.deposit_reference = params.deposit_reference;
     if (params.discrepancy_notes !== undefined) batch.discrepancy_notes = params.discrepancy_notes;
@@ -3251,9 +3319,9 @@ export class MirageDB {
       batch.discrepancy_amount = batch.actual_bank_payout - batch.net_calculated_payout;
     }
 
-    const targetAccount = batch.deposit_account_id || 'acc_bank';
-    const acc = this.accounts.get(targetAccount);
-    if (!acc) throw new Error(`Target payout account '${targetAccount}' not found in Chart of Accounts.`);
+    const acc = this.resolveChartAccount(batch.deposit_account_id || 'acc_bank');
+    if (!acc) throw new Error(`Target payout account '${batch.deposit_account_id}' not found in Chart of Accounts.`);
+    const targetAccount = acc.id;
 
     // Safeguard against duplicate reconciliation
     for (const item of batch.items) {
@@ -3266,13 +3334,20 @@ export class MirageDB {
     // Build Atomic Double-Entry Journal Entry
     const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
 
-    // 1. Debit Cash/Bank deposit account
+    // 1. Debit (or Credit when net-negative RTO) Cash/Bank deposit account
     if (batch.actual_bank_payout > 0) {
       journalLines.push({
         account_id: targetAccount,
         debit: batch.actual_bank_payout,
         credit: 0,
         line_desc: `Net Steadfast payout deposited (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
+      });
+    } else if (batch.actual_bank_payout < 0) {
+      journalLines.push({
+        account_id: targetAccount,
+        debit: 0,
+        credit: Math.abs(batch.actual_bank_payout),
+        line_desc: `Net Steadfast RTO fee settlement outflow (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
       });
     }
 
@@ -4156,7 +4231,7 @@ export class MirageDB {
     const supp = this.suppliers.get(params.supplier_id);
     if (!supp) throw new Error('Supplier not found');
 
-    const acc = this.accounts.get(params.payment_account_id);
+    const acc = this.resolveChartAccount(params.payment_account_id);
     if (!acc) throw new Error('Payment source account not found');
 
     if (params.amount_bdt <= 0) throw new Error('Payment amount must be positive');
@@ -4633,7 +4708,7 @@ export class MirageDB {
     let refundAcc: Account | undefined;
     if (settlementType === 'cash_refund' || settlementType === 'bank_refund') {
       const accId = params.refund_account_id || (settlementType === 'cash_refund' ? 'acc_cash' : 'acc_bank');
-      refundAcc = this.accounts.get(accId);
+      refundAcc = this.resolveChartAccount(accId);
     }
 
     const purchaseReturn: PurchaseReturn = {
@@ -4946,7 +5021,7 @@ export class MirageDB {
 
     const refundMethod = resolvedRefundMethod || (params.return_type === 'courier_rto' ? 'none_rto' : 'bkash');
     const refundAccountId = resolvedRefundAccountId || 'acc_bkash';
-    const refundAcc = this.accounts.get(refundAccountId) || this.accounts.get('acc_cash') || this.accounts.get('acc_bank')!;
+    const refundAcc = this.resolveChartAccount(refundAccountId) || this.accounts.get('acc_cash') || this.accounts.get('acc_bank')!;
 
     // Financial settlement journals
     if (params.return_type === 'customer_return' && refundAmount > 0) {
@@ -5189,49 +5264,76 @@ export class MirageDB {
 
   // 1. Daily Cash Till Register Reconciliation (Section 17, 40.6)
   public reconcileDailyCashRegister(params: {
-    session_date: string;
-    opening_float: number;
-    cash_sales_inflow: number;
-    cash_outflow: number;
-    denominations: {
-      note_1000: number;
-      note_500: number;
-      note_200: number;
-      note_100: number;
-      note_50: number;
-      note_20: number;
-      note_10: number;
-      coins: number;
+    session_date?: string;
+    date?: string;
+    opening_float?: number;
+    cash_sales_inflow?: number;
+    cash_outflow?: number;
+    expected_closing_cash?: number;
+    actual_cash_count?: number;
+    denominations?: {
+      note_1000?: number;
+      note_500?: number;
+      note_200?: number;
+      note_100?: number;
+      note_50?: number;
+      note_20?: number;
+      note_10?: number;
+      coins?: number;
     };
     notes?: string;
     actor_id: string;
     actor_name: string;
   }): DailyCashRegisterLog {
-    const d = params.denominations;
-    const actualCashCount =
-      (d.note_1000 || 0) * 1000 +
-      (d.note_500 || 0) * 500 +
-      (d.note_200 || 0) * 200 +
-      (d.note_100 || 0) * 100 +
-      (d.note_50 || 0) * 50 +
-      (d.note_20 || 0) * 20 +
-      (d.note_10 || 0) * 10 +
-      (d.coins || 0);
+    const sessionDate = (params.session_date || params.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const d = params.denominations || {};
+    const normalizedDenoms = {
+      note_1000: Number(d.note_1000 || 0),
+      note_500: Number(d.note_500 || 0),
+      note_200: Number(d.note_200 || 0),
+      note_100: Number(d.note_100 || 0),
+      note_50: Number(d.note_50 || 0),
+      note_20: Number(d.note_20 || 0),
+      note_10: Number(d.note_10 || 0),
+      coins: Number(d.coins || 0),
+    };
+    const denomTotal =
+      normalizedDenoms.note_1000 * 1000 +
+      normalizedDenoms.note_500 * 500 +
+      normalizedDenoms.note_200 * 200 +
+      normalizedDenoms.note_100 * 100 +
+      normalizedDenoms.note_50 * 50 +
+      normalizedDenoms.note_20 * 20 +
+      normalizedDenoms.note_10 * 10 +
+      normalizedDenoms.coins;
 
-    const expectedClosingCash = Number(params.opening_float) + Number(params.cash_sales_inflow) - Number(params.cash_outflow);
-    const variance = actualCashCount - expectedClosingCash;
+    const actualCashCount =
+      denomTotal > 0
+        ? denomTotal
+        : (params.actual_cash_count !== undefined && Number.isFinite(Number(params.actual_cash_count))
+            ? Number(params.actual_cash_count)
+            : 0);
+
+    const openingFloat = Number(params.opening_float || 0);
+    const cashSalesInflow = Number(params.cash_sales_inflow || 0);
+    const cashOutflow = Number(params.cash_outflow || 0);
+    const expectedClosingCash =
+      params.expected_closing_cash !== undefined && Number.isFinite(Number(params.expected_closing_cash))
+        ? Number(params.expected_closing_cash)
+        : (openingFloat + cashSalesInflow - cashOutflow);
+    const variance = Math.round((actualCashCount - expectedClosingCash) * 100) / 100;
 
     const logId = `CSH-REG-${Date.now()}`;
     const logEntry: DailyCashRegisterLog = {
       id: logId,
-      session_date: params.session_date,
-      opening_float: Number(params.opening_float),
-      cash_sales_inflow: Number(params.cash_sales_inflow),
-      cash_outflow: Number(params.cash_outflow),
+      session_date: sessionDate,
+      opening_float: openingFloat,
+      cash_sales_inflow: cashSalesInflow,
+      cash_outflow: cashOutflow,
       expected_closing_cash: expectedClosingCash,
       actual_cash_count: actualCashCount,
       variance: variance,
-      denominations: params.denominations,
+      denominations: normalizedDenoms,
       notes: params.notes,
       closed_by: params.actor_id,
       closed_by_name: params.actor_name,
@@ -5242,10 +5344,10 @@ export class MirageDB {
     if (variance < 0) {
       const shortageAmt = Math.abs(variance);
       this.postJournal(
-        params.session_date,
+        sessionDate,
         'cash_reconciliation',
         logId,
-        `Daily Cash Till Shortage Adjustment for ${params.session_date}`,
+        `Daily Cash Till Shortage Adjustment for ${sessionDate}`,
         [
           { account_id: 'acc_cash_shortage', debit: shortageAmt, credit: 0, line_desc: `Cash till shortage on count` },
           { account_id: 'acc_cash', debit: 0, credit: shortageAmt, line_desc: `Adjust till cash balance down to physical count` },
@@ -7394,36 +7496,41 @@ export class MirageDB {
     const emp = this.employees.get(params.employee_id);
     if (!emp) throw new Error(`Employee not found: ${params.employee_id}`);
 
-    const baseSalary = emp.base_salary;
+    const baseSalary = Number(emp.base_salary || 0);
     const bonus = Number(params.bonus_commission || 0);
     const deductions = Number(params.deductions || 0);
     const netPayable = baseSalary + bonus - deductions;
+    if (netPayable < 0) {
+      throw new Error('Payroll deductions cannot exceed gross base salary plus bonus.');
+    }
 
     const payslipNum = this.allocatePayslipNumber();
     const payrollId = `PR-${Date.now()}`;
     const paymentDate = params.payment_date || new Date().toISOString().slice(0, 10);
 
     const paymentAccountId = params.payment_account_id || (emp.disbursement_method === 'bank' ? 'acc_bank' : 'acc_cash');
-    const paymentAcc = this.accounts.get(paymentAccountId) || this.accounts.get('acc_bank')!;
+    const paymentAcc = this.resolveChartAccount(paymentAccountId) || this.accounts.get('acc_bank')!;
     const salaryExpAcc = this.accounts.get('acc_salary_exp')!;
 
     // Journal: Dr Employee Salaries Expense, Cr Payment Account
-    this.postJournal(
-      paymentDate,
-      'payroll',
-      payrollId,
-      `Salary Disbursement for ${emp.name} (${params.payroll_month}, ${payslipNum})`,
-      [
-        { account_id: salaryExpAcc.id, debit: netPayable, credit: 0, line_desc: `Salary for ${emp.name} (${params.payroll_month})` },
-        { account_id: paymentAcc.id, debit: 0, credit: netPayable, line_desc: `Disbursement from ${paymentAcc.name}` },
-      ],
-      params.actor_name,
-      undefined,
-      'payroll',
-      'payroll',
-      payrollId,
-      'payroll_disbursed'
-    );
+    if (netPayable > 0) {
+      this.postJournal(
+        paymentDate,
+        'payroll',
+        payrollId,
+        `Salary Disbursement for ${emp.name} (${params.payroll_month}, ${payslipNum})`,
+        [
+          { account_id: salaryExpAcc.id, debit: netPayable, credit: 0, line_desc: `Salary for ${emp.name} (${params.payroll_month})` },
+          { account_id: paymentAcc.id, debit: 0, credit: netPayable, line_desc: `Disbursement from ${paymentAcc.name}` },
+        ],
+        params.actor_name,
+        undefined,
+        'payroll',
+        'payroll',
+        payrollId,
+        'payroll_disbursed'
+      );
+    }
 
     const payrollRecord: PayrollRecord = {
       id: payrollId,
@@ -7471,7 +7578,7 @@ export class MirageDB {
   }
 
   // 4. Financial Statements Engine: Profit & Loss Report (Section 15.2, 40.6)
-  // Step 1.1: Always filter by journal lines dated within start_date..end_date (do not use cumulative account balances).
+  // Always filter strictly by journal lines dated within start_date..end_date and capture every income/expense account so Net Profit reconciles identically with Balance Sheet Retained Earnings.
   public generateProfitLossReport(startDate?: string, endDate?: string): ProfitLossReport {
     const periodEntries = this.journalEntries.filter(entry => {
       const entryDate = entry.date.slice(0, 10);
@@ -7484,40 +7591,62 @@ export class MirageDB {
         .filter(line => line.account_id === accountId)
         .reduce((sum, line) => sum + (normalBalance === 'debit' ? line.debit - line.credit : line.credit - line.debit), 0);
 
-    const accountAmount = (accountId: string, normalBalance: 'debit' | 'credit') =>
-      journalAmount(accountId, normalBalance);
+    const accSales = journalAmount('acc_sales_rev', 'credit');
+    const accDeliv = journalAmount('acc_deliv_inc', 'credit');
+    const accService = journalAmount('acc_service_inc', 'credit');
+    const accRet = journalAmount('acc_sales_ret', 'debit');
 
-    const accSales = accountAmount('acc_sales_rev', 'credit');
-    const accDeliv = accountAmount('acc_deliv_inc', 'credit');
-    const accService = accountAmount('acc_service_inc', 'credit');
-    const accRet = accountAmount('acc_sales_ret', 'debit');
-    const accCogs = accountAmount('acc_cogs', 'debit');
+    const knownIncomeIds = new Set(['acc_sales_rev', 'acc_deliv_inc', 'acc_service_inc', 'acc_sales_ret', 'acc_other_inc']);
+    let extraIncome = 0;
+    this.accounts.forEach(acc => {
+      if (acc.type === 'income' && !knownIncomeIds.has(acc.id)) {
+        extraIncome += journalAmount(acc.id, 'credit');
+      }
+    });
+    const accOtherInc = journalAmount('acc_other_inc', 'credit') + extraIncome;
+    const accCogs = journalAmount('acc_cogs', 'debit');
 
-    const netRevenue = accSales + accDeliv + accService - accRet;
+    const netRevenue = accSales + accDeliv + accService + accOtherInc - accRet;
     const grossProfit = netRevenue - accCogs;
     const grossMarginPercent = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0;
 
-    const rent = accountAmount('acc_rent_exp', 'debit');
-    const salaries = accountAmount('acc_salary_exp', 'debit');
-    const courierFreightRto = accountAmount('acc_courier_exp', 'debit');
-    const showroomTesters = accountAmount('acc_tester_exp', 'debit');
-    const damagedStockLoss = accountAmount('acc_damaged_exp', 'debit');
-    const utilities = accountAmount('acc_util_exp', 'debit');
-    const marketing = accountAmount('acc_mkt_exp', 'debit');
-    const packing = accountAmount('acc_pack_exp', 'debit');
-    const cashShortage = accountAmount('acc_cash_shortage', 'debit');
-    const other = accountAmount('acc_office_exp', 'debit');
+    const rent = journalAmount('acc_rent_exp', 'debit');
+    const salaries = journalAmount('acc_salary_exp', 'debit');
+    const courierFreightRto = journalAmount('acc_courier_exp', 'debit');
+    const courierDiscrepancy = journalAmount('acc_courier_discrepancy', 'debit');
+    const showroomTesters = journalAmount('acc_tester_exp', 'debit');
+    const damagedStockLoss = journalAmount('acc_damaged_exp', 'debit');
+    const utilities = journalAmount('acc_util_exp', 'debit');
+    const marketing = journalAmount('acc_mkt_exp', 'debit');
+    const packing = journalAmount('acc_pack_exp', 'debit');
+    const cashShortage = journalAmount('acc_cash_shortage', 'debit');
+    const bankCharges = journalAmount('acc_bank_charges', 'debit');
+
+    const knownExpenseIds = new Set([
+      'acc_cogs', 'acc_rent_exp', 'acc_salary_exp', 'acc_courier_exp', 'acc_courier_discrepancy',
+      'acc_tester_exp', 'acc_damaged_exp', 'acc_util_exp', 'acc_mkt_exp', 'acc_pack_exp',
+      'acc_cash_shortage', 'acc_bank_charges', 'acc_office_exp',
+    ]);
+    let dynamicOtherExpenses = 0;
+    this.accounts.forEach(acc => {
+      if (acc.type === 'expense' && !knownExpenseIds.has(acc.id)) {
+        dynamicOtherExpenses += journalAmount(acc.id, 'debit');
+      }
+    });
+    const other = journalAmount('acc_office_exp', 'debit') + dynamicOtherExpenses;
 
     const totalOperatingExpenses =
       rent +
       salaries +
       courierFreightRto +
+      courierDiscrepancy +
       showroomTesters +
       damagedStockLoss +
       utilities +
       marketing +
       packing +
       cashShortage +
+      bankCharges +
       other;
 
     const netOperatingProfit = grossProfit - totalOperatingExpenses;
@@ -7529,6 +7658,7 @@ export class MirageDB {
         product_sales: accSales,
         delivery_income: accDeliv,
         service_income: accService,
+        other_income: accOtherInc,
         sales_returns: accRet,
         net_revenue: netRevenue,
       },
@@ -7539,12 +7669,14 @@ export class MirageDB {
         rent,
         salaries,
         courier_freight_rto: courierFreightRto,
+        courier_discrepancy: courierDiscrepancy,
         showroom_testers: showroomTesters,
         damaged_stock_loss: damagedStockLoss,
         utilities_office: utilities,
         marketing_ads: marketing,
         packing_supplies: packing,
         cash_shortage: cashShortage,
+        bank_charges: bankCharges,
         other,
         total_operating_expenses: totalOperatingExpenses,
       },
@@ -7639,50 +7771,86 @@ export class MirageDB {
   }
 
   // 5. Balance Sheet Report (Section 15.2, 40.6)
-  // Step 1.6: Assets = Liabilities + Equity check, show difference if any
+  // Derived strictly from journal entries <= asOfDate so Assets = Liabilities + Equity always reconciles with Trial Balance & P&L.
   public generateBalanceSheetReport(asOfDate?: string): BalanceSheetReport {
-    const cashInHand = this.accounts.get('acc_cash')?.balance || 0;
-    const bankDeposits = this.accounts.get('acc_bank')?.balance || 0;
-    const mfsWallets = (this.accounts.get('acc_bkash')?.balance || 0) + (this.accounts.get('acc_nagad')?.balance || 0);
-    const courierReceivable = this.accounts.get('acc_courier_rec')?.balance || 0;
-    const inventoryValuation = this.accounts.get('acc_inventory')?.balance || 0;
+    const targetDate = (asOfDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const tb = this.generateTrialBalanceReport({ asOfDate: targetDate });
+    const tbByAcc = new Map<string, number>();
+    tb.accounts.forEach(a => tbByAcc.set(a.id, a.net_balance));
 
-    const totalAssets = cashInHand + bankDeposits + mfsWallets + courierReceivable + inventoryValuation;
+    const bal = (accountId: string) => tbByAcc.get(accountId) || 0;
 
-    const supplierPayables = this.accounts.get('acc_supp_pay')?.balance || 0;
-    const accruedExpenses = 0;
-    const totalLiabilities = supplierPayables + accruedExpenses;
+    const cashInHand = bal('acc_cash');
+    const bankDeposits = bal('acc_bank') + bal('acc_bank_personal');
+    const mfsWallets = bal('acc_bkash') + bal('acc_nagad');
+    const courierReceivable = bal('acc_courier_rec');
+    const inventoryValuation = bal('acc_inventory');
 
-    const ownerCapital = this.accounts.get('acc_equity')?.balance || 0;
-    const pnl = this.generateProfitLossReport(undefined, asOfDate);
-    const currentRetainedEarnings = pnl.net_operating_profit;
-    const totalEquity = ownerCapital + currentRetainedEarnings;
+    const namedAssetIds = new Set([
+      'acc_cash', 'acc_bank', 'acc_bank_personal', 'acc_bkash', 'acc_nagad',
+      'acc_courier_rec', 'acc_inventory',
+    ]);
+    let otherAssets = 0;
+    const assetLines: { id: string; code: string; name: string; balance: number }[] = [];
+    const liabilityLines: { id: string; code: string; name: string; balance: number }[] = [];
+    const equityLines: { id: string; code: string; name: string; balance: number }[] = [];
+
+    let totalAssets = 0;
+    let totalLiabilities = 0;
+    let ownerCapital = 0;
+
+    for (const acc of tb.accounts) {
+      if (acc.type === 'asset') {
+        totalAssets += acc.net_balance;
+        if (!namedAssetIds.has(acc.id)) otherAssets += acc.net_balance;
+        assetLines.push({ id: acc.id, code: acc.code, name: acc.name, balance: acc.net_balance });
+      } else if (acc.type === 'liability') {
+        totalLiabilities += acc.net_balance;
+        liabilityLines.push({ id: acc.id, code: acc.code, name: acc.name, balance: acc.net_balance });
+      } else if (acc.type === 'equity') {
+        ownerCapital += acc.net_balance;
+        equityLines.push({ id: acc.id, code: acc.code, name: acc.name, balance: acc.net_balance });
+      }
+    }
+
+    const supplierPayables = bal('acc_supp_pay');
+    const accruedExpenses = Math.round((totalLiabilities - supplierPayables) * 100) / 100;
+
+    const pnl = this.generateProfitLossReport(undefined, targetDate);
+    const currentRetainedEarnings = Math.round(pnl.net_operating_profit * 100) / 100;
+    const totalEquity = Math.round((ownerCapital + currentRetainedEarnings) * 100) / 100;
+    totalAssets = Math.round(totalAssets * 100) / 100;
+    totalLiabilities = Math.round(totalLiabilities * 100) / 100;
 
     const difference = Math.round((totalAssets - (totalLiabilities + totalEquity)) * 100) / 100;
     const isBalanced = Math.abs(difference) <= 0.01;
 
     return {
-      as_of_date: asOfDate || new Date().toISOString().slice(0, 10),
+      as_of_date: targetDate,
       assets: {
-        cash_in_hand: cashInHand,
-        bank_deposits: bankDeposits,
-        mfs_wallets: mfsWallets,
-        courier_receivable: courierReceivable,
-        inventory_valuation: inventoryValuation,
+        cash_in_hand: Math.round(cashInHand * 100) / 100,
+        bank_deposits: Math.round(bankDeposits * 100) / 100,
+        mfs_wallets: Math.round(mfsWallets * 100) / 100,
+        courier_receivable: Math.round(courierReceivable * 100) / 100,
+        inventory_valuation: Math.round(inventoryValuation * 100) / 100,
+        other_assets: Math.round(otherAssets * 100) / 100,
         total_assets: totalAssets,
       },
       liabilities: {
-        supplier_payables: supplierPayables,
+        supplier_payables: Math.round(supplierPayables * 100) / 100,
         accrued_expenses: accruedExpenses,
         total_liabilities: totalLiabilities,
       },
       equity: {
-        owner_capital: ownerCapital,
+        owner_capital: Math.round(ownerCapital * 100) / 100,
         current_retained_earnings: currentRetainedEarnings,
         total_equity: totalEquity,
       },
+      asset_lines: assetLines,
+      liability_lines: liabilityLines,
+      equity_lines: equityLines,
       is_balanced: isBalanced,
-      difference: difference,
+      difference,
     };
   }
 
@@ -7895,22 +8063,20 @@ export class MirageDB {
         const d = o.business_date || (o.transaction_date ? o.transaction_date.slice(0, 10) : o.created_at.slice(0, 10));
         return d === date;
       });
+      const activeDayOrders = dayOrders.filter(o => o.status !== 'cancelled');
 
       const dayReturns = allReturns.filter(r => r.created_at.slice(0, 10) === date);
-      const dayExpenses = allExpenses.filter(e => e.date === date);
+      const dayExpenses = allExpenses.filter(e => e.date === date && e.status !== 'voided');
 
-      const ordersCount = dayOrders.length;
-      const orderQty = dayOrders.reduce((sum, o) => sum + o.items.reduce((s, it) => s + it.quantity, 0), 0);
-      const orderVal = dayOrders.reduce((sum, o) => sum + o.total, 0);
+      const ordersCount = activeDayOrders.length;
+      const orderQty = activeDayOrders.reduce((sum, o) => sum + o.items.reduce((s, it) => s + it.quantity, 0), 0);
+      const orderVal = activeDayOrders.reduce((sum, o) => sum + o.total, 0);
 
-      // Product quantity in non-cancelled orders
-      const productQty = dayOrders
-        .filter(o => o.status !== 'cancelled')
-        .reduce((sum, o) => sum + o.items.reduce((s, it) => s + it.quantity, 0), 0);
+      const productQty = orderQty;
 
-      const draftPending = dayOrders.filter(o => o.status === 'confirmed' || o.status === 'packed').length;
-      const delivPending = dayOrders.filter(o => o.status === 'dispatched').length;
-      const delivDone = dayOrders.filter(o => o.status === 'delivered').length;
+      const draftPending = activeDayOrders.filter(o => o.status === 'confirmed' || o.status === 'packed').length;
+      const delivPending = activeDayOrders.filter(o => o.status === 'dispatched').length;
+      const delivDone = activeDayOrders.filter(o => o.status === 'delivered').length;
 
       // Returns on this date
       const returnQty = dayReturns.reduce((sum, r) => sum + r.items.reduce((s, it) => s + it.quantity, 0), 0);
@@ -7924,7 +8090,7 @@ export class MirageDB {
       let nagadCol = 0;
       let otherCol = 0;
 
-      for (const order of dayOrders) {
+      for (const order of activeDayOrders) {
         if (order.payments) {
           for (const pay of order.payments) {
             if (pay.status === 'completed' && pay.method !== 'cod_pending') {
@@ -7954,10 +8120,14 @@ export class MirageDB {
 
       const totalCol = cashCol + bankCol + bkashPersCol + bkashMerchCol + nagadCol + otherCol;
 
-      // COGS for orders on this date
-      const dayCogs = dayOrders
-        .filter(o => o.status === 'delivered' || (o.channel === 'walk-in' && o.status !== 'cancelled'))
-        .reduce((sum, o) => sum + o.items.reduce((s, it) => s + (it.unit_cost_at_sale || 2200) * it.quantity, 0), 0);
+      // COGS for orders on this date (using true unit_cost_at_sale or product avg_cost, never a synthetic hardcoded fallback)
+      const dayCogs = activeDayOrders
+        .filter(o => o.status === 'delivered' || o.channel === 'walk-in')
+        .reduce((sum, o) => sum + o.items.reduce((s, it) => {
+          const fallbackCost = this.products.get(it.product_id)?.avg_cost || 0;
+          const unitCost = it.unit_cost_at_sale ?? fallbackCost;
+          return s + unitCost * it.quantity;
+        }, 0), 0);
 
       // Operating expenses for this date
       const dayExp = dayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
@@ -7986,8 +8156,8 @@ export class MirageDB {
         cogs_invoice_cost: dayCogs,
         operating_expenses: dayExp,
         collection_balance: colBal,
-        order_ids: dayOrders.map(o => o.id),
-        invoice_numbers: dayOrders.map(o => o.invoice_number),
+        order_ids: activeDayOrders.map(o => o.id),
+        invoice_numbers: activeDayOrders.map(o => o.invoice_number),
       });
 
       totalOrders += ordersCount;
@@ -8041,6 +8211,9 @@ export class MirageDB {
   // 3. Automated Financial Cross-Check & Ledger Reconciliation
   public generateFinancialCrossCheckReport(): FinancialCrossCheckReport {
     const checks: FinancialCrossCheckItem[] = [];
+    const tb = this.generateTrialBalanceReport();
+    const tbBal = new Map<string, number>();
+    tb.accounts.forEach(a => tbBal.set(a.id, a.net_balance));
 
     // Check 1: Operational Sales vs General Ledger Revenue
     const completedOrders = Array.from(this.orders.values()).filter(
@@ -8051,10 +8224,10 @@ export class MirageDB {
       0
     );
     const glSalesRev =
-      (this.accounts.get('acc_sales_rev')?.balance || 0) +
-      (this.accounts.get('acc_deliv_inc')?.balance || 0) +
-      (this.accounts.get('acc_service_inc')?.balance || 0) -
-      (this.accounts.get('acc_sales_ret')?.balance || 0);
+      (tbBal.get('acc_sales_rev') || 0) +
+      (tbBal.get('acc_deliv_inc') || 0) +
+      (tbBal.get('acc_service_inc') || 0) -
+      (tbBal.get('acc_sales_ret') || 0);
     const salesVariance = Math.abs(operationalNetSales - glSalesRev);
     checks.push({
       id: 'chk_sales_rev',
@@ -8070,10 +8243,10 @@ export class MirageDB {
       notes: salesVariance < 1 ? 'Authoritative double-entry sales matching is complete.' : `Identified ৳${salesVariance.toLocaleString()} variance between operational orders and GL revenue.`,
     });
 
-    // Check 2: Direct Order Payments vs Payment Accounts Inflows
+    // Check 2: Direct Order Payments vs Payment Accounts Sales Inflows
     let operationalPaymentsTotal = 0;
     this.orders.forEach(o => {
-      if (o.payments) {
+      if (o.status !== 'cancelled' && o.payments) {
         o.payments.forEach(p => {
           if (p.status === 'completed' && p.method !== 'cod_pending') {
             operationalPaymentsTotal += Number(p.amount) || 0;
@@ -8082,12 +8255,24 @@ export class MirageDB {
       }
     });
 
-    // Sum of sales revenue inflows deposited into payment accounts
     let paymentAccountsInflow = 0;
     this.journalEntries.forEach(entry => {
-      if (entry.reference_id?.startsWith('ORD-') || entry.description.toLowerCase().includes('sale') || entry.description.toLowerCase().includes('invoice') || entry.description.toLowerCase().includes('payment')) {
+      const isSalesReceiptEntry =
+        entry.transaction_type === 'pos_sale' ||
+        entry.source_type === 'pos_sale' ||
+        entry.source_type === 'order' ||
+        (entry.reference_id?.startsWith('ORD-') ?? false) ||
+        (entry.reference_id?.startsWith('INV-') ?? false);
+      if (isSalesReceiptEntry) {
         entry.lines.forEach(l => {
-          if (l.account_id.startsWith('acc_pmt_') || l.account_id === 'acc_cash' || l.account_id === 'acc_bank' || l.account_id === 'acc_bkash' || l.account_id === 'acc_nagad') {
+          if (
+            l.account_id.startsWith('acc_pmt_') ||
+            l.account_id === 'acc_cash' ||
+            l.account_id === 'acc_bank' ||
+            l.account_id === 'acc_bank_personal' ||
+            l.account_id === 'acc_bkash' ||
+            l.account_id === 'acc_nagad'
+          ) {
             paymentAccountsInflow += Number(l.debit || 0);
           }
         });
@@ -8144,12 +8329,12 @@ export class MirageDB {
       b => b.status === 'delivered' && b.payout_status !== 'reconciled'
     );
     const expectedUnsettledCod = unsettledDeliveredBookings.reduce((s, b) => s + b.cod_amount, 0);
-    const glCourierReceivable = this.accounts.get('acc_courier_rec')?.balance || 0;
+    const glCourierReceivable = tbBal.get('acc_courier_rec') || 0;
     const courierVariance = Math.abs(expectedUnsettledCod - glCourierReceivable);
     checks.push({
       id: 'chk_courier_receivable',
       title: 'Unsettled Courier COD vs Courier Receivable GL',
-      description: 'Cross-checks unsettled delivered Steadfast consignment amounts against GL Courier Receivable (Account 1040).',
+      description: 'Cross-checks unsettled delivered Steadfast consignment amounts against GL Courier Receivable (Account 1100).',
       operational_metric_label: 'Expected Delivered Unsettled COD',
       operational_amount: expectedUnsettledCod,
       accounting_metric_label: 'GL Courier Receivable Balance',
@@ -8161,16 +8346,18 @@ export class MirageDB {
     });
 
     // Check 5: Physical Inventory Valuation vs Balance Sheet Inventory Asset
-    const physicalStockValuation = Array.from(this.products.values()).reduce(
-      (s, p) => s + (p.stock_on_hand || 0) * (p.avg_cost || 0),
-      0
-    );
-    const glInventoryAsset = this.accounts.get('acc_inventory')?.balance || 0;
+    let physicalStockValuation = 0;
+    this.inventory.forEach(inv => {
+      const prod = this.products.get(inv.product_id);
+      const unitCost = inv.avg_cost || (prod ? prod.avg_cost : 0) || 0;
+      physicalStockValuation += (inv.on_hand || 0) * unitCost;
+    });
+    const glInventoryAsset = tbBal.get('acc_inventory') || 0;
     const invVariance = Math.abs(physicalStockValuation - glInventoryAsset);
     checks.push({
       id: 'chk_inventory_valuation',
       title: 'Inventory Stock Valuation vs GL Inventory Account',
-      description: 'Cross-checks real-time stock-on-hand multiplied by weighted-average unit cost against GL Asset Account 1050.',
+      description: 'Cross-checks real-time stock-on-hand across warehouses multiplied by weighted-average unit cost against GL Asset Account 1200.',
       operational_metric_label: 'Stock-on-Hand Physical Valuation',
       operational_amount: physicalStockValuation,
       accounting_metric_label: 'GL Inventory Asset Balance',
@@ -10163,6 +10350,7 @@ export class MirageDB {
     ];
 
     this.journalEntries = entries;
+    this.syncAccountBalancesFromJournalEntries();
   }
 
   private seedPackagingMaterials(): void {

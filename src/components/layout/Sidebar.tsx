@@ -235,19 +235,19 @@ export const Sidebar: React.FC = () => {
                   aria-expanded={!collapsed ? isExpanded : undefined}
                   aria-current={active ? 'page' : undefined}
                   title={collapsed ? item.label : undefined}
-                  className={`w-full flex items-center ${
-                    collapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
+                  className={`w-full flex items-center text-left ${
+                    collapsed ? 'justify-center p-2.5' : 'justify-between gap-2 px-3 py-2.5'
                   } rounded-lg text-sm font-medium transition-colors cursor-pointer relative ${
                     active
                       ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-active-text)]'
                       : 'text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)] hover:text-[var(--sidebar-text)]'
                   }`}
                 >
-                  <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
-                    <span className={active ? 'text-[var(--accent)]' : 'text-[var(--sidebar-text)]/70'}>
+                  <div className={`flex items-center min-w-0 ${collapsed ? 'justify-center' : 'gap-3'}`}>
+                    <span className={`shrink-0 ${active ? 'text-[var(--accent)]' : 'text-[var(--sidebar-text)]/70'}`}>
                       {ICON_MAP[item.icon] || <Boxes className="w-5 h-5" />}
                     </span>
-                    {!collapsed && <span>{item.label}</span>}
+                    {!collapsed && <span className="leading-snug">{item.label}</span>}
                   </div>
 
                   {collapsed && badge !== null && (
@@ -255,7 +255,7 @@ export const Sidebar: React.FC = () => {
                   )}
 
                   {!collapsed && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {badge !== null && (
                         <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-[var(--accent)]/20 text-[var(--accent)]">
                           {badge}

@@ -1831,10 +1831,14 @@ export interface HRDashboardSummary {
   active_employees: number;
   on_leave_today: number;
   present_today: number;
+  late_today?: number;
+  absent_today?: number;
   attendance_rate_percent: number;
   pending_leaves_count: number;
   pending_regularizations_count: number;
   pending_advances_count: number;
+  open_positions?: number;
+  pending_exits_count?: number;
   expiring_documents_count: number;
   upcoming_birthdays_count: number;
   monthly_payroll_estimate: number;
@@ -1846,6 +1850,7 @@ export interface ProfitLossReport {
     product_sales: number;
     delivery_income: number;
     service_income?: number;
+    other_income?: number;
     sales_returns: number;
     net_revenue: number;
   };
@@ -1856,17 +1861,26 @@ export interface ProfitLossReport {
     rent: number;
     salaries: number;
     courier_freight_rto: number;
+    courier_discrepancy?: number;
     showroom_testers: number;
     damaged_stock_loss: number;
     utilities_office: number;
     marketing_ads: number;
     packing_supplies: number;
     cash_shortage: number;
+    bank_charges?: number;
     other: number;
     total_operating_expenses: number;
   };
   net_operating_profit: number;
   net_margin_percent: number;
+}
+
+export interface BalanceSheetLineItem {
+  id: string;
+  code: string;
+  name: string;
+  balance: number;
 }
 
 export interface BalanceSheetReport {
@@ -1877,6 +1891,7 @@ export interface BalanceSheetReport {
     mfs_wallets: number;
     courier_receivable: number;
     inventory_valuation: number;
+    other_assets?: number;
     total_assets: number;
   };
   liabilities: {
@@ -1889,6 +1904,9 @@ export interface BalanceSheetReport {
     current_retained_earnings: number;
     total_equity: number;
   };
+  asset_lines?: BalanceSheetLineItem[];
+  liability_lines?: BalanceSheetLineItem[];
+  equity_lines?: BalanceSheetLineItem[];
   is_balanced: boolean;
   difference?: number;
 }

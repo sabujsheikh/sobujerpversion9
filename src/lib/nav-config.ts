@@ -188,14 +188,14 @@ export const NAV_CONFIG: NavItem[] = [
   },
   {
     id: 'staff',
-    label: 'Staff',
+    label: 'HR',
     icon: 'UserCheck',
     path: '/staff',
     requiredCapabilities: ['view_hr_module', 'manage_hr', 'view_own_employee_portal'],
   },
   {
     id: 'inventory',
-    label: 'Inventory',
+    label: 'Products & Inventory',
     icon: 'Boxes',
     requiredCapabilities: [
       'view_inventory_stock',

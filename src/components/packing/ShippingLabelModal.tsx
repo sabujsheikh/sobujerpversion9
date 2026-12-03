@@ -72,19 +72,19 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
                   <div className="text-xs font-black tracking-widest uppercase flex items-center gap-1">
                     <Truck className="w-4 h-4 inline" /> STEADFAST COURIER
                   </div>
-                  <div className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5">
+                  <div className="text-[10px] text-gray-600 font-mono mt-0.5">
                     Express Parcel Service
                   </div>
                 </div>
 
                 <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold text-[var(--text-secondary)]">Cash On Delivery</div>
+                  <div className="text-[10px] uppercase font-bold text-gray-600">Cash On Delivery</div>
                   <div className="text-xl font-black font-num">&#2547;{order.total.toLocaleString()}</div>
                 </div>
               </div>
 
               {/* Tracking Barcode */}
-              <div className="mt-2 text-center flex flex-col items-center bg-[var(--surface-sunken)] p-1 border border-black/30 rounded">
+              <div className="mt-2 text-center flex flex-col items-center bg-gray-50 p-1 border border-black/30 rounded">
                 <BarcodeSvg value={trackingCode} height={42} width={1.8} className="w-full max-w-[320px]" />
                 <div className="text-[11px] font-mono font-bold tracking-widest mt-0.5">
                   TRACKING: {trackingCode}
@@ -94,7 +94,7 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
 
             {/* Recipient Details (Large, Bold for Courier Riders) */}
             <div className="border-b-2 border-black pb-3 mb-3">
-              <div className="text-[10px] font-black uppercase text-[var(--text-secondary)] tracking-wider">
+              <div className="text-[10px] font-black uppercase text-gray-600 tracking-wider">
                 DELIVER TO (RECIPIENT):
               </div>
               <div className="text-base font-black uppercase mt-1">{order.customer_name}</div>
@@ -111,15 +111,15 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
               <div>
                 <span className="font-black">FROM (RETURN SENDER):</span>
                 <div className="font-bold">{settings?.business_name || 'Mirage Perfume Bangladesh'}</div>
-                <div className="text-[10px] text-[var(--text-secondary)]">Police Plaza Concord, Gulshan-1, Dhaka</div>
+                <div className="text-[10px] text-gray-600">Police Plaza Concord, Gulshan-1, Dhaka</div>
                 <div className="text-[10px] font-mono">Hotline: {settings?.phone || '01700000000'}</div>
               </div>
               <div className="text-right flex flex-col justify-between">
                 <div>
-                  <span className="text-[10px] text-[var(--text-secondary)]">INVOICE:</span>
+                  <span className="text-[10px] text-gray-600">INVOICE:</span>
                   <div className="font-mono font-black">{order.invoice_number}</div>
                 </div>
-                <div className="text-[10px] font-mono text-[var(--text-secondary)]">
+                <div className="text-[10px] font-mono text-gray-600">
                   {new Date(order.created_at).toLocaleDateString('en-GB')}
                 </div>
               </div>
@@ -127,13 +127,13 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
 
             {/* Order Contents (SKU breakdown) */}
             <div className="border-b-2 border-black pb-2 mb-2">
-              <div className="text-[10px] font-black uppercase text-[var(--text-secondary)] mb-1 flex justify-between">
+              <div className="text-[10px] font-black uppercase text-gray-600 mb-1 flex justify-between">
                 <span>PARCEL CONTENTS ({order.items.reduce((s, i) => s + i.quantity, 0)} ITEMS)</span>
                 <span>QTY</span>
               </div>
               <div className="space-y-1 text-xs">
                 {order.items.map((item, idx) => (
-                  <div key={idx} className="flex justify-between items-start border-b border-[var(--border)] pb-1">
+                  <div key={idx} className="flex justify-between items-start border-b border-gray-300 pb-1">
                     <div className="pr-2">
                       <span className="font-mono font-bold text-[11px] mr-1">[{item.sku}]</span>
                       <span className="font-medium text-[11px]">{item.product_name}</span>
@@ -156,7 +156,7 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>QA VERIFIED & PACKED</span>
                 </div>
-                <div className="text-[var(--text-secondary)] font-mono">
+                <div className="text-gray-600 font-mono">
                   {order.packed_by_name || 'Packing Staff'} &#8226; {order.package_weight_grams || 450}g
                 </div>
               </div>

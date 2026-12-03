@@ -1,113 +1,125 @@
 import React, { useState } from 'react';
-import {
-  Clock,
-  Calendar,
-  Search,
-  Plus,
-  CheckCircle,
-  XCircle,
-  AlertCircle,
-  Check,
-  X,
-  FileCheck,
-  UserCheck,
-  Filter,
-} from 'lucide-react';
-import { StatusBadge } from '../common/StatusBadge';
+import { Plus, X, AlertCircle } from 'lucide-react';
 
 interface AttendanceTabProps {
   attendanceRecords: any[];
   regularizations: any[];
   employees: any[];
+  canManageHr?: boolean;
   onManualAttendance: (data: any) => Promise<void>;
   onRequestRegularization: (data: any) => Promise<void>;
-  onReviewRegularization: (id: string, status: string, notes: string) => Promise<void>;
-  onPunchAttendance: (data: any) => Promise<void>;
+  onReviewRegularization: (id: string, status: 'approved' | 'rejected', notes: string) => Promise<void>;
+  onLoadDate: (date: string) => Promise<void>;
+}
+
+function calcWorkedHours(checkIn?: string, checkOut?: string): string {
+  if (!checkIn || !checkOut) return '--';
+  const [inH, inM] = checkIn.split(':').map(Number);
+  const [outH, outM] = checkOut.split(':').map(Number);
+  if ([inH, inM, outH, outM].some(Number.isNaN)) return '--';
+  const mins = outH * 60 + outM - (inH * 60 + inM);
+  if (mins <= 0) return '--';
+  return `${(mins / 60).toFixed(1)} hrs`;
 }
 
 export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   attendanceRecords,
   regularizations,
   employees,
+  canManageHr = false,
   onManualAttendance,
   onRequestRegularization,
   onReviewRegularization,
-  onPunchAttendance,
+  onLoadDate,
 }) => {
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
   const [empFilter, setEmpFilter] = useState('');
   const [activeSubTab, setActiveSubTab] = useState<'records' | 'regularizations'>('records');
 
-  // Manual Attendance Modal
   const [showManualModal, setShowManualModal] = useState(false);
   const [manualForm, setManualForm] = useState({
     employee_id: employees[0]?.id || '',
     date: new Date().toISOString().slice(0, 10),
-    clock_in: '09:00',
-    clock_out: '18:00',
+    check_in: '10:00',
+    check_out: '19:00',
     status: 'present',
-    reason: '',
+    correction_reason: '',
   });
+  const [manualError, setManualError] = useState<string | null>(null);
 
-  // Request Regularization Modal
   const [showRegModal, setShowRegModal] = useState(false);
   const [regForm, setRegForm] = useState({
     employee_id: employees[0]?.id || '',
     date: new Date().toISOString().slice(0, 10),
-    requested_clock_in: '09:00',
-    requested_clock_out: '18:00',
+    proposed_check_in: '10:00',
+    proposed_check_out: '19:00',
     reason: '',
   });
+  const [regError, setRegError] = useState<string | null>(null);
 
-  // Review Regularization Modal
   const [reviewingReg, setReviewingReg] = useState<any | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  const handleDateChange = async (nextDate: string) => {
+    setSelectedDate(nextDate);
+    await onLoadDate(nextDate);
+  };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualForm.reason) {
-      alert('Mandatory reason required for manual attendance override.');
+    setManualError(null);
+    if (manualForm.correction_reason.trim().length < 5) {
+      setManualError('Correction reason must be at least 5 characters.');
       return;
     }
     try {
-      const inIso = `${manualForm.date}T${manualForm.clock_in}:00`;
-      const outIso = manualForm.clock_out ? `${manualForm.date}T${manualForm.clock_out}:00` : undefined;
       await onManualAttendance({
-        employee_id: manualForm.employee_id,
+        employee_id: manualForm.employee_id || employees[0]?.id,
         date: manualForm.date,
-        clock_in: inIso,
-        clock_out: outIso,
+        check_in: manualForm.check_in,
+        check_out: manualForm.check_out,
         status: manualForm.status,
-        reason: manualForm.reason,
+        correction_reason: manualForm.correction_reason.trim(),
       });
       setShowManualModal(false);
+      setManualForm({ ...manualForm, correction_reason: '' });
     } catch (err: any) {
-      alert(err.message || 'Failed to submit manual attendance');
+      setManualError(err.message || 'Failed to record manual attendance.');
     }
   };
 
   const handleRegSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regForm.reason) {
-      alert('Please state reason for regularization.');
+    setRegError(null);
+    if (!regForm.reason.trim()) {
+      setRegError('Explanation is required.');
       return;
     }
     try {
-      await onRequestRegularization(regForm);
+      await onRequestRegularization({
+        employee_id: regForm.employee_id || employees[0]?.id,
+        date: regForm.date,
+        proposed_check_in: regForm.proposed_check_in,
+        proposed_check_out: regForm.proposed_check_out,
+        reason: regForm.reason.trim(),
+      });
       setShowRegModal(false);
+      setRegForm({ ...regForm, reason: '' });
     } catch (err: any) {
-      alert(err.message || 'Regularization request failed');
+      setRegError(err.message || 'Regularization submission failed.');
     }
   };
 
   const handleReviewDecision = async (status: 'approved' | 'rejected') => {
     if (!reviewingReg) return;
+    setReviewError(null);
     try {
       await onReviewRegularization(reviewingReg.id, status, reviewNotes);
       setReviewingReg(null);
       setReviewNotes('');
     } catch (err: any) {
-      alert(err.message || 'Review action failed');
+      setReviewError(err.message || 'Failed to review regularization request.');
     }
   };
 
@@ -117,33 +129,37 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
     return matchesDate && matchesEmp;
   });
 
+  const pendingRegCount = regularizations.filter(r => r.status === 'pending').length;
+
   return (
-    <div className="space-y-6">
-      {/* Subtabs Bar & Action Buttons */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-4 rounded-xl border border-stone-200 shadow-sm">
-        <div className="flex items-center gap-2">
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={() => setActiveSubTab('records')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition ${
               activeSubTab === 'records'
-                ? 'bg-stone-900 text-white'
-                : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
             }`}
           >
-            Attendance Roll & Logs
+            Attendance Log
           </button>
           <button
+            type="button"
             onClick={() => setActiveSubTab('regularizations')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition flex items-center gap-1.5 ${
               activeSubTab === 'regularizations'
-                ? 'bg-stone-900 text-white'
-                : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
             }`}
           >
-            <span>Regularization Requests</span>
-            {regularizations.filter(r => r.status === 'pending').length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px]">
-                {regularizations.filter(r => r.status === 'pending').length}
+            <span>Regularizations</span>
+            {pendingRegCount > 0 && (
+              <span className="font-num text-[10px] px-1.5 py-0.2 rounded bg-[var(--status-amber)] text-white font-semibold">
+                {pendingRegCount}
               </span>
             )}
           </button>
@@ -151,186 +167,124 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setShowRegModal(true)}
-            className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-lg text-xs font-bold transition"
+            type="button"
+            onClick={() => {
+              setRegForm(f => ({ ...f, employee_id: f.employee_id || employees[0]?.id || '' }));
+              setRegError(null);
+              setShowRegModal(true);
+            }}
+            className="px-3 py-1.5 bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text)] rounded-md text-xs font-medium transition"
           >
             Request Regularization
           </button>
-          <button
-            onClick={() => setShowManualModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-900 hover:bg-stone-800 text-white rounded-lg text-xs font-bold transition shadow-sm"
-          >
-            <Plus className="w-3.5 h-3.5" /> Manual Attendance Entry
-          </button>
+          {canManageHr && (
+            <button
+              type="button"
+              onClick={() => {
+                setManualForm(f => ({ ...f, employee_id: f.employee_id || employees[0]?.id || '' }));
+                setManualError(null);
+                setShowManualModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] rounded-md text-xs font-semibold transition"
+            >
+              <Plus className="w-3.5 h-3.5" /> Manual Entry
+            </button>
+          )}
         </div>
       </div>
 
       {activeSubTab === 'records' ? (
-        <div className="space-y-4">
-          {/* Filters */}
-          <div className="flex flex-wrap items-center gap-3 bg-white p-3 rounded-lg border border-stone-200 text-xs">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3 bg-[var(--card)] p-3 rounded-lg border border-[var(--border)] text-xs">
             <div className="flex items-center gap-2">
-              <span className="text-stone-500 font-medium">Filter Date:</span>
+              <span className="text-[var(--text-muted)] font-medium">Date:</span>
               <input
                 type="date"
                 value={selectedDate}
-                onChange={e => setSelectedDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
+                onChange={e => handleDateChange(e.target.value)}
+                className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
               />
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-stone-500 font-medium">Employee:</span>
+              <span className="text-[var(--text-muted)] font-medium">Employee:</span>
               <select
                 value={empFilter}
                 onChange={e => setEmpFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded border border-stone-300 bg-white focus:outline-none focus:border-amber-500"
+                className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
               >
                 <option value="">All Employees</option>
                 {employees.map(e => (
                   <option key={e.id} value={e.id}>
-                    {e.name} ({e.designation || 'Staff'})
+                    {e.name}
                   </option>
                 ))}
               </select>
             </div>
             <button
+              type="button"
               onClick={() => {
-                setSelectedDate('');
                 setEmpFilter('');
+                handleDateChange('');
               }}
-              className="text-amber-600 hover:underline text-xs ml-auto"
+              className="text-xs text-[var(--accent)] hover:underline ml-auto font-medium"
             >
-              Clear Filters
+              Show All Dates
             </button>
           </div>
 
-          {/* Table */}
-          <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-stone-700">
-                <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 font-semibold uppercase tracking-wider text-[11px]">
-                  <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Employee</th>
-                    <th className="py-3 px-4">Clock In</th>
-                    <th className="py-3 px-4">Clock Out</th>
-                    <th className="py-3 px-4">Total Hours</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4">Method / Reason</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-100">
-                  {filteredAttendance.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-8 text-center text-stone-400">
-                        No attendance records found for this criteria.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredAttendance.map(att => (
-                      <tr key={att.id} className="hover:bg-stone-50/70">
-                        <td className="py-3 px-4 font-medium text-stone-900">{att.date}</td>
-                        <td className="py-3 px-4 font-bold text-stone-900">{att.employee_name}</td>
-                        <td className="py-3 px-4 text-emerald-700 font-medium">
-                          {att.clock_in ? new Date(att.clock_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--'}
-                        </td>
-                        <td className="py-3 px-4 text-rose-700 font-medium">
-                          {att.clock_out ? new Date(att.clock_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--'}
-                        </td>
-                        <td className="py-3 px-4 font-semibold text-stone-900">
-                          {att.working_hours ? `${att.working_hours.toFixed(1)} hrs` : '--'}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              att.status === 'present'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : att.status === 'late'
-                                ? 'bg-amber-100 text-amber-800'
-                                : att.status === 'half_day'
-                                ? 'bg-blue-100 text-blue-800'
-                                : att.status === 'on_leave'
-                                ? 'bg-purple-100 text-purple-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {att.status.toUpperCase()}
-                          </span>
-                          {att.late_minutes > 0 && (
-                            <span className="text-[10px] text-amber-600 block">+{att.late_minutes}m late</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-stone-500">
-                          {att.is_manual ? (
-                            <span className="text-amber-700 font-medium">
-                              Manual: {att.notes || att.manual_reason || 'Admin Entry'}
-                            </span>
-                          ) : (
-                            <span className="text-stone-600">Terminal Punch</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* Regularizations Subtab */
-        <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-stone-700">
-              <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 font-semibold uppercase tracking-wider text-[11px]">
+          <div className="dense-table-container">
+            <table className="dense-table">
+              <thead>
                 <tr>
-                  <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4">Target Date</th>
-                  <th className="py-3 px-4">Requested Punch Times</th>
-                  <th className="py-3 px-4">Reason</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                  <th>Date</th>
+                  <th>Employee</th>
+                  <th>Check In</th>
+                  <th>Check Out</th>
+                  <th>Duration</th>
+                  <th>Status</th>
+                  <th>Source / Remarks</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-stone-100">
-                {regularizations.length === 0 ? (
+              <tbody>
+                {filteredAttendance.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-stone-400">
-                      No attendance regularization requests on record.
+                    <td colSpan={7} className="py-10 text-center text-[var(--text-muted)]">
+                      No attendance records found.
                     </td>
                   </tr>
                 ) : (
-                  regularizations.map(reg => (
-                    <tr key={reg.id} className="hover:bg-stone-50/70">
-                      <td className="py-3 px-4 font-bold text-stone-900">{reg.employee_name}</td>
-                      <td className="py-3 px-4 font-medium text-stone-800">{reg.date}</td>
-                      <td className="py-3 px-4">
-                        In: {reg.requested_clock_in || '--:--'} • Out: {reg.requested_clock_out || '--:--'}
-                      </td>
-                      <td className="py-3 px-4 text-stone-600 max-w-xs truncate">{reg.reason}</td>
-                      <td className="py-3 px-4">
+                  filteredAttendance.map(att => (
+                    <tr key={att.id}>
+                      <td className="font-num font-medium text-[var(--text)]">{att.date}</td>
+                      <td className="font-semibold text-[var(--text)]">{att.employee_name}</td>
+                      <td className="font-num text-[var(--status-green)] font-medium">{att.check_in || '--:--'}</td>
+                      <td className="font-num text-[var(--text-secondary)] font-medium">{att.check_out || '--:--'}</td>
+                      <td className="font-num text-[var(--text)]">{calcWorkedHours(att.check_in, att.check_out)}</td>
+                      <td>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            reg.status === 'approved'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : reg.status === 'rejected'
-                              ? 'bg-rose-100 text-rose-800'
-                              : 'bg-amber-100 text-amber-800'
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                            att.status === 'present'
+                              ? 'bg-[var(--status-green)]/15 text-[var(--status-green)]'
+                              : att.status === 'late'
+                              ? 'bg-[var(--status-amber)]/15 text-[var(--status-amber)]'
+                              : att.status === 'half_day'
+                              ? 'bg-[var(--status-teal)]/15 text-[var(--status-teal)]'
+                              : 'bg-[var(--status-red)]/15 text-[var(--status-red)]'
                           }`}
                         >
-                          {reg.status.toUpperCase()}
+                          {String(att.status || '').replace('_', ' ')}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        {reg.status === 'pending' ? (
-                          <button
-                            onClick={() => setReviewingReg(reg)}
-                            className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-white rounded text-xs font-bold"
-                          >
-                            Review
-                          </button>
+                      <td className="text-[var(--text-secondary)]">
+                        {att.is_manual ? (
+                          <span className="text-[var(--status-amber)]">
+                            Manual · {att.correction_reason || att.notes || 'Corrected'}
+                          </span>
                         ) : (
-                          <span className="text-stone-400 text-[11px]">Completed</span>
+                          <span className="capitalize">
+                            {att.punch_in_method || 'web'}
+                            {att.notes ? ` · ${att.notes}` : ''}
+                          </span>
                         )}
                       </td>
                     </tr>
@@ -340,126 +294,96 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
             </table>
           </div>
         </div>
+      ) : (
+        <div className="dense-table-container">
+          <table className="dense-table">
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Target Date</th>
+                <th>Proposed Times</th>
+                <th>Reason</th>
+                <th>Status</th>
+                <th className="text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {regularizations.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
+                    No regularization requests.
+                  </td>
+                </tr>
+              ) : (
+                regularizations.map(reg => (
+                  <tr key={reg.id}>
+                    <td className="font-semibold text-[var(--text)]">{reg.employee_name}</td>
+                    <td className="font-num text-[var(--text-secondary)]">{reg.date}</td>
+                    <td className="font-num text-[var(--text)]">
+                      {reg.proposed_check_in || '--:--'} – {reg.proposed_check_out || '--:--'}
+                    </td>
+                    <td className="text-[var(--text-secondary)] max-w-xs truncate">{reg.reason}</td>
+                    <td>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          reg.status === 'approved'
+                            ? 'bg-[var(--status-green)]/15 text-[var(--status-green)]'
+                            : reg.status === 'rejected'
+                            ? 'bg-[var(--status-red)]/15 text-[var(--status-red)]'
+                            : 'bg-[var(--status-amber)]/15 text-[var(--status-amber)]'
+                        }`}
+                      >
+                        {reg.status}
+                      </span>
+                    </td>
+                    <td className="text-right">
+                      {reg.status === 'pending' && canManageHr ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewError(null);
+                            setReviewingReg(reg);
+                          }}
+                          className="px-2.5 py-1 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] rounded text-xs font-semibold"
+                        >
+                          Review
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)] capitalize">{reg.status}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {/* Manual Attendance Modal */}
       {showManualModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200">
-            <div className="p-4 border-b border-stone-200 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-stone-900">Manual Attendance Override</h3>
-              <button onClick={() => setShowManualModal(false)} className="p-1 text-stone-400 hover:text-stone-700">
-                <X className="w-5 h-5" />
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)]">
+            <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-[var(--text)]">Manual Attendance Entry</h3>
+              <button type="button" onClick={() => setShowManualModal(false)} className="p-1 text-[var(--text-muted)]">
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleManualSubmit} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleManualSubmit} className="p-5 space-y-3.5 text-xs">
+              {manualError && (
+                <div className="p-2.5 rounded border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)] flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{manualError}</span>
+                </div>
+              )}
+
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Select Employee *</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Employee *</label>
                 <select
                   value={manualForm.employee_id}
                   onChange={e => setManualForm({ ...manualForm, employee_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
-                >
-                  {employees.map(e => (
-                    <option key={e.id} value={e.id}>
-                      {e.name} ({e.designation || 'Staff'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Date *</label>
-                <input
-                  type="date"
-                  required
-                  value={manualForm.date}
-                  onChange={e => setManualForm({ ...manualForm, date: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Clock In Time</label>
-                  <input
-                    type="time"
-                    value={manualForm.clock_in}
-                    onChange={e => setManualForm({ ...manualForm, clock_in: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Clock Out Time</label>
-                  <input
-                    type="time"
-                    value={manualForm.clock_out}
-                    onChange={e => setManualForm({ ...manualForm, clock_out: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Status</label>
-                <select
-                  value={manualForm.status}
-                  onChange={e => setManualForm({ ...manualForm, status: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
-                >
-                  <option value="present">Present</option>
-                  <option value="late">Late</option>
-                  <option value="half_day">Half Day</option>
-                  <option value="absent">Absent</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Mandatory Override Reason *</label>
-                <textarea
-                  required
-                  rows={3}
-                  placeholder="State reason for manual attendance record (audit log enforced)..."
-                  value={manualForm.reason}
-                  onChange={e => setManualForm({ ...manualForm, reason: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
-                <button
-                  type="button"
-                  onClick={() => setShowManualModal(false)}
-                  className="px-3 py-1.5 border border-stone-300 rounded font-semibold text-stone-700"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="px-4 py-1.5 bg-stone-900 text-white rounded font-bold hover:bg-stone-800">
-                  Save Attendance Record
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Regularization Request Modal */}
-      {showRegModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200">
-            <div className="p-4 border-b border-stone-200 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-stone-900">Request Attendance Regularization</h3>
-              <button onClick={() => setShowRegModal(false)} className="p-1 text-stone-400 hover:text-stone-700">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleRegSubmit} className="p-5 space-y-4 text-xs">
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Employee *</label>
-                <select
-                  value={regForm.employee_id}
-                  onChange={e => setRegForm({ ...regForm, employee_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                 >
                   {employees.map(e => (
                     <option key={e.id} value={e.id}>
@@ -470,59 +394,173 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
               </div>
 
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Missed Date *</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Date *</label>
                 <input
                   type="date"
                   required
-                  value={regForm.date}
-                  onChange={e => setRegForm({ ...regForm, date: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
+                  value={manualForm.date}
+                  onChange={e => setManualForm({ ...manualForm, date: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Actual Punch In</label>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Check In</label>
                   <input
                     type="time"
-                    value={regForm.requested_clock_in}
-                    onChange={e => setRegForm({ ...regForm, requested_clock_in: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
+                    value={manualForm.check_in}
+                    onChange={e => setManualForm({ ...manualForm, check_in: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
                   />
                 </div>
                 <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Actual Punch Out</label>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Check Out</label>
                   <input
                     type="time"
-                    value={regForm.requested_clock_out}
-                    onChange={e => setRegForm({ ...regForm, requested_clock_out: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
+                    value={manualForm.check_out}
+                    onChange={e => setManualForm({ ...manualForm, check_out: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Explanation / Reason *</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Status</label>
+                <select
+                  value={manualForm.status}
+                  onChange={e => setManualForm({ ...manualForm, status: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                >
+                  <option value="present">Present</option>
+                  <option value="late">Late</option>
+                  <option value="half_day">Half Day</option>
+                  <option value="absent">Absent</option>
+                  <option value="on_leave">On Leave</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Correction Reason *</label>
                 <textarea
                   required
-                  rows={3}
-                  placeholder="Explain why punch was missed (e.g. power glitch, client meeting on field)..."
-                  value={regForm.reason}
-                  onChange={e => setRegForm({ ...regForm, reason: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
+                  rows={2}
+                  placeholder="Min 5 characters (audit logged)"
+                  value={manualForm.correction_reason}
+                  onChange={e => setManualForm({ ...manualForm, correction_reason: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
+              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
                 <button
                   type="button"
-                  onClick={() => setShowRegModal(false)}
-                  className="px-3 py-1.5 border border-stone-300 rounded font-semibold text-stone-700"
+                  onClick={() => setShowManualModal(false)}
+                  className="px-3 py-1.5 border border-[var(--border)] rounded font-medium text-[var(--text-secondary)]"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="px-4 py-1.5 bg-stone-900 text-white rounded font-bold hover:bg-stone-800">
-                  Submit Request
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] rounded font-semibold"
+                >
+                  Save Entry
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Request Regularization Modal */}
+      {showRegModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)]">
+            <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-[var(--text)]">Request Regularization</h3>
+              <button type="button" onClick={() => setShowRegModal(false)} className="p-1 text-[var(--text-muted)]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleRegSubmit} className="p-5 space-y-3.5 text-xs">
+              {regError && (
+                <div className="p-2.5 rounded border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)] flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{regError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Employee *</label>
+                <select
+                  value={regForm.employee_id}
+                  onChange={e => setRegForm({ ...regForm, employee_id: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                >
+                  {employees.map(e => (
+                    <option key={e.id} value={e.id}>
+                      {e.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={regForm.date}
+                  onChange={e => setRegForm({ ...regForm, date: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Proposed Check In</label>
+                  <input
+                    type="time"
+                    value={regForm.proposed_check_in}
+                    onChange={e => setRegForm({ ...regForm, proposed_check_in: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Proposed Check Out</label>
+                  <input
+                    type="time"
+                    value={regForm.proposed_check_out}
+                    onChange={e => setRegForm({ ...regForm, proposed_check_out: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Reason *</label>
+                <textarea
+                  required
+                  rows={2}
+                  value={regForm.reason}
+                  onChange={e => setRegForm({ ...regForm, reason: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => setShowRegModal(false)}
+                  className="px-3 py-1.5 border border-[var(--border)] rounded font-medium text-[var(--text-secondary)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] rounded font-semibold"
+                >
+                  Submit
                 </button>
               </div>
             </form>
@@ -533,46 +571,52 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
       {/* Review Regularization Modal */}
       {reviewingReg && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200 p-5 space-y-4 text-xs">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
-              <h3 className="font-bold text-sm text-stone-900">Review Regularization Request</h3>
-              <button onClick={() => setReviewingReg(null)} className="p-1 text-stone-400">
-                <X className="w-5 h-5" />
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)] p-5 space-y-3.5 text-xs">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+              <h3 className="font-semibold text-sm text-[var(--text)]">Review Regularization</h3>
+              <button type="button" onClick={() => setReviewingReg(null)} className="p-1 text-[var(--text-muted)]">
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="bg-stone-50 p-3 rounded-lg border border-stone-200 space-y-1">
-              <div className="font-bold text-stone-900">{reviewingReg.employee_name}</div>
-              <div className="text-stone-600">Date: {reviewingReg.date}</div>
-              <div className="text-stone-600">
-                Requested Times: {reviewingReg.requested_clock_in} to {reviewingReg.requested_clock_out}
+            {reviewError && (
+              <div className="p-2 rounded border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)]">
+                {reviewError}
               </div>
-              <div className="text-stone-700 pt-1 font-medium">Reason: {reviewingReg.reason}</div>
+            )}
+
+            <div className="bg-[var(--surface)] p-3 rounded border border-[var(--border)] space-y-1">
+              <div className="font-semibold text-[var(--text)]">{reviewingReg.employee_name}</div>
+              <div className="text-[var(--text-secondary)] font-num">
+                {reviewingReg.date} · {reviewingReg.proposed_check_in} – {reviewingReg.proposed_check_out}
+              </div>
+              <div className="text-[var(--text)] pt-1">{reviewingReg.reason}</div>
             </div>
 
             <div>
-              <label className="block text-stone-700 font-semibold mb-1">Supervisor Review Notes</label>
+              <label className="block text-[var(--text-secondary)] font-medium mb-1">Review Notes</label>
               <textarea
                 rows={2}
-                placeholder="Optional review remarks..."
                 value={reviewNotes}
                 onChange={e => setReviewNotes(e.target.value)}
-                className="w-full px-3 py-2 rounded border border-stone-300"
+                className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
+            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
               <button
+                type="button"
                 onClick={() => handleReviewDecision('rejected')}
-                className="px-4 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-bold"
+                className="px-3.5 py-1.5 bg-[var(--status-red)] text-white rounded font-semibold"
               >
                 Reject
               </button>
               <button
+                type="button"
                 onClick={() => handleReviewDecision('approved')}
-                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold"
+                className="px-3.5 py-1.5 bg-[var(--status-green)] text-white rounded font-semibold"
               >
-                Approve & Update Attendance
+                Approve
               </button>
             </div>
           </div>

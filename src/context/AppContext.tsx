@@ -117,6 +117,9 @@ export interface AppContextType {
   activePath: string;
   previousPath?: string | null;
   setActivePath: (path: string) => void;
+  focusedProductId: string | null;
+  focusProductInCatalog: (productId: string) => void;
+  clearFocusedProduct: () => void;
   goBack?: () => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
@@ -314,6 +317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const activePath = navState.activePath;
   const previousPath = navState.history.length > 0 ? navState.history[navState.history.length - 1] : null;
+  const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const setActivePath = useCallback((nextPath: string) => {
     if (!nextPath) return;
     setNavState(prev => {
@@ -323,6 +327,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         history: [...prev.history.slice(-24), prev.activePath],
       };
     });
+  }, []);
+  const focusProductInCatalog = useCallback((productId: string) => {
+    if (!productId) return;
+    setFocusedProductId(productId);
+    setActivePath('/inventory/products');
+  }, [setActivePath]);
+  const clearFocusedProduct = useCallback(() => {
+    setFocusedProductId(null);
   }, []);
   const goBack = useCallback(() => {
     setNavState(prev => {
@@ -640,7 +652,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [fetchAllData, sessionToken, currentUser?.id]);
 
   const parseMessenger = async (rawText: string) => {
-    const res = await fetch('/api/orders/parse-messenger', {
+    const res = await authFetch('/api/orders/parse-messenger', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ raw_text: rawText }),
@@ -658,7 +670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/orders/create', {
+    const res = await authFetch('/api/orders/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2816,6 +2828,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatePackagingSettings,
         markNotificationsRead,
         refreshAll: fetchAllData,
+        focusedProductId,
+        focusProductInCatalog,
+        clearFocusedProduct,
         recordOrderPayment,
         deleteOrder,
         bulkDeleteOrders,

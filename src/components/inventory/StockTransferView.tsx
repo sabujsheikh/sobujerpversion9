@@ -1,4 +1,4 @@
-﻿import React, { useState } from "react";
+import React, { useState } from "react";
 import { ArrowLeftRight, CheckCircle2, AlertCircle, Sparkles, Warehouse } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { useAuth } from "../../context/AuthContext";
@@ -64,7 +64,7 @@ export const StockTransferView: React.FC = () => {
   return (
     <div className="space-y-4 max-w-3xl mx-auto">
       <PageHeader
-        eyebrow="Inventory"
+        eyebrow="Products & Inventory"
         title="Stock Transfer"
         desc="Transfer stock safely between Main Back-store (2nd Floor) and Shop Floor (Showroom)"
       />

@@ -252,4 +252,152 @@ describe('Accounting & Journal Engine Integrity Tests', () => {
     expect(cogsLine).toBeDefined();
     expect(cogsLine?.debit).toBe(2000); // ৳2000 locked at packing, NOT ৳4500
   });
+
+  // 6. Balance Sheet & P&L Ledger Parity Across All Accounts & Historical Dates
+  it('6. balances initial Balance Sheet to 0.00 difference and includes bank charges and other income in P&L', () => {
+    const initialBs = db.generateBalanceSheetReport();
+    expect(initialBs.is_balanced).toBe(true);
+    expect(initialBs.difference).toBe(0);
+
+    // Bank charges posted to acc_bank_charges must be included in P&L expenses so BS remains balanced
+    db.postJournal(
+      '2026-04-10',
+      'bank_fee',
+      'BNK-FEE-01',
+      'Monthly bank gateway fee',
+      [
+        { account_id: 'acc_bank_charges', debit: 450, credit: 0 },
+        { account_id: 'pmt_bank_city', debit: 0, credit: 450 },
+      ],
+      'usr_owner',
+      'Sobuj Sehk'
+    );
+
+    const pnlApril = db.generateProfitLossReport('2026-04-01', '2026-04-30');
+    expect(pnlApril.operating_expenses.bank_charges).toBe(450);
+    expect(pnlApril.operating_expenses.total_operating_expenses).toBe(450);
+
+    const aprilBs = db.generateBalanceSheetReport('2026-04-30');
+    expect(aprilBs.is_balanced).toBe(true);
+    expect(aprilBs.difference).toBe(0);
+
+    // Historical asOfDate before March entries must still match Opening Balance Sheet
+    const febBs = db.generateBalanceSheetReport('2026-02-28');
+    expect(febBs.is_balanced).toBe(true);
+    expect(febBs.assets.bank_deposits).toBe(350000);
+  });
+
+  // 7. Payment Account ID Resolution (pmt_*) & Courier Discrepancy Double-Entry
+  it('7. resolves pmt_* IDs to GL accounts and balances courier payout discrepancies', () => {
+    const product = Array.from(db.products.values())[0];
+    const order = db.createOrder({
+      customer_name: 'Payment Res Test',
+      customer_phone: '01722334455',
+      delivery_address: 'Banani, Dhaka',
+      channel: 'messenger',
+      fulfillment_method: 'steadfast',
+      items: [{ product_id: product.id, quantity: 1, unit_price: 3000 }],
+      delivery_charge: 70,
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+
+    // Record advance payment using pmt_bkash_merchant (not acc_bkash)
+    const initialBkash = db.accounts.get('acc_bkash')?.balance || 0;
+    db.recordOrderPayment({
+      order_id: order.id,
+      amount: 1000,
+      method: 'bkash',
+      payment_account_id: 'pmt_bkash_merchant',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+    expect(db.accounts.get('acc_bkash')?.balance).toBe(initialBkash + 1000);
+
+    db.packOrder({ order_id: order.id, actor_id: 'usr_pack', actor_name: 'Kalam' });
+    db.recordCourierBooking({
+      order_id: order.id,
+      consignment_id: 'CNS-PMT-1',
+      tracking_code: 'TRK-PMT-1',
+      actual_charge: 70,
+      customer_delivery_charge: 70,
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+    const booking = Array.from(db.courierBookings.values()).find(b => b.order_id === order.id)!;
+    db.syncCourierStatus({ booking_id: booking.id, new_status: 'delivered', actor_id: 'usr_owner', actor_name: 'System' });
+
+    // Reconcile payout with shortage (expected net 2070 - 70 = 2000, actual 1950 -> 50 shortage) using pmt_bank_city
+    const settled = db.reconcileCourierPayout({
+      booking_id: booking.id,
+      actual_payout: 1950,
+      payment_account_id: 'pmt_bank_city',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+    expect(settled.payout_status).toBe('discrepancy');
+    expect(db.accounts.get('acc_courier_discrepancy')?.balance).toBe(50);
+
+    const bsAfter = db.generateBalanceSheetReport();
+    expect(bsAfter.is_balanced).toBe(true);
+    expect(bsAfter.difference).toBe(0);
+  });
+
+  // 8. Daily Cash Register Normalization (no NaN on `date` + `expected_closing_cash`)
+  it('8. handles DailyCashView payload cleanly without NaN variance', () => {
+    const log = db.reconcileDailyCashRegister({
+      date: '2026-05-02',
+      expected_closing_cash: 12500,
+      actual_cash_count: 12300,
+      denominations: {},
+      notes: 'Evening count',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+    expect(log.session_date).toBe('2026-05-02');
+    expect(log.actual_cash_count).toBe(12300);
+    expect(log.variance).toBe(-200);
+    expect(Number.isNaN(log.variance)).toBe(false);
+  });
+
+  // 9. Daily Business Control Report uses true COGS and excludes cancelled orders
+  it('9. excludes cancelled orders and avoids synthetic 2200 COGS fallback in Daily Control', () => {
+    const product = Array.from(db.products.values())[0];
+    product.avg_cost = 1350;
+    const shopInv = db.inventory.get(`${product.id}_wh_shop`);
+    if (shopInv) shopInv.avg_cost = 1350;
+
+    const okOrder = db.createOrder({
+      customer_name: 'Valid Walkin',
+      customer_phone: '01700001122',
+      channel: 'walk-in',
+      fulfillment_method: 'n_a_walk_in',
+      items: [{ product_id: product.id, quantity: 1, unit_price: 2500 }],
+      transaction_date: '2026-05-10',
+      business_date: '2026-05-10',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+      payment_info: [{ method: 'cash', amount: 2500, account_id: 'acc_cash' }],
+    });
+
+    const cancelOrder = db.createOrder({
+      customer_name: 'Cancelled Messenger',
+      customer_phone: '01700003344',
+      delivery_address: 'Dhaka',
+      channel: 'messenger',
+      fulfillment_method: 'steadfast',
+      items: [{ product_id: product.id, quantity: 2, unit_price: 2500 }],
+      transaction_date: '2026-05-10',
+      business_date: '2026-05-10',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+    db.cancelOrder(cancelOrder.id, 'Customer changed their mind', 'usr_owner', 'Sobuj Sehk');
+
+    const control = db.generateDailyBusinessControlReport({ business_date: '2026-05-10' });
+    expect(control.rows.length).toBe(1);
+    expect(control.rows[0].orders_count).toBe(1);
+    expect(control.rows[0].order_value).toBe(okOrder.total);
+    expect(control.rows[0].cogs_invoice_cost).not.toBe(2200);
+  });
 });

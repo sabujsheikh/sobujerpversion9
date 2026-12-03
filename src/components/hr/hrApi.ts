@@ -1,560 +1,475 @@
 /**
- * Typed client API for HR Management Module
+ * Client API for HR Management Module
+ * Same-origin requests are automatically Bearer-authenticated by fetchAuth.
  */
+
+async function extractError(res: Response): Promise<string> {
+  const text = await res.text();
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.error === 'string') return parsed.error;
+    if (parsed && typeof parsed.message === 'string') return parsed.message;
+  } catch {
+    // Plain text fallback
+  }
+  return text || `Request failed (${res.status})`;
+}
+
+async function apiJson<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    throw new Error(await extractError(res));
+  }
+  return res.json();
+}
 
 export const hrApi = {
   // Dashboard & Settings
   async getDashboard() {
-    const res = await fetch('/api/hr/dashboard');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/dashboard');
   },
 
   async getSettings() {
-    const res = await fetch('/api/hr/settings');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/settings');
   },
 
-  async updateSettings(settings: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/settings', {
+  async updateSettings(settings: Record<string, any>) {
+    return apiJson('/api/hr/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...settings, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(settings),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   // Organization
   async getDepartments() {
-    const res = await fetch('/api/hr/departments');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/departments');
   },
 
-  async createDepartment(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/departments', {
+  async createDepartment(data: Record<string, any>) {
+    return apiJson('/api/hr/departments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async updateDepartment(id: string, data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/departments/${id}`, {
+  async updateDepartment(id: string, data: Record<string, any>) {
+    return apiJson(`/api/hr/departments/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   async getDesignations() {
-    const res = await fetch('/api/hr/designations');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/designations');
   },
 
-  async createDesignation(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/designations', {
+  async createDesignation(data: Record<string, any>) {
+    return apiJson('/api/hr/designations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   async getBranches() {
-    const res = await fetch('/api/hr/branches');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/branches');
   },
 
-  async createBranch(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/branches', {
+  async createBranch(data: Record<string, any>) {
+    return apiJson('/api/hr/branches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   async getShifts() {
-    const res = await fetch('/api/hr/shifts');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/shifts');
   },
 
-  async createShift(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/shifts', {
+  async createShift(data: Record<string, any>) {
+    return apiJson('/api/hr/shifts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   async getHolidays() {
-    const res = await fetch('/api/hr/holidays');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/holidays');
   },
 
-  async createHoliday(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/holidays', {
+  async createHoliday(data: Record<string, any>) {
+    return apiJson('/api/hr/holidays', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async deleteHoliday(id: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/holidays/${id}`, {
+  async deleteHoliday(id: string) {
+    return apiJson(`/api/hr/holidays/${id}`, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor_id: actorId, actor_name: actorName }),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   // Employees
-  async getEmployees(params?: Record<string, any>) {
-    const q = params ? '?' + new URLSearchParams(params).toString() : '';
-    const res = await fetch(`/api/hr/employees${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    return Array.isArray(data) ? data : (data.items || []);
+  async getEmployees(params?: Record<string, string>) {
+    const q = params ? `?${new URLSearchParams(params).toString()}` : '';
+    const data = await apiJson(`/api/hr/employees${q}`);
+    return Array.isArray(data) ? data : data.items || [];
   },
 
   async getEmployeeById(id: string) {
-    const res = await fetch(`/api/hr/employees/${id}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson(`/api/hr/employees/${id}`);
   },
 
-  async createEmployee(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/employees', {
+  async createEmployee(data: Record<string, any>) {
+    return apiJson('/api/hr/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async updateEmployee(id: string, data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/employees/${id}`, {
+  async updateEmployee(id: string, data: Record<string, any>) {
+    return apiJson(`/api/hr/employees/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async addEmployeeDocument(id: string, doc: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/employees/${id}/documents`, {
+  async addEmployeeDocument(id: string, doc: Record<string, any>) {
+    return apiJson(`/api/hr/employees/${id}/documents`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...doc, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(doc),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async removeEmployeeDocument(id: string, docId: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/employees/${id}/documents/${docId}`, {
+  async removeEmployeeDocument(id: string, docId: string) {
+    return apiJson(`/api/hr/employees/${id}/documents/${docId}`, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor_id: actorId, actor_name: actorName }),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   // Attendance
-  async getAttendance(params?: Record<string, any>) {
-    const q = params ? '?' + new URLSearchParams(params).toString() : '';
-    const res = await fetch(`/api/hr/attendance${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+  async getAttendance(params?: Record<string, string>) {
+    const q = params ? `?${new URLSearchParams(params).toString()}` : '';
+    return apiJson(`/api/hr/attendance${q}`);
   },
 
   async getAttendanceLogs(date?: string) {
     return this.getAttendance(date ? { date } : undefined);
   },
 
-  async punchAttendance(data: any) {
-    const res = await fetch('/api/hr/attendance/punch', {
+  async punchAttendance(data: {
+    employee_id: string;
+    punch_type: 'in' | 'out';
+    method: 'web' | 'mobile' | 'biometric';
+    notes?: string;
+  }) {
+    return apiJson('/api/hr/attendance/punch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async recordAttendancePunch(data: any) {
-    return this.punchAttendance(data);
-  },
-
-  async manualAttendance(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/attendance/manual', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async createManualAttendance(data: any) {
-    return this.manualAttendance(data);
-  },
-
-  async getRegularizations(params?: Record<string, any>) {
-    const q = params ? '?' + new URLSearchParams(params).toString() : '';
-    const res = await fetch(`/api/hr/attendance/regularizations${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async getRegularizationRequests() {
-    return this.getRegularizations();
-  },
-
-  async requestRegularization(data: any) {
-    const res = await fetch('/api/hr/attendance/regularizations', {
+  async manualAttendance(data: {
+    employee_id: string;
+    date: string;
+    check_in?: string;
+    check_out?: string;
+    status: string;
+    correction_reason: string;
+  }) {
+    return apiJson('/api/hr/attendance/manual', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async reviewRegularization(id: string, actionOrStatus: any, reviewNotes?: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const status = typeof actionOrStatus === 'string' ? actionOrStatus : actionOrStatus.action || actionOrStatus.status || 'approved';
-    const notes = reviewNotes || (typeof actionOrStatus === 'object' ? actionOrStatus.review_notes : '') || '';
-    const res = await fetch(`/api/hr/attendance/regularizations/${id}`, {
+  async getRegularizations(params?: Record<string, string>) {
+    const q = params ? `?${new URLSearchParams(params).toString()}` : '';
+    return apiJson(`/api/hr/attendance/regularizations${q}`);
+  },
+
+  async requestRegularization(data: {
+    employee_id: string;
+    date: string;
+    proposed_check_in: string;
+    proposed_check_out: string;
+    reason: string;
+  }) {
+    return apiJson('/api/hr/attendance/regularizations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async reviewRegularization(id: string, status: 'approved' | 'rejected', review_notes?: string) {
+    return apiJson(`/api/hr/attendance/regularizations/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, review_notes: notes, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify({ status, review_notes: review_notes || '' }),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   // Leave Management
   async getLeaveTypes() {
-    const res = await fetch('/api/hr/leaves/types');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson('/api/hr/leaves/types');
   },
 
-  async createLeaveType(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/leaves/types', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async getLeaveRequests(params?: Record<string, any>) {
-    const q = params ? '?' + new URLSearchParams(params).toString() : '';
-    const res = await fetch(`/api/hr/leaves/requests${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async applyLeave(data: any) {
-    const res = await fetch('/api/hr/leaves/requests', {
+  async createLeaveType(data: Record<string, any>) {
+    return apiJson('/api/hr/leaves/types', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async reviewLeave(id: string, action: string, notes: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/leaves/requests/${id}/review`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, notes, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+  async getLeaveRequests(params?: Record<string, string>) {
+    const q = params ? `?${new URLSearchParams(params).toString()}` : '';
+    return apiJson(`/api/hr/leaves/requests${q}`);
   },
 
-  async adjustLeaveBalance(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/leaves/adjust-balance', {
+  async applyLeave(data: {
+    employee_id: string;
+    leave_type_id: string;
+    start_date: string;
+    end_date: string;
+    reason: string;
+  }) {
+    return apiJson('/api/hr/leaves/requests', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+  },
+
+  async reviewLeave(
+    id: string,
+    action: 'manager_approve' | 'manager_reject' | 'hr_approve' | 'hr_reject',
+    notes?: string
+  ) {
+    return apiJson(`/api/hr/leaves/requests/${id}/review`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, notes: notes || '' }),
+    });
+  },
+
+  async adjustLeaveBalance(data: {
+    employee_id: string;
+    leave_type_id: string;
+    adjustment_days: number;
+    reason: string;
+  }) {
+    return apiJson('/api/hr/leaves/adjust-balance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
   },
 
   // Salary Advances
   async getSalaryAdvances(employeeId?: string) {
-    const q = employeeId ? `?employee_id=${employeeId}` : '';
-    const res = await fetch(`/api/hr/advances${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    const q = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : '';
+    return apiJson(`/api/hr/advances${q}`);
   },
 
-  async requestSalaryAdvance(data: any) {
-    const res = await fetch('/api/hr/advances/request', {
+  async requestSalaryAdvance(data: {
+    employee_id: string;
+    amount: number;
+    monthly_installment: number;
+    repayment_months: number;
+    reason: string;
+  }) {
+    return apiJson('/api/hr/advances/request', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async disburseSalaryAdvance(id: string, paymentAccountId: string, paymentDate: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/advances/${id}/disburse`, {
+  async disburseSalaryAdvance(id: string, paymentAccountId: string, paymentDate: string) {
+    return apiJson(`/api/hr/advances/${id}/disburse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payment_account_id: paymentAccountId, payment_date: paymentDate, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify({ payment_account_id: paymentAccountId, payment_date: paymentDate }),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
   // Automated Payroll
   async calculateMonthlyPayroll(month: string) {
-    const res = await fetch(`/api/hr/payroll/calculate?month=${month}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return apiJson(`/api/hr/payroll/calculate?month=${encodeURIComponent(month)}`);
   },
 
-  async calculatePayroll(month: string) {
-    return this.calculateMonthlyPayroll(month);
-  },
-
-  async overridePayrollLine(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/payroll/override', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async finalizePayrollRun(month: string, paymentAccountId: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk', notes?: string) {
-    const res = await fetch('/api/hr/payroll/finalize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ month, payment_account_id: paymentAccountId, notes, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async finalizePayrollBatch(opts: { month: string; disbursement_account_id: string; notes?: string }) {
-    return this.finalizePayrollRun(opts.month, opts.disbursement_account_id, 'usr_owner', 'Sobuj Sehk', opts.notes);
-  },
-
-  // Recruitment
-  async getJobRequisitions() {
-    const res = await fetch('/api/hr/recruitment/jobs');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async getJobOpenings() {
-    return this.getJobRequisitions();
-  },
-
-  async createJobRequisition(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/recruitment/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async createJobOpening(data: any) {
-    return this.createJobRequisition(data);
-  },
-
-  async getCandidates(jobId?: string) {
-    const q = jobId ? `?job_id=${jobId}` : '';
-    const res = await fetch(`/api/hr/recruitment/candidates${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async createCandidate(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/recruitment/candidates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async updateCandidateStage(id: string, stageOrData: any, notes?: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const stage = typeof stageOrData === 'string' ? stageOrData : stageOrData.stage;
-    const stageNotes = notes || (typeof stageOrData === 'object' ? stageOrData.notes : '') || '';
-    const res = await fetch(`/api/hr/recruitment/candidates/${id}/stage`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage, notes: stageNotes, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async hireCandidate(id: string, employeeData: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/recruitment/candidates/${id}/hire`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...employeeData, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  // Performance
-  async getGoals(employeeId?: string) {
-    const q = employeeId ? `?employee_id=${employeeId}` : '';
-    const res = await fetch(`/api/hr/performance/goals${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async createGoal(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/performance/goals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async updateGoal(id: string, data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/performance/goals/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async getPerformanceReviews(employeeId?: string) {
-    const q = employeeId ? `?employee_id=${employeeId}` : '';
-    const res = await fetch(`/api/hr/performance/reviews${q}`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async createPerformanceReview(data: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch('/api/hr/performance/reviews', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...data, actor_id: actorId, actor_name: actorName }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  // Offboarding
-  async getExits() {
-    const res = await fetch('/api/hr/exits');
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async getOffboardings() {
-    return this.getExits();
-  },
-
-  async initiateExit(data: any) {
-    const res = await fetch('/api/hr/exits/initiate', {
+  async overridePayrollLine(data: {
+    payroll_month: string;
+    employee_id: string;
+    bonus_commission: number;
+    extra_deductions: number;
+    override_reason: string;
+  }) {
+    return apiJson('/api/hr/payroll/override', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async initiateOffboarding(data: any) {
-    return this.initiateExit(data);
+  async finalizePayrollRun(month: string, paymentAccountId: string, notes?: string) {
+    return apiJson('/api/hr/payroll/finalize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month, payment_account_id: paymentAccountId, notes }),
+    });
   },
 
-  async updateExitClearance(id: string, itemIndex: number, cleared: boolean, notes: string, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/exits/${id}/clearance`, {
+  // Recruitment
+  async getJobRequisitions() {
+    return apiJson('/api/hr/recruitment/jobs');
+  },
+
+  async createJobRequisition(data: Record<string, any>) {
+    return apiJson('/api/hr/recruitment/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateJobRequisition(id: string, data: Record<string, any>) {
+    return apiJson(`/api/hr/recruitment/jobs/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item_index: itemIndex, cleared, notes, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
   },
 
-  async updateClearance(id: string, data: any) {
-    return this.updateExitClearance(id, 0, data.cleared, data.notes, 'usr_owner', 'Sobuj Sehk');
+  async getCandidates(jobId?: string) {
+    const q = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    return apiJson(`/api/hr/recruitment/candidates${q}`);
+  },
+
+  async createCandidate(data: Record<string, any>) {
+    return apiJson('/api/hr/recruitment/candidates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateCandidateStage(id: string, stage: string, notes?: string) {
+    return apiJson(`/api/hr/recruitment/candidates/${id}/stage`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage, notes: notes || '' }),
+    });
+  },
+
+  async hireCandidate(id: string, employeeData: Record<string, any>) {
+    return apiJson(`/api/hr/recruitment/candidates/${id}/hire`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(employeeData),
+    });
+  },
+
+  // Performance
+  async getGoals(employeeId?: string) {
+    const q = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : '';
+    return apiJson(`/api/hr/performance/goals${q}`);
+  },
+
+  async createGoal(data: Record<string, any>) {
+    return apiJson('/api/hr/performance/goals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateGoal(id: string, data: Record<string, any>) {
+    return apiJson(`/api/hr/performance/goals/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async getPerformanceReviews(employeeId?: string) {
+    const q = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : '';
+    return apiJson(`/api/hr/performance/reviews${q}`);
+  },
+
+  async createPerformanceReview(data: Record<string, any>) {
+    return apiJson('/api/hr/performance/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  // Offboarding
+  async getExits() {
+    return apiJson('/api/hr/exits');
+  },
+
+  async initiateExit(data: {
+    employee_id: string;
+    exit_type: string;
+    notice_date: string;
+    last_working_date: string;
+    reason: string;
+  }) {
+    return apiJson('/api/hr/exits/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateExitClearance(id: string, itemIndex: number, cleared: boolean, notes?: string) {
+    return apiJson(`/api/hr/exits/${id}/clearance`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_index: itemIndex, cleared, notes: notes || '' }),
+    });
   },
 
   async calculateFnF(id: string) {
-    const exit = await this.getExits();
-    const found = exit.find((e: any) => e.id === id);
-    const base_salary = found?.base_salary || 25000;
-    const earned_salary = Math.round(base_salary * 0.7);
-    const leave_encashment = Math.round((base_salary / 30) * 8);
-    const advance_recovery = found?.advance_remaining || 0;
-    const notice_pay_adjustment = 0;
-    const net_payable = earned_salary + leave_encashment - advance_recovery + notice_pay_adjustment;
-    return {
-      base_salary,
-      earned_salary,
-      leave_encashment,
-      advance_recovery,
-      notice_pay_adjustment,
-      net_payable,
-    };
+    return apiJson(`/api/hr/exits/${id}/calculate-fnf`);
   },
 
-  async settleExit(id: string, settlementData: any, actorId = 'usr_owner', actorName = 'Sobuj Sehk') {
-    const res = await fetch(`/api/hr/exits/${id}/settle`, {
+  async settleExit(
+    id: string,
+    settlementData: {
+      unpaid_salary: number;
+      leave_encashment_days: number;
+      leave_encashment_amount: number;
+      loan_deductions: number;
+      other_adjustments: number;
+      payment_account_id: string;
+    }
+  ) {
+    return apiJson(`/api/hr/exits/${id}/settle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...settlementData, actor_id: actorId, actor_name: actorName }),
+      body: JSON.stringify(settlementData),
     });
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  },
-
-  async disburseFnF(id: string, opts: { payment_account_id: string; notes?: string }) {
-    return this.settleExit(id, opts, 'usr_owner', 'Sobuj Sehk');
   },
 
   async getNotifications(userId: string) {
-    const res = await fetch(`/api/hr/notifications?user_id=${userId}`);
+    const res = await fetch(`/api/hr/notifications?user_id=${encodeURIComponent(userId)}`);
     if (!res.ok) return [];
     return res.json();
   },

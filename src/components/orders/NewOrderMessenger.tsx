@@ -945,9 +945,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       extraExpenses?: string;
     } = {};
 
+    if (!customerName.trim()) errors.customerName = 'Customer name is required.';
+    if (!customerPhone.trim()) errors.customerPhone = 'Mobile number is required.';
     if (orderType === 'direct_sale') {
-      if (!customerName.trim()) errors.customerName = 'Customer name is required.';
-      if (!customerPhone.trim()) errors.customerPhone = 'Mobile number is required.';
       if (!deliveryAddress.trim()) errors.deliveryAddress = 'Delivery address is required.';
     } else {
       if (!parcelId.trim()) errors.parcelId = 'Parcel ID is mandatory for dropship orders.';
@@ -1049,8 +1049,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         orderPayload.merchant_id = merchantId.trim() || undefined;
         orderPayload.merchant_name = merchantName.trim() || undefined;
         orderPayload.end_customer_name = endCustomerName.trim() || undefined;
-        orderPayload.customer_name = endCustomerName.trim() || merchantName.trim() || 'Merchant Customer';
-        orderPayload.customer_phone = customerPhone.trim() || '';
+        orderPayload.customer_name = customerName.trim();
+        orderPayload.customer_phone = customerPhone.trim();
         orderPayload.delivery_address = deliveryAddress.trim() || '';
       }
 
@@ -1358,10 +1358,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   <input
                     type="text"
                     value={endCustomerName}
-                    onChange={e => {
-                      setEndCustomerName(e.target.value);
-                      if (!customerName) setCustomerName(e.target.value);
-                    }}
+                    onChange={e => setEndCustomerName(e.target.value)}
                     placeholder="Recipient name"
                     className="w-full h-[34px] px-2 py-0 bg-[var(--surface)] border border-[var(--border)] rounded-md text-[11px] text-[var(--text)]"
                   />
@@ -1387,8 +1384,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 if (fieldErrors.deliveryAddress) setFieldErrors(prev => ({ ...prev, deliveryAddress: undefined }));
               }}
               showAddress={true}
-              nameRequired={orderType === 'direct_sale'}
-              phoneRequired={orderType === 'direct_sale'}
+              nameRequired={true}
+              phoneRequired={true}
               addressRequired={orderType === 'direct_sale'}
               errors={fieldErrors}
             />

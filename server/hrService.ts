@@ -1410,7 +1410,7 @@ export class HRService {
     const emp = db.employees.get(adv.employee_id);
     if (!emp) throw new Error(`Employee not found: ${adv.employee_id}`);
 
-    const paymentAcc = db.accounts.get(params.payment_account_id);
+    const paymentAcc = db.resolveChartAccount(params.payment_account_id);
     if (!paymentAcc) throw new Error(`Payment account not found: ${params.payment_account_id}`);
 
     const advanceAssetAcc = db.accounts.get('acc_salary_advance');
@@ -1465,7 +1465,7 @@ export class HRService {
     const month = Number(monthStr);
 
     const daysInMonth = new Date(year, month, 0).getDate();
-    const workingDaysExpected = 26; // Standard 26 working days in retail reselling
+    const workingDaysExpected = Math.max(1, Number(this.hrSettings.working_days_per_month || 26));
 
     const slips: PayrollRecord[] = [];
     let totalGross = 0;
@@ -1646,7 +1646,7 @@ export class HRService {
       throw new Error(`Payroll for ${params.payroll_month} has already been finalized and posted to Accounting.`);
     }
 
-    const paymentAcc = db.accounts.get(params.payment_account_id);
+    const paymentAcc = db.resolveChartAccount(params.payment_account_id);
     if (!paymentAcc) throw new Error(`Disbursement account not found: ${params.payment_account_id}`);
 
     const salaryExpAcc = db.accounts.get('acc_salary_exp');
@@ -2043,7 +2043,7 @@ export class HRService {
     const emp = db.employees.get(exit.employee_id);
     if (!emp) throw new Error(`Employee not found: ${exit.employee_id}`);
 
-    const paymentAcc = db.accounts.get(params.payment_account_id);
+    const paymentAcc = db.resolveChartAccount(params.payment_account_id);
     if (!paymentAcc) throw new Error(`Disbursement account not found: ${params.payment_account_id}`);
 
     const salaryExpAcc = db.accounts.get('acc_salary_exp');
@@ -2110,6 +2110,62 @@ export class HRService {
     return exit;
   }
 
+  public calculateExitFnF(exit_id: string): {
+    exit_id: string;
+    employee_id: string;
+    employee_name: string;
+    base_salary: number;
+    daily_rate: number;
+    unpaid_days: number;
+    unpaid_salary: number;
+    leave_encashment_days: number;
+    leave_encashment_amount: number;
+    loan_deductions: number;
+    other_adjustments: number;
+    net_settlement_amount: number;
+  } {
+    const exit = this.employeeExits.get(exit_id);
+    if (!exit) throw new Error(`Exit record not found: ${exit_id}`);
+    const emp = db.employees.get(exit.employee_id);
+    if (!emp) throw new Error(`Employee not found: ${exit.employee_id}`);
+
+    const workingDays = Math.max(1, Number(this.hrSettings.working_days_per_month || 26));
+    const baseSalary = Number(emp.base_salary || 0);
+    const dailyRate = Math.round((baseSalary / workingDays) * 100) / 100;
+
+    // Count worked days in the exit month up to last_working_date
+    const lwdDate = new Date(exit.last_working_date || new Date().toISOString().slice(0, 10));
+    const dayOfMonth = Number.isFinite(lwdDate.getTime()) ? lwdDate.getDate() : 15;
+    const unpaidDays = Math.min(workingDays, Math.max(0, dayOfMonth));
+    const unpaidSalary = Math.round((baseSalary / workingDays) * unpaidDays);
+
+    const balances = emp.leave_balances || {};
+    const encashableDays = Math.max(
+      0,
+      Number(balances.lt_earned ?? balances.annual ?? 0) +
+        Number(balances.lt_casual ?? balances.casual ?? 0)
+    );
+    const leaveEncashmentAmount = Math.round((baseSalary / workingDays) * encashableDays);
+    const loanDeductions = Math.max(0, Number(emp.active_loan_balance || 0));
+    const otherAdjustments = Number(exit.settlement?.other_adjustments || 0);
+    const netSettlement = Math.max(0, unpaidSalary + leaveEncashmentAmount + otherAdjustments - loanDeductions);
+
+    return {
+      exit_id: exit.id,
+      employee_id: emp.id,
+      employee_name: emp.name,
+      base_salary: baseSalary,
+      daily_rate: dailyRate,
+      unpaid_days: unpaidDays,
+      unpaid_salary: unpaidSalary,
+      leave_encashment_days: encashableDays,
+      leave_encashment_amount: leaveEncashmentAmount,
+      loan_deductions: loanDeductions,
+      other_adjustments: otherAdjustments,
+      net_settlement_amount: netSettlement,
+    };
+  }
+
   // ============================================================================
   // HR DASHBOARD SUMMARY & ANALYTICS
   // ============================================================================
@@ -2121,13 +2177,17 @@ export class HRService {
     const todayStr = new Date().toISOString().slice(0, 10);
     const todayAtt = Array.from(this.attendanceRecords.values()).filter(a => a.date === todayStr);
 
-    const present_today = todayAtt.filter(a => a.status === 'present' || a.status === 'late').length;
+    const late_today = todayAtt.filter(a => a.status === 'late').length;
+    const present_today = todayAtt.filter(a => a.status === 'present' || a.status === 'late' || a.status === 'half_day').length;
     const on_leave_today = todayAtt.filter(a => a.status === 'on_leave').length;
+    const absent_today = Math.max(0, active_employees - present_today - on_leave_today);
     const attendance_rate_percent = active_employees > 0 ? Math.round((present_today / active_employees) * 100) : 0;
 
     const pending_leaves_count = Array.from(this.leaveRequests.values()).filter(r => r.status === 'pending_manager' || r.status === 'pending_hr').length;
     const pending_regularizations_count = Array.from(this.attendanceRegularizations.values()).filter(r => r.status === 'pending').length;
     const pending_advances_count = Array.from(this.salaryAdvances.values()).filter(a => a.status === 'requested').length;
+    const open_positions = Array.from(this.jobRequisitions.values()).filter(j => j.status === 'open').length;
+    const pending_exits_count = Array.from(this.employeeExits.values()).filter(x => x.status !== 'settled').length;
 
     // Expiring documents (next 30 days)
     const thirtyDaysFromNow = new Date();
@@ -2162,10 +2222,14 @@ export class HRService {
       active_employees,
       on_leave_today,
       present_today,
+      late_today,
+      absent_today,
       attendance_rate_percent,
       pending_leaves_count,
       pending_regularizations_count,
       pending_advances_count,
+      open_positions,
+      pending_exits_count,
       expiring_documents_count,
       upcoming_birthdays_count,
       monthly_payroll_estimate,

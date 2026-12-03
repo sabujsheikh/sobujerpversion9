@@ -1,16 +1,5 @@
-import React, { useState } from 'react';
-import {
-  UserMinus,
-  CheckSquare,
-  Square,
-  DollarSign,
-  AlertCircle,
-  FileCheck,
-  Plus,
-  X,
-  CheckCircle2,
-} from 'lucide-react';
-import { StatusBadge } from '../common/StatusBadge';
+import React, { useState, useEffect } from 'react';
+import { UserMinus, CheckSquare, Square, DollarSign, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 interface OffboardingTabProps {
   offboardings: any[];
@@ -19,9 +8,19 @@ interface OffboardingTabProps {
   canViewSalary?: boolean;
   canManageHr?: boolean;
   onInitiateExit: (data: any) => Promise<void>;
-  onUpdateClearance: (id: string, department: string, cleared: boolean, notes: string) => Promise<void>;
+  onUpdateClearance: (id: string, itemIndex: number, cleared: boolean, notes: string) => Promise<void>;
   onCalculateFnF: (id: string) => Promise<any>;
-  onDisburseFnF: (id: string, paymentAccountId: string, notes: string) => Promise<void>;
+  onDisburseFnF: (
+    id: string,
+    settlementData: {
+      unpaid_salary: number;
+      leave_encashment_days: number;
+      leave_encashment_amount: number;
+      loan_deductions: number;
+      other_adjustments: number;
+      payment_account_id: string;
+    }
+  ) => Promise<void>;
 }
 
 export const OffboardingTab: React.FC<OffboardingTabProps> = ({
@@ -35,310 +34,364 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
   onCalculateFnF,
   onDisburseFnF,
 }) => {
+  const activeAccounts = paymentAccounts.filter(a => a.is_active !== false);
+  const defaultAccountId = activeAccounts[0]?.id || paymentAccounts[0]?.id || 'pmt_cash_main';
+
+  const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [showExitModal, setShowExitModal] = useState(false);
   const [exitForm, setExitForm] = useState({
     employee_id: employees[0]?.id || '',
     exit_type: 'resignation',
     notice_date: new Date().toISOString().slice(0, 10),
-    last_working_day: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    last_working_date: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
     reason: '',
   });
 
-  const [selectedOffboarding, setSelectedOffboarding] = useState<any | null>(null);
+  const [selectedExit, setSelectedExit] = useState<any | null>(null);
   const [fnfData, setFnfData] = useState<any | null>(null);
-  const [showDisburseModal, setShowDisburseModal] = useState(false);
-  const [disburseAccount, setDisburseAccount] = useState('acc_cash');
-  const [disburseNotes, setDisburseNotes] = useState('');
+  const [otherAdjustments, setOtherAdjustments] = useState<number>(0);
+  const [disburseAccount, setDisburseAccount] = useState(defaultAccountId);
+  const [settling, setSettling] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultAccountId) setDisburseAccount(prev => prev || defaultAccountId);
+  }, [defaultAccountId]);
 
   const handleInitiateExit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!exitForm.reason) {
-      alert('Exit reason is required.');
+    setNotice(null);
+    if (!exitForm.reason.trim()) {
+      setModalError('Exit reason is required.');
       return;
     }
     try {
-      await onInitiateExit(exitForm);
+      await onInitiateExit({
+        employee_id: exitForm.employee_id || employees[0]?.id,
+        exit_type: exitForm.exit_type,
+        notice_date: exitForm.notice_date,
+        last_working_date: exitForm.last_working_date,
+        reason: exitForm.reason.trim(),
+      });
       setShowExitModal(false);
-      alert('Offboarding process initiated.');
+      setExitForm({ ...exitForm, reason: '' });
+      setNotice({ type: 'success', text: 'Offboarding workflow initiated.' });
     } catch (err: any) {
-      alert(err.message || 'Failed to initiate exit');
+      setModalError(err.message || 'Failed to initiate exit.');
     }
   };
 
-  const handleToggleClearance = async (offboardingId: string, dept: string, currentVal: boolean) => {
+  const handleToggleClearance = async (exitId: string, itemIndex: number, currentVal: boolean) => {
+    setNotice(null);
     try {
-      await onUpdateClearance(offboardingId, dept, !currentVal, `Cleared by HR coordinator`);
+      await onUpdateClearance(exitId, itemIndex, !currentVal, 'Verified by HR');
     } catch (err: any) {
-      alert(err.message || 'Clearance update failed');
+      setNotice({ type: 'error', text: err.message || 'Clearance update failed.' });
     }
   };
 
-  const handleViewFnF = async (offboarding: any) => {
-    setSelectedOffboarding(offboarding);
+  const handleOpenFnF = async (exitRecord: any) => {
+    setSelectedExit(exitRecord);
+    setFnfData(null);
+    setModalError(null);
     try {
-      const data = await onCalculateFnF(offboarding.id);
+      const data = await onCalculateFnF(exitRecord.id);
       setFnfData(data);
+      setOtherAdjustments(Number(data?.other_adjustments || 0));
     } catch (err: any) {
-      alert(err.message || 'Failed to calculate FnF');
+      setModalError(err.message || 'Failed to calculate FnF settlement.');
     }
   };
 
-  const handleDisburseFnF = async (e: React.FormEvent) => {
+  const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOffboarding) return;
+    if (!selectedExit || !fnfData) return;
+    setModalError(null);
+    setSettling(true);
     try {
-      await onDisburseFnF(selectedOffboarding.id, disburseAccount, disburseNotes);
-      setShowDisburseModal(false);
-      setSelectedOffboarding(null);
+      await onDisburseFnF(selectedExit.id, {
+        unpaid_salary: Number(fnfData.unpaid_salary || 0),
+        leave_encashment_days: Number(fnfData.leave_encashment_days || 0),
+        leave_encashment_amount: Number(fnfData.leave_encashment_amount || 0),
+        loan_deductions: Number(fnfData.loan_deductions || 0),
+        other_adjustments: Number(otherAdjustments || 0),
+        payment_account_id: disburseAccount,
+      });
+      setSelectedExit(null);
       setFnfData(null);
-      alert('Full & Final Settlement posted to General Ledger and employee deactivated!');
+      setNotice({ type: 'success', text: 'Full & Final settlement posted to General Ledger.' });
     } catch (err: any) {
-      alert(err.message || 'Disbursement failed');
+      setModalError(err.message || 'Settlement failed.');
+    } finally {
+      setSettling(false);
     }
   };
+
+  const computedNet = fnfData
+    ? Math.max(
+        0,
+        Number(fnfData.unpaid_salary || 0) +
+          Number(fnfData.leave_encashment_amount || 0) +
+          Number(otherAdjustments || 0) -
+          Number(fnfData.loan_deductions || 0)
+      )
+    : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-4 rounded-xl border border-stone-200 shadow-sm">
+    <div className="space-y-4">
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h3 className="font-bold text-sm text-stone-900">Offboarding & Full-and-Final (FnF) Settlements</h3>
-          <p className="text-xs text-stone-500">
-            Audit-compliant clearance checklists, asset returns, and final financial disbursements.
-          </p>
+          <h3 className="font-semibold text-sm text-[var(--text)]">Offboarding &amp; Final Settlements</h3>
+          <div className="text-xs text-[var(--text-muted)]">
+            Clearance checklist tracking and General Ledger Full &amp; Final settlement
+          </div>
         </div>
 
         {canManageHr && (
           <button
-            onClick={() => setShowExitModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-xs font-bold transition shadow-sm"
+            type="button"
+            onClick={() => {
+              setExitForm(f => ({ ...f, employee_id: f.employee_id || employees[0]?.id || '' }));
+              setModalError(null);
+              setShowExitModal(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--status-red)] text-white rounded-md text-xs font-semibold hover:opacity-90"
           >
-            <UserMinus className="w-3.5 h-3.5" /> Initiate Employee Exit
+            <UserMinus className="w-3.5 h-3.5" /> Initiate Exit
           </button>
         )}
       </div>
 
-      {/* Exits List */}
-      <div className="bg-white rounded-xl border border-stone-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-stone-700">
-            <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 font-semibold uppercase tracking-wider text-[11px]">
-              <tr>
-                <th className="py-3 px-4">Employee</th>
-                <th className="py-3 px-4">Exit Type</th>
-                <th className="py-3 px-4">Notice Date</th>
-                <th className="py-3 px-4">Last Working Day</th>
-                <th className="py-3 px-4">Department Clearance</th>
-                <th className="py-3 px-4">Settlement Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {offboardings.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-stone-400">
-                    No active offboarding processes.
-                  </td>
-                </tr>
-              ) : (
-                offboardings.map(item => {
-                  const clearances = item.clearances || {};
-                  const allCleared = Object.values(clearances).every((c: any) => c?.cleared);
-
-                  return (
-                    <tr key={item.id} className="hover:bg-stone-50/70">
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-stone-900">{item.employee_name}</div>
-                        <div className="text-[11px] text-stone-400">{item.reason}</div>
-                      </td>
-                      <td className="py-3 px-4 uppercase font-semibold text-stone-800">
-                        {item.exit_type}
-                      </td>
-                      <td className="py-3 px-4 text-stone-600">{item.notice_date}</td>
-                      <td className="py-3 px-4 font-bold text-stone-900">{item.last_working_day}</td>
-                      <td className="py-3 px-4">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {['it', 'inventory', 'admin', 'finance'].map(dept => {
-                            const isCleared = clearances[dept]?.cleared;
-                            return (
-                              <button
-                                key={dept}
-                                onClick={() => handleToggleClearance(item.id, dept, isCleared)}
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 border ${
-                                  isCleared
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : 'bg-rose-50 text-rose-800 border-rose-200'
-                                }`}
-                              >
-                                {isCleared ? <CheckSquare className="w-3 h-3" /> : <Square className="w-3 h-3" />}
-                                <span className="uppercase">{dept}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            item.settlement_status === 'settled'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {item.settlement_status ? item.settlement_status.toUpperCase() : 'PENDING'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        {canViewSalary ? (
-                          <button
-                            onClick={() => handleViewFnF(item)}
-                            className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-white rounded text-xs font-bold"
-                          >
-                            FnF Settlement
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-stone-400">Clearance Only</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* FnF Calculation Modal */}
-      {canViewSalary && selectedOffboarding && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg border border-stone-200 p-6 space-y-4 text-xs">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
-              <div>
-                <h3 className="font-bold text-base text-stone-900">
-                  Full & Final Settlement: {selectedOffboarding.employee_name}
-                </h3>
-                <div className="text-stone-500 text-[11px]">
-                  LWD: {selectedOffboarding.last_working_day} • Type: {selectedOffboarding.exit_type}
-                </div>
-              </div>
-              <button onClick={() => setSelectedOffboarding(null)} className="p-1 text-stone-400">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {fnfData ? (
-              <div className="space-y-3">
-                <div className="bg-stone-50 p-3 rounded-lg border border-stone-200 space-y-2">
-                  <div className="flex justify-between">
-                    <span className="text-stone-600">Base Monthly Salary:</span>
-                    <span className="font-bold text-stone-900">৳{fnfData.base_salary?.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-stone-600">Earned Salary (Prorated):</span>
-                    <span className="font-semibold text-emerald-700">+৳{fnfData.earned_salary?.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-stone-600">Unused Leave Encashment:</span>
-                    <span className="font-semibold text-emerald-700">+৳{fnfData.leave_encashment?.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-stone-600">Notice Pay Adjustment:</span>
-                    <span className="font-semibold text-stone-700">৳{fnfData.notice_pay_adjustment?.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-stone-600">Pending Advance Recovery:</span>
-                    <span className="font-semibold text-rose-600">-৳{fnfData.advance_recovery?.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between pt-2 text-sm font-bold border-t border-stone-200">
-                    <span className="text-stone-900">Net Payable Settlement:</span>
-                    <span className="text-emerald-700">৳{fnfData.net_payable?.toLocaleString()}</span>
-                  </div>
-                </div>
-
-                {selectedOffboarding.settlement_status !== 'settled' && (
-                  <div className="pt-2 flex justify-end">
-                    <button
-                      onClick={() => setShowDisburseModal(true)}
-                      className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg font-bold flex items-center gap-1.5"
-                    >
-                      <DollarSign className="w-4 h-4" /> Disburse & Post to Accounts
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="py-8 text-center text-stone-400">Loading settlement calculation...</div>
-            )}
-          </div>
+      {notice && (
+        <div
+          className={`px-3.5 py-2 rounded-md border text-xs flex items-center gap-2 ${
+            notice.type === 'error'
+              ? 'border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)]'
+              : 'border-[var(--status-green)]/30 bg-[var(--status-green)]/10 text-[var(--status-green)]'
+          }`}
+        >
+          {notice.type === 'error' ? <AlertCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+          <span>{notice.text}</span>
         </div>
       )}
 
-      {/* Disburse FnF Modal */}
-      {canViewSalary && showDisburseModal && (
+      <div className="dense-table-container">
+        <table className="dense-table">
+          <thead>
+            <tr>
+              <th>Employee</th>
+              <th>Type</th>
+              <th>Notice Date</th>
+              <th>Last Working Day</th>
+              <th>Clearance Checklist</th>
+              <th>Status</th>
+              <th className="text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {offboardings.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="py-10 text-center text-[var(--text-muted)]">
+                  No offboarding records.
+                </td>
+              </tr>
+            ) : (
+              offboardings.map(item => {
+                const items: any[] = Array.isArray(item.clearance_items) ? item.clearance_items : [];
+                return (
+                  <tr key={item.id}>
+                    <td>
+                      <div className="font-semibold text-[var(--text)]">{item.employee_name}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{item.reason}</div>
+                    </td>
+                    <td className="uppercase font-medium text-[var(--text-secondary)]">
+                      {String(item.exit_type || '').replace('_', ' ')}
+                    </td>
+                    <td className="font-num text-[var(--text-secondary)]">{item.notice_date}</td>
+                    <td className="font-num font-semibold text-[var(--text)]">{item.last_working_date}</td>
+                    <td>
+                      <div className="space-y-1">
+                        {items.map((ci, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={!canManageHr || item.status === 'settled'}
+                            onClick={() => handleToggleClearance(item.id, idx, ci.cleared)}
+                            className={`w-full text-left px-2 py-1 rounded text-[11px] flex items-center gap-1.5 border transition ${
+                              ci.cleared
+                                ? 'bg-[var(--status-green)]/10 text-[var(--status-green)] border-[var(--status-green)]/30'
+                                : 'bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
+                            }`}
+                          >
+                            {ci.cleared ? (
+                              <CheckSquare className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Square className="w-3 h-3 shrink-0" />
+                            )}
+                            <span className="truncate max-w-[260px]">{ci.item}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          item.status === 'settled'
+                            ? 'bg-[var(--status-green)]/15 text-[var(--status-green)]'
+                            : 'bg-[var(--status-amber)]/15 text-[var(--status-amber)]'
+                        }`}
+                      >
+                        {String(item.status || 'initiated').replace(/_/g, ' ')}
+                      </span>
+                    </td>
+                    <td className="text-right">
+                      {canViewSalary ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenFnF(item)}
+                          className="px-2.5 py-1 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] rounded text-xs font-semibold"
+                        >
+                          {item.status === 'settled' ? 'View FnF' : 'Settle FnF'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">Clearance Only</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* FnF Settlement Modal */}
+      {canViewSalary && selectedExit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200">
-            <div className="p-4 border-b border-stone-200 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-stone-900">Confirm FnF Disbursement</h3>
-              <button onClick={() => setShowDisburseModal(false)} className="p-1 text-stone-400">
-                <X className="w-5 h-5" />
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-lg border border-[var(--border)] p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+              <div>
+                <h3 className="font-semibold text-sm text-[var(--text)]">
+                  Full &amp; Final Settlement · {selectedExit.employee_name}
+                </h3>
+                <div className="text-[var(--text-muted)] font-num text-[11px]">
+                  LWD {selectedExit.last_working_date} · {String(selectedExit.exit_type || '').replace('_', ' ')}
+                </div>
+              </div>
+              <button type="button" onClick={() => setSelectedExit(null)} className="p-1 text-[var(--text-muted)]">
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleDisburseFnF} className="p-5 space-y-4 text-xs">
-              <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-lg text-emerald-900">
-                <p className="font-bold">General Ledger Integration:</p>
-                <p className="text-[11px] mt-1">
-                  This transaction will debit Salary Expense for ৳{fnfData?.net_payable?.toLocaleString()}, credit the
-                  chosen payment account, and mark the employee as Inactive in the database.
-                </p>
-              </div>
 
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Disburse From Account *</label>
-                <select
-                  value={disburseAccount}
-                  onChange={e => setDisburseAccount(e.target.value)}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
-                >
-                  {paymentAccounts.length > 0 ? (
-                    paymentAccounts.map((acc: any) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} (Bal: ৳{(acc.balance || 0).toLocaleString()})
-                      </option>
-                    ))
+            {modalError && (
+              <div className="p-2.5 rounded border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)]">
+                {modalError}
+              </div>
+            )}
+
+            {fnfData ? (
+              <form onSubmit={handleSettle} className="space-y-3.5">
+                <div className="bg-[var(--surface)] p-3.5 rounded border border-[var(--border)] space-y-2">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">Base Monthly Salary</span>
+                    <span className="font-num font-semibold text-[var(--text)]">
+                      ৳{Number(fnfData.base_salary || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">
+                      Unpaid Worked Salary ({fnfData.unpaid_days} days @ ৳{fnfData.daily_rate}/d)
+                    </span>
+                    <span className="font-num font-semibold text-[var(--status-green)]">
+                      +৳{Number(fnfData.unpaid_salary || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">
+                      Leave Encashment ({fnfData.leave_encashment_days} days)
+                    </span>
+                    <span className="font-num font-semibold text-[var(--status-green)]">
+                      +৳{Number(fnfData.leave_encashment_amount || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--text-secondary)]">Outstanding Advance Recovery</span>
+                    <span className="font-num font-semibold text-[var(--status-red)]">
+                      -৳{Number(fnfData.loan_deductions || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  {selectedExit.status !== 'settled' ? (
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[var(--text-secondary)]">Other Adjustments (৳)</span>
+                      <input
+                        type="number"
+                        value={otherAdjustments}
+                        onChange={e => setOtherAdjustments(Number(e.target.value))}
+                        className="w-28 px-2 py-1 text-right rounded border border-[var(--border)] bg-[var(--card)] text-[var(--text)] font-num"
+                      />
+                    </div>
                   ) : (
-                    <>
-                      <option value="acc_cash">Cash Register (Main Till)</option>
-                      <option value="acc_bank">City Bank Corporate A/C</option>
-                    </>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-secondary)]">Other Adjustments</span>
+                      <span className="font-num text-[var(--text)]">
+                        ৳{Number(selectedExit.settlement?.other_adjustments || 0).toLocaleString()}
+                      </span>
+                    </div>
                   )}
-                </select>
-              </div>
 
-              <div>
-                <label className="block text-stone-700 font-semibold mb-1">Remarks</label>
-                <input
-                  type="text"
-                  placeholder="FnF settlement final payout"
-                  value={disburseNotes}
-                  onChange={e => setDisburseNotes(e.target.value)}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
-                />
-              </div>
+                  <div className="flex justify-between pt-2 border-t border-[var(--border)] text-sm font-semibold">
+                    <span className="text-[var(--text)]">Net FnF Settlement</span>
+                    <span className="font-num text-[var(--status-green)]">
+                      ৳
+                      {(selectedExit.status === 'settled'
+                        ? Number(selectedExit.settlement?.net_settlement_amount || 0)
+                        : computedNet
+                      ).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
-                <button
-                  type="button"
-                  onClick={() => setShowDisburseModal(false)}
-                  className="px-3 py-1.5 border border-stone-300 rounded font-semibold text-stone-700"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="px-4 py-1.5 bg-emerald-700 text-white rounded font-bold hover:bg-emerald-600">
-                  Disburse & Finalize
-                </button>
-              </div>
-            </form>
+                {selectedExit.status !== 'settled' && (
+                  <>
+                    <div>
+                      <label className="block text-[var(--text-secondary)] font-medium mb-1">
+                        Disbursement Account *
+                      </label>
+                      <select
+                        value={disburseAccount}
+                        onChange={e => setDisburseAccount(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                      >
+                        {activeAccounts.map((acc: any) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.account_name} (৳{Number(acc.current_balance ?? 0).toLocaleString()})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedExit(null)}
+                        className="px-3 py-1.5 border border-[var(--border)] rounded font-medium text-[var(--text-secondary)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={settling}
+                        className="px-4 py-1.5 bg-[var(--status-green)] text-white rounded font-semibold flex items-center gap-1.5"
+                      >
+                        <DollarSign className="w-3.5 h-3.5" />
+                        {settling ? 'Posting...' : 'Settle & Post GL'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </form>
+            ) : (
+              <div className="py-8 text-center text-[var(--text-muted)]">Calculating settlement...</div>
+            )}
           </div>
         </div>
       )}
@@ -346,20 +399,26 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
       {/* Initiate Exit Modal */}
       {showExitModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md border border-stone-200">
-            <div className="p-4 border-b border-stone-200 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-stone-900">Initiate Employee Offboarding</h3>
-              <button onClick={() => setShowExitModal(false)} className="p-1 text-stone-400">
-                <X className="w-5 h-5" />
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)]">
+            <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-[var(--text)]">Initiate Employee Exit</h3>
+              <button type="button" onClick={() => setShowExitModal(false)} className="p-1 text-[var(--text-muted)]">
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleInitiateExit} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleInitiateExit} className="p-5 space-y-3.5 text-xs">
+              {modalError && (
+                <div className="p-2 rounded border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)]">
+                  {modalError}
+                </div>
+              )}
+
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Employee *</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Employee *</label>
                 <select
                   value={exitForm.employee_id}
                   onChange={e => setExitForm({ ...exitForm, employee_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                 >
                   {employees.map(e => (
                     <option key={e.id} value={e.id}>
@@ -370,62 +429,65 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
               </div>
 
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Exit Type</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Exit Type</label>
                 <select
                   value={exitForm.exit_type}
                   onChange={e => setExitForm({ ...exitForm, exit_type: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300 bg-white"
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                 >
-                  <option value="resignation">Resignation (Employee Notice)</option>
+                  <option value="resignation">Resignation</option>
                   <option value="termination">Termination</option>
-                  <option value="end_of_contract">End of Contract</option>
+                  <option value="contract_end">Contract End</option>
+                  <option value="retirement">Retirement</option>
                 </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Notice Date</label>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Notice Date</label>
                   <input
                     type="date"
                     required
                     value={exitForm.notice_date}
                     onChange={e => setExitForm({ ...exitForm, notice_date: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
                   />
                 </div>
                 <div>
-                  <label className="block text-stone-700 font-semibold mb-1">Last Working Day</label>
+                  <label className="block text-[var(--text-secondary)] font-medium mb-1">Last Working Date</label>
                   <input
                     type="date"
                     required
-                    value={exitForm.last_working_day}
-                    onChange={e => setExitForm({ ...exitForm, last_working_day: e.target.value })}
-                    className="w-full px-3 py-2 rounded border border-stone-300"
+                    value={exitForm.last_working_date}
+                    onChange={e => setExitForm({ ...exitForm, last_working_date: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-num"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-stone-700 font-semibold mb-1">Reason for Exit *</label>
+                <label className="block text-[var(--text-secondary)] font-medium mb-1">Reason *</label>
                 <textarea
                   required
-                  rows={3}
-                  placeholder="Document reason for exit..."
+                  rows={2}
                   value={exitForm.reason}
                   onChange={e => setExitForm({ ...exitForm, reason: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-stone-300"
+                  className="w-full px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
+              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
                 <button
                   type="button"
                   onClick={() => setShowExitModal(false)}
-                  className="px-3 py-1.5 border border-stone-300 rounded font-semibold text-stone-700"
+                  className="px-3 py-1.5 border border-[var(--border)] rounded font-medium text-[var(--text-secondary)]"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="px-4 py-1.5 bg-rose-700 text-white rounded font-bold hover:bg-rose-600">
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-[var(--status-red)] text-white rounded font-semibold"
+                >
                   Initiate Exit
                 </button>
               </div>

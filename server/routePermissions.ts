@@ -294,6 +294,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'GET /api/hr/performance/reviews': { kind: 'any', capabilities: ['view_hr_module', 'manage_hr', 'view_own_employee_portal'], description: 'List performance reviews (scoped to self for portal users)' },
   'POST /api/hr/performance/reviews': { kind: 'any', capabilities: ['manage_hr'], description: 'Create performance review' },
   'GET /api/hr/exits': { kind: 'any', capabilities: ['view_hr_module', 'manage_hr'], description: 'List employee offboardings' },
+  'GET /api/hr/exits/:id/calculate-fnf': { kind: 'any', capabilities: ['view_hr_module', 'manage_hr', 'manage_payroll'], description: 'Calculate full and final exit settlement breakdown' },
   'POST /api/hr/exits/initiate': { kind: 'any', capabilities: ['manage_hr'], description: 'Initiate employee exit' },
   'PUT /api/hr/exits/:id/clearance': { kind: 'any', capabilities: ['manage_hr'], description: 'Update exit clearance checklist' },
   'POST /api/hr/exits/:id/settle': { kind: 'any', capabilities: ['manage_hr', 'manage_payroll'], description: 'Finalize employee exit settlement' },

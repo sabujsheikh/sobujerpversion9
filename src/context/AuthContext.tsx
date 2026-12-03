@@ -1,11 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { User, Capability, UserRoleTier } from '../types';
+import { User, Capability, UserRoleTier, RoleKey, PermissionOverrideMap } from '../types';
 import {
   hasEffectiveCapability,
-  resolveEffectiveCapabilities,
-  resolveUserRoleKey,
-  getSyncedTogglesFromOverrides,
   ROLE_LABELS,
+  ROLE_KEY_TO_TIER,
   TIER_TO_ROLE_KEY,
 } from '../lib/permissions';
 import { setSessionTokenForFetch } from '../lib/fetchAuth';
@@ -15,6 +13,24 @@ interface LoginResult {
   error?: string;
   locked?: boolean;
   remainingMinutes?: number;
+}
+
+export interface CreateUserInput {
+  name: string;
+  email: string;
+  phone?: string;
+  password: string;
+  role_key?: RoleKey;
+  tier: UserRoleTier;
+  role?: string;
+  active?: boolean;
+  permission_overrides?: PermissionOverrideMap;
+}
+
+export interface ActionResult<T = User> {
+  success: boolean;
+  user?: T;
+  error?: string;
 }
 
 interface AuthContextType {
@@ -29,11 +45,12 @@ interface AuthContextType {
   logout: () => Promise<void>;
   switchUser: (userId: string) => void;
   can: (capability: Capability) => boolean;
-  setRoleTier: (userId: string, tier: UserRoleTier) => Promise<void>;
-  toggleCapability: (userId: string, capability: Capability) => Promise<void>;
+  setRoleTier: (userId: string, tier: UserRoleTier, roleKey?: RoleKey) => Promise<ActionResult>;
+  toggleCapability: (userId: string, capability: Capability) => Promise<ActionResult>;
+  toggleUserActive: (userId: string, active: boolean) => Promise<ActionResult>;
   updateUserToggles: (userId: string, toggles: Record<string, boolean>) => Promise<void>;
   updateProfile: (data: { name: string; email?: string; phone: string; profile_photo_url?: string; password?: string }) => Promise<{ success: boolean; error?: string }>;
-  createUser: (data: { name: string; email: string; phone: string; tier: UserRoleTier; role: string }) => Promise<void>;
+  createUser: (data: CreateUserInput) => Promise<ActionResult>;
   refreshUsers: () => Promise<void>;
 }
 
@@ -250,67 +267,90 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const setRoleTier = async (userId: string, newTier: UserRoleTier) => {
-    const nextRoleKey = TIER_TO_ROLE_KEY[newTier] || 'packing';
+  const setRoleTier = async (userId: string, newTier: UserRoleTier, roleKey?: RoleKey): Promise<ActionResult> => {
+    const nextRoleKey = roleKey || TIER_TO_ROLE_KEY[newTier] || 'packing';
+    const nextTier = ROLE_KEY_TO_TIER[nextRoleKey] || newTier;
     const nextRoleLabel = ROLE_LABELS[nextRoleKey];
 
-    const applyUpdate = (u: User): User => {
-      const updated: User = {
-        ...u,
-        tier: newTier,
-        role_key: nextRoleKey,
-        role: nextRoleLabel || u.role,
-      };
-      const effective = resolveEffectiveCapabilities(updated);
-      return {
-        ...updated,
-        effective_capabilities: effective,
-        capabilities: effective,
-      };
-    };
-
-    const targetUser = users.find(u => u.id === userId);
-    if (!targetUser) return;
-
-    setUsers(prev => prev.map(u => (u.id === userId ? applyUpdate(u) : u)));
-    if (currentUser?.id === userId) {
-      setCurrentUser(prev => (prev ? applyUpdate(prev) : prev));
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/role`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({
+          role_key: nextRoleKey,
+          tier: nextTier,
+          role: nextRoleLabel,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to update user role' };
+      }
+      setUsers(prev => prev.map(u => (u.id === userId ? data : u)));
+      if (currentUser?.id === userId) {
+        setCurrentUser(data);
+      }
+      return { success: true, user: data };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error updating role' };
     }
   };
 
-  const toggleCapability = async (userId: string, capability: Capability) => {
+  const toggleCapability = async (userId: string, capability: Capability): Promise<ActionResult> => {
     const targetUser = users.find(u => u.id === userId);
-    if (!targetUser || resolveUserRoleKey(targetUser) === 'owner' || targetUser.tier === 1) return;
+    if (!targetUser) return { success: false, error: 'User not found' };
 
     const currentlyHas = hasEffectiveCapability(targetUser, capability);
     const nextValue = !currentlyHas;
 
-    const applyToggle = (u: User): User => {
-      const nextOverrides = {
-        ...(u.permission_overrides || {}),
-        [capability]: nextValue ? ('allow' as const) : ('deny' as const),
-      };
-      const nextToggles = {
-        ...getSyncedTogglesFromOverrides(nextOverrides),
-        ...(u.toggles || {}),
-        [capability]: nextValue,
-      };
-      const updated: User = {
-        ...u,
-        permission_overrides: nextOverrides,
-        toggles: nextToggles,
-      };
-      const effective = resolveEffectiveCapabilities(updated);
-      return {
-        ...updated,
-        effective_capabilities: effective,
-        capabilities: effective,
-      };
-    };
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/permissions`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({
+          permission_overrides: {
+            [capability]: nextValue ? 'allow' : 'deny',
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to update user permission' };
+      }
+      setUsers(prev => prev.map(u => (u.id === userId ? data : u)));
+      if (currentUser?.id === userId) {
+        setCurrentUser(data);
+      }
+      return { success: true, user: data };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error updating permission' };
+    }
+  };
 
-    setUsers(prev => prev.map(u => (u.id === userId ? applyToggle(u) : u)));
-    if (currentUser?.id === userId) {
-      setCurrentUser(prev => (prev ? applyToggle(prev) : prev));
+  const toggleUserActive = async (userId: string, active: boolean): Promise<ActionResult> => {
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/active`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ active }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Failed to update account status' };
+      }
+      setUsers(prev => prev.map(u => (u.id === userId ? data : u)));
+      return { success: true, user: data };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error updating status' };
     }
   };
 
@@ -366,7 +406,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const createUser = async (data: { name: string; email: string; phone: string; tier: UserRoleTier; role: string }) => {
+  const createUser = async (data: CreateUserInput): Promise<ActionResult> => {
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
@@ -374,15 +414,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Content-Type': 'application/json',
           ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
-        body: JSON.stringify({
-          ...data,
-        }),
+        body: JSON.stringify(data),
       });
-      if (res.ok) {
-        await fetchUsers();
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: resData.error || 'Failed to create user' };
       }
-    } catch (err) {
+      await fetchUsers();
+      return { success: true, user: resData };
+    } catch (err: any) {
       console.error('Failed to create user:', err);
+      return { success: false, error: err.message || 'Network error creating user' };
     }
   };
 
@@ -402,6 +444,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         can,
         setRoleTier,
         toggleCapability,
+        toggleUserActive,
         updateUserToggles,
         updateProfile,
         createUser,

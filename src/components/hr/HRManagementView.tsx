@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Users,
   Clock,
@@ -10,8 +10,8 @@ import {
   Building2,
   Sliders,
   LayoutDashboard,
-  Bell,
   RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { hrApi } from './hrApi';
@@ -30,6 +30,18 @@ interface HRManagementViewProps {
   currentUser?: any;
 }
 
+type HRTabId =
+  | 'dashboard'
+  | 'employees'
+  | 'attendance'
+  | 'leaves'
+  | 'payroll'
+  | 'recruitment'
+  | 'performance'
+  | 'offboarding'
+  | 'organization'
+  | 'settings';
+
 export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser }) => {
   const { can, isAuthenticated, sessionToken } = useAuth();
   const canViewSalary = can('view_salary_data') || can('manage_payroll') || can('manage_hr');
@@ -38,20 +50,11 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
   const canViewFullHr = can('view_hr_module') || can('manage_hr');
   const canViewAccounts = can('view_accounts') || can('manage_payroll');
 
-  const [activeTab, setActiveTab] = useState<
-    | 'dashboard'
-    | 'employees'
-    | 'attendance'
-    | 'leaves'
-    | 'payroll'
-    | 'recruitment'
-    | 'performance'
-    | 'offboarding'
-    | 'organization'
-    | 'settings'
-  >('dashboard');
-
+  const [activeTab, setActiveTab] = useState<HRTabId>('dashboard');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [dashboardSummary, setDashboardSummary] = useState<any>(null);
   const [employees, setEmployees] = useState<any[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [designations, setDesignations] = useState<any[]>([]);
@@ -69,27 +72,30 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
   const [reviews, setReviews] = useState<any[]>([]);
   const [offboardings, setOffboardings] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>({});
-  const [notifications, setNotifications] = useState<any[]>([]);
   const [paymentAccounts, setPaymentAccounts] = useState<any[]>([]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     if (!isAuthenticated || !sessionToken) {
       setLoading(false);
       return;
     }
     try {
       setLoading(true);
+      setLoadError(null);
       const isUnauthorizedErr = (err: any) => {
         const msg = String(err?.message || '');
         return msg.includes('Authentication required') || msg.includes('Session invalid') || err?.status === 401;
       };
       const safeHrCall = <T,>(promise: Promise<T>, fallback: T): Promise<T> =>
-        promise.catch((err) => {
+        promise.catch(err => {
           if (isUnauthorizedErr(err)) throw err;
           return fallback;
         });
 
+      const todayStr = new Date().toISOString().slice(0, 10);
+
       const [
+        summary,
         emps,
         depts,
         desigs,
@@ -107,27 +113,26 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
         rList,
         offList,
         sett,
-        notifs,
         accountsRes,
       ] = await Promise.all([
+        canViewFullHr ? safeHrCall(hrApi.getDashboard(), null) : Promise.resolve(null),
         hrApi.getEmployees(),
         safeHrCall(hrApi.getDepartments(), []),
         safeHrCall(hrApi.getDesignations(), []),
         safeHrCall(hrApi.getBranches(), []),
         safeHrCall(hrApi.getShifts(), []),
         safeHrCall(hrApi.getHolidays(), []),
-        safeHrCall(hrApi.getAttendanceLogs(new Date().toISOString().slice(0, 10)), []),
-        safeHrCall(hrApi.getRegularizationRequests(), []),
+        safeHrCall(hrApi.getAttendanceLogs(todayStr), []),
+        safeHrCall(hrApi.getRegularizations(), []),
         safeHrCall(hrApi.getLeaveTypes(), []),
         safeHrCall(hrApi.getLeaveRequests(), []),
         canViewSalary ? safeHrCall(hrApi.getSalaryAdvances(), []) : Promise.resolve([]),
-        canViewFullHr ? safeHrCall(hrApi.getJobOpenings(), []) : Promise.resolve([]),
+        canViewFullHr ? safeHrCall(hrApi.getJobRequisitions(), []) : Promise.resolve([]),
         canViewFullHr ? safeHrCall(hrApi.getCandidates(), []) : Promise.resolve([]),
         safeHrCall(hrApi.getGoals(), []),
         safeHrCall(hrApi.getPerformanceReviews(), []),
-        canViewFullHr ? safeHrCall(hrApi.getOffboardings(), []) : Promise.resolve([]),
+        canViewFullHr ? safeHrCall(hrApi.getExits(), []) : Promise.resolve([]),
         canViewFullHr ? safeHrCall(hrApi.getSettings(), {}) : Promise.resolve({}),
-        safeHrCall(hrApi.getNotifications(currentUser?.id || ''), []),
         canViewSalary && canViewAccounts
           ? fetch('/api/accounting/payment-accounts')
               .then(res => (res.ok ? res.json() : []))
@@ -135,40 +140,39 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
           : Promise.resolve([]),
       ]);
 
-      setEmployees(Array.isArray(emps) ? emps : (emps?.items || []));
-      setDepartments(depts || []);
-      setDesignations(desigs || []);
-      setBranches(brs || []);
-      setShifts(shs || []);
-      setHolidays(hols || []);
-      setAttendanceLogs(attLogs || []);
-      setRegularizationRequests(regReqs || []);
-      setLeaveTypes(lTypes || []);
-      setLeaveRequests(lReqs || []);
-      setSalaryAdvances(advs || []);
-      setJobs(jbList || []);
-      setCandidates(candList || []);
-      setGoals(gList || []);
-      setReviews(rList || []);
-      setOffboardings(offList || []);
+      setDashboardSummary(summary);
+      setEmployees(Array.isArray(emps) ? emps : emps?.items || []);
+      setDepartments(Array.isArray(depts) ? depts : []);
+      setDesignations(Array.isArray(desigs) ? desigs : []);
+      setBranches(Array.isArray(brs) ? brs : []);
+      setShifts(Array.isArray(shs) ? shs : []);
+      setHolidays(Array.isArray(hols) ? hols : []);
+      setAttendanceLogs(Array.isArray(attLogs) ? attLogs : []);
+      setRegularizationRequests(Array.isArray(regReqs) ? regReqs : []);
+      setLeaveTypes(Array.isArray(lTypes) ? lTypes : []);
+      setLeaveRequests(Array.isArray(lReqs) ? lReqs : []);
+      setSalaryAdvances(Array.isArray(advs) ? advs : []);
+      setJobs(Array.isArray(jbList) ? jbList : []);
+      setCandidates(Array.isArray(candList) ? candList : []);
+      setGoals(Array.isArray(gList) ? gList : []);
+      setReviews(Array.isArray(rList) ? rList : []);
+      setOffboardings(Array.isArray(offList) ? offList : []);
       setSettings(sett || {});
-      setNotifications(notifs || []);
-      setPaymentAccounts(Array.isArray(accountsRes) ? accountsRes : accountsRes.accounts || []);
+      setPaymentAccounts(Array.isArray(accountsRes) ? accountsRes : accountsRes?.accounts || []);
     } catch (err: any) {
       const msg = String(err?.message || '');
       if (msg.includes('Authentication required') || msg.includes('Session invalid')) {
-        // fetchAuth already dispatches mirage:unauthorized to redirect to LoginView
         return;
       }
-      console.error('Error loading HR data:', err);
+      setLoadError(msg || 'Failed to synchronize HR data.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [canViewSalary, canViewFullHr, canViewAccounts, isAuthenticated, sessionToken]);
 
   useEffect(() => {
     loadData();
-  }, [canViewSalary, canViewFullHr, isAuthenticated, sessionToken]);
+  }, [loadData]);
 
   useEffect(() => {
     if (activeTab === 'payroll' && !canManagePayroll) {
@@ -176,75 +180,112 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
     }
   }, [activeTab, canManagePayroll]);
 
-  // Handler helpers
-  const handlePunch = async (type: 'check_in' | 'check_out', notes?: string) => {
-    const empId = employees[0]?.id || 'emp_default';
-    await hrApi.recordAttendancePunch({
+  const linkedEmployee =
+    employees.find(
+      e =>
+        (currentUser?.id && e.user_id === currentUser.id) ||
+        (currentUser?.email && e.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
+        (currentUser?.name && e.name?.toLowerCase() === currentUser.name.toLowerCase())
+    ) || employees[0];
+
+  const refreshSummary = async () => {
+    if (canViewFullHr) {
+      const sum = await hrApi.getDashboard().catch(() => null);
+      if (sum) setDashboardSummary(sum);
+    }
+  };
+
+  // Handlers
+  const handlePunch = async (type: 'in' | 'out', notes?: string, targetEmployeeId?: string) => {
+    const empId = targetEmployeeId || linkedEmployee?.id;
+    if (!empId) {
+      throw new Error('No employee profile linked to this account.');
+    }
+    await hrApi.punchAttendance({
       employee_id: empId,
       punch_type: type,
-      source: 'web_portal',
+      method: 'web',
       notes,
     });
     const refreshed = await hrApi.getAttendanceLogs(new Date().toISOString().slice(0, 10));
-    setAttendanceLogs(refreshed);
+    setAttendanceLogs(Array.isArray(refreshed) ? refreshed : []);
+    await refreshSummary();
   };
 
   const handleCreateEmployee = async (data: any) => {
     await hrApi.createEmployee(data);
-    const emps = await hrApi.getEmployees();
-    setEmployees(emps);
+    setEmployees(await hrApi.getEmployees());
+    await refreshSummary();
   };
 
   const handleUpdateEmployee = async (id: string, data: any) => {
     await hrApi.updateEmployee(id, data);
-    const emps = await hrApi.getEmployees();
-    setEmployees(emps);
+    setEmployees(await hrApi.getEmployees());
+    await refreshSummary();
   };
 
   const handleUploadDoc = async (empId: string, doc: any) => {
     await hrApi.addEmployeeDocument(empId, doc);
-    const emps = await hrApi.getEmployees();
-    setEmployees(emps);
+    setEmployees(await hrApi.getEmployees());
+    await refreshSummary();
+  };
+
+  const handleRemoveDoc = async (empId: string, docId: string) => {
+    await hrApi.removeEmployeeDocument(empId, docId);
+    setEmployees(await hrApi.getEmployees());
+    await refreshSummary();
   };
 
   const handleManualAttendance = async (data: any) => {
-    await hrApi.createManualAttendance(data);
-    const refreshed = await hrApi.getAttendanceLogs();
-    setAttendanceLogs(refreshed);
+    await hrApi.manualAttendance(data);
+    setAttendanceLogs(await hrApi.getAttendance());
+    await refreshSummary();
   };
 
   const handleRequestRegularization = async (data: any) => {
     await hrApi.requestRegularization(data);
-    const refreshed = await hrApi.getRegularizationRequests();
-    setRegularizationRequests(refreshed);
+    setRegularizationRequests(await hrApi.getRegularizations());
+    await refreshSummary();
   };
 
-  const handleReviewRegularization = async (id: string, action: string, notes: string) => {
-    await hrApi.reviewRegularization(id, action, notes);
-    const refreshed = await hrApi.getRegularizationRequests();
-    setRegularizationRequests(refreshed);
-    const atts = await hrApi.getAttendanceLogs();
+  const handleReviewRegularization = async (id: string, status: 'approved' | 'rejected', notes: string) => {
+    await hrApi.reviewRegularization(id, status, notes);
+    const [regs, atts] = await Promise.all([hrApi.getRegularizations(), hrApi.getAttendance()]);
+    setRegularizationRequests(regs);
     setAttendanceLogs(atts);
+    await refreshSummary();
   };
 
   const handleApplyLeave = async (data: any) => {
     await hrApi.applyLeave(data);
-    const lReqs = await hrApi.getLeaveRequests();
-    setLeaveRequests(lReqs);
+    setLeaveRequests(await hrApi.getLeaveRequests());
+    await refreshSummary();
   };
 
-  const handleReviewLeave = async (id: string, action: string, notes: string) => {
+  const handleReviewLeave = async (
+    id: string,
+    action: 'manager_approve' | 'manager_reject' | 'hr_approve' | 'hr_reject',
+    notes: string
+  ) => {
     await hrApi.reviewLeave(id, action, notes);
-    const lReqs = await hrApi.getLeaveRequests();
-    setLeaveRequests(lReqs);
+    const [reqs, emps] = await Promise.all([hrApi.getLeaveRequests(), hrApi.getEmployees()]);
+    setLeaveRequests(reqs);
+    setEmployees(emps);
+    await refreshSummary();
   };
 
   const handleAdjustLeaveBalance = async (data: any) => {
     await hrApi.adjustLeaveBalance(data);
+    setEmployees(await hrApi.getEmployees());
+  };
+
+  const handleCreateLeaveType = async (data: any) => {
+    await hrApi.createLeaveType(data);
+    setLeaveTypes(await hrApi.getLeaveTypes());
   };
 
   const handleCalculatePayroll = async (month: string) => {
-    return await hrApi.calculatePayroll(month);
+    return await hrApi.calculateMonthlyPayroll(month);
   };
 
   const handleOverridePayroll = async (data: any) => {
@@ -252,41 +293,50 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
   };
 
   const handleFinalizePayroll = async (month: string, paymentAccountId: string, notes?: string) => {
-    await hrApi.finalizePayrollBatch({
-      month,
-      disbursement_account_id: paymentAccountId,
-      notes,
-    });
+    await hrApi.finalizePayrollRun(month, paymentAccountId, notes);
+    const [emps, advs] = await Promise.all([
+      hrApi.getEmployees(),
+      canViewSalary ? hrApi.getSalaryAdvances() : Promise.resolve([]),
+    ]);
+    setEmployees(emps);
+    setSalaryAdvances(advs);
+    await refreshSummary();
   };
 
   const handleRequestAdvance = async (data: any) => {
     await hrApi.requestSalaryAdvance(data);
-    const advs = await hrApi.getSalaryAdvances();
-    setSalaryAdvances(advs);
+    setSalaryAdvances(await hrApi.getSalaryAdvances());
+    await refreshSummary();
   };
 
   const handleDisburseAdvance = async (advanceId: string, paymentAccountId: string, paymentDate: string) => {
     await hrApi.disburseSalaryAdvance(advanceId, paymentAccountId, paymentDate);
-    const advs = await hrApi.getSalaryAdvances();
+    const [advs, emps] = await Promise.all([hrApi.getSalaryAdvances(), hrApi.getEmployees()]);
     setSalaryAdvances(advs);
+    setEmployees(emps);
+    await refreshSummary();
   };
 
   const handleCreateJob = async (data: any) => {
-    await hrApi.createJobOpening(data);
-    const jbList = await hrApi.getJobOpenings();
-    setJobs(jbList);
+    await hrApi.createJobRequisition(data);
+    setJobs(await hrApi.getJobRequisitions());
+    await refreshSummary();
+  };
+
+  const handleUpdateJob = async (id: string, data: any) => {
+    await hrApi.updateJobRequisition(id, data);
+    setJobs(await hrApi.getJobRequisitions());
+    await refreshSummary();
   };
 
   const handleCreateCandidate = async (data: any) => {
     await hrApi.createCandidate(data);
-    const candList = await hrApi.getCandidates();
-    setCandidates(candList);
+    setCandidates(await hrApi.getCandidates());
   };
 
   const handleUpdateCandidateStage = async (id: string, stage: string, notes: string) => {
-    await hrApi.updateCandidateStage(id, { stage, notes });
-    const candList = await hrApi.getCandidates();
-    setCandidates(candList);
+    await hrApi.updateCandidateStage(id, stage, notes);
+    setCandidates(await hrApi.getCandidates());
   };
 
   const handleHireCandidate = async (id: string, empData: any) => {
@@ -294,154 +344,165 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
     const [candList, emps] = await Promise.all([hrApi.getCandidates(), hrApi.getEmployees()]);
     setCandidates(candList);
     setEmployees(emps);
+    await refreshSummary();
   };
 
   const handleCreateGoal = async (data: any) => {
     await hrApi.createGoal(data);
-    const gList = await hrApi.getGoals();
-    setGoals(gList);
+    setGoals(await hrApi.getGoals());
   };
 
   const handleUpdateGoal = async (id: string, data: any) => {
     await hrApi.updateGoal(id, data);
-    const gList = await hrApi.getGoals();
-    setGoals(gList);
+    setGoals(await hrApi.getGoals());
   };
 
   const handleCreateReview = async (data: any) => {
     await hrApi.createPerformanceReview(data);
-    const rList = await hrApi.getPerformanceReviews();
-    setReviews(rList);
+    setReviews(await hrApi.getPerformanceReviews());
   };
 
   const handleInitiateExit = async (data: any) => {
-    await hrApi.initiateOffboarding(data);
-    const offList = await hrApi.getOffboardings();
-    setOffboardings(offList);
+    await hrApi.initiateExit(data);
+    setOffboardings(await hrApi.getExits());
+    await refreshSummary();
   };
 
-  const handleUpdateClearance = async (id: string, dept: string, cleared: boolean, notes: string) => {
-    await hrApi.updateClearance(id, { department: dept, cleared, notes });
-    const offList = await hrApi.getOffboardings();
-    setOffboardings(offList);
+  const handleUpdateClearance = async (id: string, itemIndex: number, cleared: boolean, notes: string) => {
+    await hrApi.updateExitClearance(id, itemIndex, cleared, notes);
+    setOffboardings(await hrApi.getExits());
   };
 
   const handleCalculateFnF = async (id: string) => {
     return await hrApi.calculateFnF(id);
   };
 
-  const handleDisburseFnF = async (id: string, paymentAccountId: string, notes: string) => {
-    await hrApi.disburseFnF(id, { payment_account_id: paymentAccountId, notes });
-    const [offList, emps] = await Promise.all([hrApi.getOffboardings(), hrApi.getEmployees()]);
+  const handleDisburseFnF = async (id: string, settlementData: any) => {
+    await hrApi.settleExit(id, settlementData);
+    const [offList, emps] = await Promise.all([hrApi.getExits(), hrApi.getEmployees()]);
     setOffboardings(offList);
     setEmployees(emps);
+    await refreshSummary();
   };
 
   const handleCreateDept = async (data: any) => {
     await hrApi.createDepartment(data);
-    const d = await hrApi.getDepartments();
-    setDepartments(d);
+    setDepartments(await hrApi.getDepartments());
   };
 
   const handleCreateDesig = async (data: any) => {
     await hrApi.createDesignation(data);
-    const d = await hrApi.getDesignations();
-    setDesignations(d);
+    setDesignations(await hrApi.getDesignations());
   };
 
   const handleCreateBranch = async (data: any) => {
     await hrApi.createBranch(data);
-    const b = await hrApi.getBranches();
-    setBranches(b);
+    setBranches(await hrApi.getBranches());
   };
 
   const handleCreateShift = async (data: any) => {
     await hrApi.createShift(data);
-    const s = await hrApi.getShifts();
-    setShifts(s);
+    setShifts(await hrApi.getShifts());
   };
 
   const handleCreateHoliday = async (data: any) => {
     await hrApi.createHoliday(data);
-    const h = await hrApi.getHolidays();
-    setHolidays(h);
+    setHolidays(await hrApi.getHolidays());
+  };
+
+  const handleDeleteHoliday = async (id: string) => {
+    await hrApi.deleteHoliday(id);
+    setHolidays(await hrApi.getHolidays());
   };
 
   const handleUpdateSettings = async (data: any) => {
     await hrApi.updateSettings(data);
-    const sett = await hrApi.getSettings();
-    setSettings(sett);
+    setSettings(await hrApi.getSettings());
   };
 
-  const navTabs = [
+  const pendingLeaveCount = leaveRequests.filter(r => String(r.status || '').includes('pending')).length;
+
+  const navTabs: { id: HRTabId; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
     { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-    { id: 'employees', label: 'Employees', icon: Users, badge: employees.length },
+    { id: 'employees', label: 'Directory', icon: Users, badge: employees.length },
     { id: 'attendance', label: 'Attendance', icon: Clock },
-    {
-      id: 'leaves',
-      label: 'Leaves',
-      icon: Calendar,
-      badge: leaveRequests.filter(r => r.status.includes('pending')).length,
-    },
-    ...(canManagePayroll ? [{ id: 'payroll', label: 'Payroll & Advances', icon: DollarSign }] : []),
-    { id: 'recruitment', label: 'Recruitment', icon: Briefcase },
+    { id: 'leaves', label: 'Leave Ledger', icon: Calendar, badge: pendingLeaveCount },
+    ...(canManagePayroll ? [{ id: 'payroll' as HRTabId, label: 'Payroll & Advances', icon: DollarSign }] : []),
+    ...(canViewFullHr ? [{ id: 'recruitment' as HRTabId, label: 'Recruitment', icon: Briefcase }] : []),
     { id: 'performance', label: 'Performance', icon: TrendingUp },
-    { id: 'offboarding', label: 'Offboarding', icon: UserMinus },
-    { id: 'organization', label: 'Org Structure', icon: Building2 },
-    { id: 'settings', label: 'Policies', icon: Sliders },
+    ...(canViewFullHr ? [{ id: 'offboarding' as HRTabId, label: 'Offboarding', icon: UserMinus }] : []),
+    { id: 'organization', label: 'Organization', icon: Building2 },
+    ...(canViewFullHr ? [{ id: 'settings' as HRTabId, label: 'Policies', icon: Sliders }] : []),
   ];
 
+  const computedStats = dashboardSummary || {
+    total_employees: employees.length,
+    active_employees: employees.filter(e => e.employment_status === 'active' || e.active).length,
+    present_today: attendanceLogs.filter(a => ['present', 'late', 'half_day'].includes(a.status)).length,
+    late_today: attendanceLogs.filter(a => a.status === 'late').length,
+    on_leave_today: attendanceLogs.filter(a => a.status === 'on_leave').length,
+    open_positions: jobs.filter(j => j.status === 'open').length,
+    pending_exits_count: offboardings.filter(x => x.status !== 'settled').length,
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Module Title Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-5 rounded-2xl border border-stone-200 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="p-2 bg-amber-500 text-stone-900 rounded-xl font-bold">
-              <Users className="w-5 h-5" />
-            </span>
-            <div>
-              <h1 className="text-xl font-bold text-stone-900 tracking-tight">HR Management Suite</h1>
-              <p className="text-xs text-stone-500">
-                End-to-end workforce operations, biometric/manual attendance, policy governance & payroll accounting.
-              </p>
+    <div className="space-y-4">
+      {/* Header Bar */}
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-md bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4" />
+          </div>
+          <div>
+            <h1 className="text-base font-semibold text-[var(--text)] leading-tight">Human Resources</h1>
+            <div className="text-xs text-[var(--text-muted)] font-num">
+              {employees.filter(e => e.employment_status === 'active' || e.active).length} active personnel · {departments.length} departments
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={loadData}
-            title="Refresh HR Data"
-            className="p-2 border border-stone-200 hover:bg-stone-50 text-stone-700 rounded-xl transition flex items-center gap-1.5 text-xs font-semibold"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={loadData}
+          disabled={loading}
+          className="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text)] text-xs font-medium flex items-center gap-1.5 transition"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
       </div>
 
-      {/* Tabs Navigation */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-stone-200 scrollbar-none">
+      {loadError && (
+        <div className="px-4 py-2.5 rounded-md border border-[var(--status-red)]/30 bg-[var(--status-red)]/10 text-[var(--status-red)] text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {/* Navigation Strip */}
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg p-1.5 flex items-center gap-1 overflow-x-auto scrollbar-none">
         {navTabs.map(tab => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition whitespace-nowrap ${
                 active
-                  ? 'bg-stone-900 text-white shadow-sm'
-                  : 'bg-white hover:bg-stone-100 text-stone-600 border border-stone-200/70'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
               }`}
             >
-              <Icon className={`w-4 h-4 ${active ? 'text-amber-400' : 'text-stone-400'}`} />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{tab.label}</span>
               {Boolean(tab.badge) && (
                 <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                    active ? 'bg-amber-400 text-stone-900' : 'bg-stone-200 text-stone-700'
+                  className={`font-num text-[10px] px-1.5 py-0.2 rounded font-semibold ${
+                    active
+                      ? 'bg-[var(--accent-contrast)]/15 text-[var(--accent-contrast)]'
+                      : 'bg-[var(--surface-sunken)] text-[var(--text-secondary)]'
                   }`}
                 >
                   {tab.badge}
@@ -452,35 +513,29 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
         })}
       </div>
 
-      {/* Tab Panels */}
+      {/* Tab Panel */}
       {loading ? (
-        <div className="py-16 text-center text-stone-400 bg-white rounded-2xl border border-stone-200">
-          <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-stone-400" />
-          <span className="text-xs font-medium">Synchronizing HR data and accounting ledgers...</span>
+        <div className="py-16 text-center bg-[var(--card)] rounded-lg border border-[var(--border)] text-[var(--text-muted)]">
+          <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2" />
+          <span className="text-xs">Loading HR records...</span>
         </div>
       ) : (
         <div>
           {activeTab === 'dashboard' && (
             <HRDashboardTab
-              stats={{
-                total_employees: employees.length,
-                present_today: attendanceLogs.filter(a => a.status === 'present').length,
-                on_leave: leaveRequests.filter(r => r.status === 'approved').length,
-                pending_approvals:
-                  leaveRequests.filter(r => r.status.includes('pending')).length +
-                  (canViewSalary ? salaryAdvances.filter(a => a.status === 'approved').length : 0),
-              }}
+              stats={computedStats}
               employees={employees}
+              linkedEmployee={linkedEmployee}
               attendanceToday={attendanceLogs}
-              pendingLeaves={leaveRequests.filter(r => r.status.includes('pending'))}
-              pendingAdvances={canViewSalary ? salaryAdvances.filter(a => a.status === 'approved' || a.status === 'requested') : []}
+              pendingLeaves={leaveRequests.filter(r => String(r.status || '').includes('pending'))}
+              pendingAdvances={
+                canViewSalary ? salaryAdvances.filter(a => a.status === 'requested' || a.status === 'approved') : []
+              }
               pendingRegularizations={regularizationRequests.filter(r => r.status === 'pending')}
               canViewSalary={canViewSalary}
-              onNavigateTab={(t: string) => setActiveTab(t as any)}
-              onRefresh={loadData}
-              currentUser={currentUser}
-              onClockPunch={async (type: 'in' | 'out', notes?: string) => {
-                await handlePunch(type === 'in' ? 'check_in' : 'check_out', notes);
+              onNavigateTab={(t: string) => setActiveTab(t as HRTabId)}
+              onClockPunch={async (type, notes, empId) => {
+                await handlePunch(type, notes, empId);
               }}
             />
           )}
@@ -497,11 +552,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               onCreateEmployee={handleCreateEmployee}
               onUpdateEmployee={handleUpdateEmployee}
               onAddDocument={handleUploadDoc}
-              onRemoveDocument={async (id: string, docId: string) => {
-                await hrApi.removeEmployeeDocument(id, docId);
-                const emps = await hrApi.getEmployees();
-                setEmployees(emps);
-              }}
+              onRemoveDocument={handleRemoveDoc}
             />
           )}
 
@@ -510,13 +561,13 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               attendanceRecords={attendanceLogs}
               regularizations={regularizationRequests}
               employees={employees}
+              canManageHr={canManageHr}
               onManualAttendance={handleManualAttendance}
               onRequestRegularization={handleRequestRegularization}
               onReviewRegularization={handleReviewRegularization}
-              onPunchAttendance={async (data: any) => {
-                await hrApi.punchAttendance(data);
-                const atts = await hrApi.getAttendanceLogs();
-                setAttendanceLogs(atts);
+              onLoadDate={async (date: string) => {
+                const logs = await hrApi.getAttendance(date ? { date } : undefined);
+                setAttendanceLogs(Array.isArray(logs) ? logs : []);
               }}
             />
           )}
@@ -526,9 +577,11 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               leaveTypes={leaveTypes}
               leaveRequests={leaveRequests}
               employees={employees}
+              canManageHr={canManageHr}
               onApplyLeave={handleApplyLeave}
               onReviewLeave={handleReviewLeave}
               onAdjustBalance={handleAdjustLeaveBalance}
+              onCreateLeaveType={handleCreateLeaveType}
             />
           )}
 
@@ -545,13 +598,15 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
             />
           )}
 
-          {activeTab === 'recruitment' && (
+          {activeTab === 'recruitment' && canViewFullHr && (
             <RecruitmentTab
               jobs={jobs}
               candidates={candidates}
               departments={departments}
               canViewSalary={canViewSalary}
+              canManageHr={canManageHr}
               onCreateJob={handleCreateJob}
+              onUpdateJob={handleUpdateJob}
               onCreateCandidate={handleCreateCandidate}
               onUpdateStage={handleUpdateCandidateStage}
               onHireCandidate={handleHireCandidate}
@@ -563,13 +618,14 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               goals={goals}
               reviews={reviews}
               employees={employees}
+              canManageHr={canManageHr}
               onCreateGoal={handleCreateGoal}
               onUpdateGoal={handleUpdateGoal}
               onCreateReview={handleCreateReview}
             />
           )}
 
-          {activeTab === 'offboarding' && (
+          {activeTab === 'offboarding' && canViewFullHr && (
             <OffboardingTab
               offboardings={offboardings}
               employees={employees}
@@ -590,15 +646,17 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
               branches={branches}
               shifts={shifts}
               holidays={holidays}
+              canManageHr={canManageHr}
               onCreateDepartment={handleCreateDept}
               onCreateDesignation={handleCreateDesig}
               onCreateBranch={handleCreateBranch}
               onCreateShift={handleCreateShift}
               onCreateHoliday={handleCreateHoliday}
+              onDeleteHoliday={handleDeleteHoliday}
             />
           )}
 
-          {activeTab === 'settings' && (
+          {activeTab === 'settings' && canViewFullHr && (
             <HRSettingsTab settings={settings} onUpdateSettings={handleUpdateSettings} />
           )}
         </div>

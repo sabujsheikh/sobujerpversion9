@@ -262,7 +262,7 @@ export const LocationsView: React.FC = () => {
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       <PageHeader
-        eyebrow="Inventory"
+        eyebrow="Products & Inventory"
         title="Location Management"
         actions={
           <div className="flex items-center gap-2">

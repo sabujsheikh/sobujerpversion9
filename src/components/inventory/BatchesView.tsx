@@ -249,7 +249,7 @@ export const BatchesView: React.FC = () => {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Inventory"
+        eyebrow="Products & Inventory"
         title="Batches"
         desc={`${products.length} Products \u00B7 ${batches.length} Total Lots`}
       />

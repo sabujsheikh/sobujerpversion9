@@ -494,6 +494,30 @@ export function createApp() {
         return res.status(400).json({ error: 'Name, email, and role_key (or tier) are required' });
       }
 
+      const cleanName = String(name).trim();
+      const cleanEmail = String(email).trim().toLowerCase();
+      const cleanPhone = phone ? String(phone).trim() : '';
+
+      if (!cleanName) {
+        return res.status(400).json({ error: 'Name is required.' });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ error: 'Please provide a valid email address.' });
+      }
+
+      // Check for duplicate email (case-insensitive)
+      for (const existingUser of db.users.values()) {
+        if (existingUser.email.trim().toLowerCase() === cleanEmail) {
+          return res.status(409).json({ error: 'An account with this email address already exists.' });
+        }
+      }
+
+      if (password !== undefined && password !== null && String(password).length > 0) {
+        if (typeof password !== 'string' || password.trim().length < 6) {
+          return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+        }
+      }
+
       // Resolve target role_key
       let targetRoleKey: RoleKey;
       if (role_key !== undefined) {
@@ -562,9 +586,9 @@ export function createApp() {
 
       const candidateUser: User = {
         id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: String(name).trim(),
-        email: String(email).trim(),
-        phone: phone ? String(phone).trim() : '',
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
         password: hashPassword(
           typeof password === 'string' && password.trim()
             ? password.trim()
@@ -573,7 +597,7 @@ export function createApp() {
         tier: ROLE_KEY_TO_TIER[targetRoleKey],
         role: (typeof role === 'string' && role.trim()) ? role.trim() : ROLE_LABELS[targetRoleKey],
         role_key: targetRoleKey,
-        active: true,
+        active: req.body.active !== undefined ? Boolean(req.body.active) : true,
         capabilities: [],
         permission_overrides: normalizedOverrides,
         toggles: {},
@@ -598,7 +622,8 @@ export function createApp() {
         after: snapshotUserAuth(candidateUser),
       });
 
-      res.json(sanitizeUser(candidateUser));
+      broadcastEvent('user_updated', { id: candidateUser.id });
+      res.status(201).json(sanitizeUser(candidateUser));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -2412,8 +2437,9 @@ export function createApp() {
     try {
       const actor = getAuthenticatedActor(req);
       const { account_id, statement_date, statement_balance, bank_charges, notes } = req.body;
-      const acc = db.accounts.get(account_id || 'acc_bank');
+      const acc = db.resolveChartAccount(account_id || 'acc_bank');
       if (!acc) return res.status(404).json({ error: 'Bank account not found' });
+      const feeAccId = db.accounts.has('acc_bank_charges') ? 'acc_bank_charges' : 'acc_office_exp';
 
       if (bank_charges && Number(bank_charges) > 0) {
         const fee = Number(bank_charges);
@@ -2423,7 +2449,7 @@ export function createApp() {
           acc.id,
           notes || `Bank Service & Maintenance Fee (${acc.name})`,
           [
-            { account_id: 'acc_office_exp', debit: fee, credit: 0, line_desc: `Bank service charges` },
+            { account_id: feeAccId, debit: fee, credit: 0, line_desc: `Bank service charges` },
             { account_id: acc.id, debit: 0, credit: fee, line_desc: `Bank fee deduction` },
           ],
           actor.name,
@@ -2455,8 +2481,9 @@ export function createApp() {
     try {
       const actor = getAuthenticatedActor(req);
       const { account_id, statement_date, statement_balance, cashout_fees, notes } = req.body;
-      const acc = db.accounts.get(account_id || 'acc_bkash');
+      const acc = db.resolveChartAccount(account_id || 'acc_bkash');
       if (!acc) return res.status(404).json({ error: 'MFS account not found' });
+      const feeAccId = db.accounts.has('acc_bank_charges') ? 'acc_bank_charges' : 'acc_office_exp';
 
       if (cashout_fees && Number(cashout_fees) > 0) {
         const fee = Number(cashout_fees);
@@ -2466,7 +2493,7 @@ export function createApp() {
           acc.id,
           notes || `MFS Merchant Cashout & Gateway Charges (${acc.name})`,
           [
-            { account_id: 'acc_office_exp', debit: fee, credit: 0, line_desc: `MFS transaction charges` },
+            { account_id: feeAccId, debit: fee, credit: 0, line_desc: `MFS transaction charges` },
             { account_id: acc.id, debit: 0, credit: fee, line_desc: `MFS wallet fee deduction` },
           ],
           actor.name,
@@ -3721,7 +3748,7 @@ export function createApp() {
       
       let totalTaxableSales = 0;
       let totalOutputVat = 0;
-      const vatSalesRegister = orders.slice(0, 150).map(o => {
+      const fullVatRows = orders.map(o => {
         const taxableAmount = o.subtotal || Math.round(o.total / (1 + standardVatRate));
         const vatAmount = Math.round(taxableAmount * standardVatRate);
         totalTaxableSales += taxableAmount;
@@ -3741,6 +3768,9 @@ export function createApp() {
           status: o.status,
         };
       });
+      const vatSalesRegister = fullVatRows
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+        .slice(0, 200);
 
       const poList = Array.from(db.purchaseOrders.values());
       let totalInputVatCredit = 0;
@@ -3825,8 +3855,9 @@ export function createApp() {
       const actor = getAuthenticatedActor(req);
       const liabilityAccountId = tax_type === 'payroll' ? 'acc_tax_payable' : tax_type === 'ait' ? 'acc_ait_payable' : 'acc_vat_payable';
       const liabilityAccount = db.accounts.get(liabilityAccountId) || db.accounts.get('acc_tax_payable');
-      const pmtAcc = db.paymentAccounts.get(payment_account_id || 'pacc_bank_brac') || db.paymentAccounts.get('pacc_cash_till');
-      const creditGlAccountId = (pmtAcc as any)?.gl_account_id || 'acc_bank';
+      const requestedAccId = payment_account_id || 'pmt_bank_city';
+      const pmtAcc = db.paymentAccounts.get(requestedAccId);
+      const creditGlAccount = db.resolveChartAccount(requestedAccId) || db.accounts.get('acc_bank')!;
 
       const entry = db.postJournal(
         deposit_date || new Date().toISOString().slice(0, 10),
@@ -3841,10 +3872,10 @@ export function createApp() {
             line_desc: `Settlement of ${tax_type?.toUpperCase() || 'VAT'} tax liability via Chalan ${chalan_number}`,
           },
           {
-            account_id: creditGlAccountId,
+            account_id: creditGlAccount.id,
             debit: 0,
             credit: amt,
-            line_desc: `Payment from ${pmtAcc?.account_name || 'Bank Account'}`,
+            line_desc: `Payment from ${pmtAcc?.account_name || creditGlAccount.name}`,
           },
         ],
         actor.id,
@@ -4970,20 +5001,18 @@ export function createApp() {
     }
   });
 
+  app.get('/api/hr/exits/:id/calculate-fnf', (req, res) => {
+    try {
+      const fnf = hrService.calculateExitFnF(req.params.id);
+      res.json(fnf);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // HR Notifications
   app.get('/api/hr/notifications', (req, res) => {
     res.json(db.notifications || []);
-  });
-
-  // Financial Reports (P&L and Balance Sheet)
-  app.get('/api/accounting/reports/pnl', (req, res) => {
-    const { start_date, end_date } = req.query;
-    res.json(db.generateProfitLossReport(start_date as string, end_date as string));
-  });
-
-  app.get('/api/accounting/reports/balance-sheet', (req, res) => {
-    const { as_of_date } = req.query;
-    res.json(db.generateBalanceSheetReport(as_of_date as string));
   });
 
   // --- Phase 8: Approval Workflow Engine & System Alerts (Section 21, 23, 40.8) ---

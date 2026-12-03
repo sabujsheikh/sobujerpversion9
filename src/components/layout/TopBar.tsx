@@ -12,16 +12,26 @@ import {
   LogOut,
   Menu,
   Inbox,
+  Search,
+  X,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useApp } from '../../context/AppContext';
 import { resolveNavPath, NAV_CONFIG, PAGE_TITLE_OVERRIDES } from '../../lib/nav-config';
+import type { Product } from '../../types';
 
 export const TopBar: React.FC = () => {
-  const { currentUser, logout } = useAuth();
+  const { currentUser, logout, can } = useAuth();
+  const { theme, setTheme } = useTheme();
   const {
     activePath,
     setActivePath,
+    products,
+    focusProductInCatalog,
     notifications,
     markNotificationsRead,
     refreshAll,
@@ -31,10 +41,17 @@ export const TopBar: React.FC = () => {
   const [showNotifMenu, setShowNotifMenu] = useState<boolean>(false);
   const [notifCategory, setNotifCategory] = useState<'all' | 'orders_sales' | 'payment_notifications'>('all');
   const [showProfileMenu, setShowProfileMenu] = useState<boolean>(false);
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const canViewCatalog = can('view_inventory_stock') || can('create_edit_products');
 
   // Live clock interval
   useEffect(() => {
@@ -77,15 +94,19 @@ export const TopBar: React.FC = () => {
       if (profileRef.current && !profileRef.current.contains(target)) {
         setShowProfileMenu(false);
       }
+      if (searchRef.current && !searchRef.current.contains(target)) {
+        setSearchDropdownOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowNotifMenu(false);
         setShowProfileMenu(false);
+        setSearchDropdownOpen(false);
       }
     };
 
-    if (showNotifMenu || showProfileMenu) {
+    if (showNotifMenu || showProfileMenu || searchDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
       document.addEventListener('keydown', handleKeyDown);
     }
@@ -93,7 +114,50 @@ export const TopBar: React.FC = () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showNotifMenu, showProfileMenu]);
+  }, [showNotifMenu, showProfileMenu, searchDropdownOpen]);
+
+  const matchedProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+
+    const scored: { product: Product; score: number }[] = [];
+    for (const p of products) {
+      const display = (p.display_name || `${p.brand} ${p.name} ${p.concentration || ''} ${p.size_variant || ''}`).toLowerCase();
+      const name = (p.name || '').toLowerCase();
+      const brand = (p.brand || '').toLowerCase();
+      const sku = (p.sku || '').toLowerCase();
+      const barcode = (p.barcode || '').toLowerCase();
+      const hay = `${display} ${name} ${brand} ${sku} ${barcode}`;
+
+      if (!tokens.every(t => hay.includes(t))) continue;
+
+      let score = 0;
+      if (sku === q || barcode === q) score += 100;
+      else if (sku.startsWith(q) || barcode.startsWith(q)) score += 70;
+      if (name.startsWith(q) || display.startsWith(q)) score += 60;
+      else if (brand.startsWith(q)) score += 45;
+      else if (name.includes(q)) score += 30;
+      else score += 10;
+
+      if ((p.stock_available ?? 0) > 0) score += 2;
+      scored.push({ product: p, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score || (a.product.display_name || a.product.name).localeCompare(b.product.display_name || b.product.name));
+    return scored.slice(0, 8).map(item => item.product);
+  }, [products, searchQuery]);
+
+  useEffect(() => {
+    setActiveSuggestionIdx(0);
+  }, [searchQuery]);
+
+  const handleSelectSuggestedProduct = (product: Product) => {
+    setSearchDropdownOpen(false);
+    setSearchQuery('');
+    searchInputRef.current?.blur();
+    focusProductInCatalog(product.id);
+  };
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -214,8 +278,132 @@ export const TopBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right Controls: Live Date/Time, POS Shortcut, Refresh, Notifications, User Profile */}
+      {/* Right Controls: Global Search Box, Live Date/Time, POS Shortcut, Refresh, Notifications, User Profile */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Global Product Search Box */}
+        {canViewCatalog && (
+          <div className="relative w-36 xs:w-44 sm:w-56 md:w-64" ref={searchRef}>
+            <div
+              className={`h-8 px-2.5 rounded-md border flex items-center gap-1.5 transition-colors shadow-2xs ${
+                searchDropdownOpen
+                  ? 'border-teal-600 bg-white'
+                  : 'border-gray-200 bg-gray-50 hover:bg-white focus-within:bg-white focus-within:border-teal-600'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onFocus={() => {
+                  setShowNotifMenu(false);
+                  setShowProfileMenu(false);
+                  if (searchQuery.trim() !== '') setSearchDropdownOpen(true);
+                }}
+                onChange={e => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  setSearchDropdownOpen(val.trim() !== '');
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'ArrowDown' && matchedProducts.length > 0) {
+                    e.preventDefault();
+                    setSearchDropdownOpen(true);
+                    setActiveSuggestionIdx(prev => (prev + 1) % matchedProducts.length);
+                  } else if (e.key === 'ArrowUp' && matchedProducts.length > 0) {
+                    e.preventDefault();
+                    setSearchDropdownOpen(true);
+                    setActiveSuggestionIdx(prev => (prev - 1 + matchedProducts.length) % matchedProducts.length);
+                  } else if (e.key === 'Enter' && matchedProducts.length > 0) {
+                    e.preventDefault();
+                    const target = matchedProducts[activeSuggestionIdx] || matchedProducts[0];
+                    if (target) handleSelectSuggestedProduct(target);
+                  } else if (e.key === 'Escape') {
+                    setSearchDropdownOpen(false);
+                  }
+                }}
+                aria-label="Global product search"
+                className="w-full h-full bg-transparent text-xs text-gray-900 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchDropdownOpen(false);
+                    searchInputRef.current?.focus();
+                  }}
+                  className="p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer shrink-0"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {searchDropdownOpen && searchQuery.trim() !== '' && (
+              <div className="absolute right-0 sm:left-0 mt-1.5 w-80 bg-white border border-gray-200 rounded-lg shadow-lg z-50 overflow-hidden">
+                <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                  {matchedProducts.length === 0 ? (
+                    <div className="px-3 py-3 text-center text-xs text-gray-400">
+                      No matching products
+                    </div>
+                  ) : (
+                    matchedProducts.map((p, idx) => {
+                      const avail = p.stock_available ?? 0;
+                      const isOut = avail <= 0;
+                      const isLow = !isOut && avail <= (p.low_stock_threshold ?? 3);
+                      const isActive = idx === activeSuggestionIdx;
+                      const label =
+                        p.display_name ||
+                        [p.brand, p.name, p.concentration, p.size_variant].filter(Boolean).join(' ');
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => handleSelectSuggestedProduct(p)}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                            isActive ? 'bg-teal-50/80' : 'hover:bg-gray-50'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-gray-900 truncate">
+                              {label}
+                            </div>
+                            <div className="text-[10px] text-gray-500 font-num truncate">
+                              {p.sku}
+                              {p.size_variant ? ` • ${p.size_variant}` : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col items-end shrink-0 gap-0.5">
+                            <span className="text-xs font-bold text-gray-900 font-num">
+                              &#2547;{(p.selling_price ?? 0).toLocaleString()}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.2 rounded font-num ${
+                                isOut
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : isLow
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {isOut ? 'Out of stock' : `${avail} available`}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Live Date & Time Display */}
         <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-200 bg-gray-50 text-[11px] text-gray-700 font-mono font-medium shadow-2xs">
           <span>{formattedDateTime}</span>
@@ -398,14 +586,50 @@ export const TopBar: React.FC = () => {
           </button>
 
           {showProfileMenu && (
-            <div className="absolute right-0 mt-1.5 w-44 bg-white border border-gray-200 rounded-xl shadow-lg py-1 z-50 animate-in fade-in duration-100">
+            <div className="absolute right-0 mt-1.5 w-48 bg-white border border-gray-200 rounded-xl shadow-lg py-1 z-50 animate-in fade-in duration-100">
+              <div className="px-3 py-1.5 border-b border-gray-100">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Theme Mode</p>
+                <div className="grid grid-cols-3 gap-1 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => setTheme('light')}
+                    className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                      theme === 'light' ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    <Sun className="w-3 h-3" />
+                    <span>Light</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme('dark')}
+                    className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                      theme === 'dark' ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    <Moon className="w-3 h-3" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme('system')}
+                    className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                      theme === 'system' ? 'bg-slate-900 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    <Monitor className="w-3 h-3" />
+                    <span>System</span>
+                  </button>
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
                   setShowProfileMenu(false);
                   setActivePath('/profile');
                 }}
-                className="w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 hover:text-gray-900 font-medium flex items-center gap-2 transition-colors cursor-pointer"
+                className="w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 hover:text-gray-900 font-medium flex items-center gap-2 transition-colors cursor-pointer mt-0.5"
               >
                 <User className="w-3.5 h-3.5 text-gray-500" />
                 <span>My Profile</span>
