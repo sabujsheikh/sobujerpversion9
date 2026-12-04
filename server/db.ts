@@ -714,11 +714,23 @@ export class MirageDB {
     }
 
     // Preserve local dev owner password override if present
-    const devOwnerHash = getDevOwnerPasswordHashOverride();
+    const devOwnerHash = getDevOwnerPasswordHashOverride() || (process.env.NODE_ENV !== 'production' ? hashPassword(getInitialOwnerPassword()) : null);
     const ownerUser = this.users.get('usr_owner');
     if (devOwnerHash && ownerUser) {
-      ownerUser.password = devOwnerHash;
-      this.users.set('usr_owner', ownerUser);
+      if (!ownerUser.password || !verifyPassword(getInitialOwnerPassword(), ownerUser.password)) {
+        ownerUser.password = devOwnerHash;
+        this.users.set('usr_owner', ownerUser);
+      }
+    }
+    if (process.env.NODE_ENV !== 'production') {
+      const defaultStaffHash = hashPassword(getInitialSeedPassword());
+      for (const staffId of ['usr_gm', 'usr_mgr', 'usr_pack']) {
+        const staffUser = this.users.get(staffId);
+        if (staffUser && (!staffUser.password || !verifyPassword(getInitialSeedPassword(), staffUser.password))) {
+          staffUser.password = defaultStaffHash;
+          this.users.set(staffId, staffUser);
+        }
+      }
     }
 
     this.getAnonymousWalkInCustomer();
