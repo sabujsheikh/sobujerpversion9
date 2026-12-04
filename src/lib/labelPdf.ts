@@ -1,8 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { Order } from '../types';
 
-// Section 9 / 41.2: courier sticker/label is sized for a standard thermal
-// label printer \u2014 100mm x 150mm (4" x 6") \u2014 generated as a proper PDF.
 interface LabelPdfOptions {
   business_name?: string;
   business_phone?: string;
@@ -14,6 +12,29 @@ export function generateShippingLabelPdf(
   fileName = `Label-${order.invoice_number}.pdf`
 ): void {
   const doc = new jsPDF({ unit: 'mm', format: [100, 150] });
+  renderSingleLabel(doc, order, opts);
+  doc.save(fileName);
+}
+
+export function generateBatchShippingLabelsPdf(
+  orders: Order[],
+  opts: LabelPdfOptions = {},
+  fileName = `Batch-Shipping-Labels-${new Date().toISOString().slice(0, 10)}.pdf`
+): void {
+  if (!orders || orders.length === 0) return;
+  const doc = new jsPDF({ unit: 'mm', format: [100, 150] });
+  
+  orders.forEach((order, index) => {
+    if (index > 0) {
+      doc.addPage([100, 150], 'portrait');
+    }
+    renderSingleLabel(doc, order, opts);
+  });
+
+  doc.save(fileName);
+}
+
+function renderSingleLabel(doc: jsPDF, order: Order, opts: LabelPdfOptions) {
   const pageW = 100;
   const margin = 5;
   const BW: [number, number, number] = [0, 0, 0];
@@ -44,7 +65,7 @@ export function generateShippingLabelPdf(
   y += 13;
   doc.line(margin, y, pageW - margin, y);
 
-  // Tracking barcode (code128 text representation)
+  // Tracking barcode
   y += 4;
   doc.setFont('courier', 'bold');
   doc.setFontSize(14);
@@ -114,6 +135,4 @@ export function generateShippingLabelPdf(
   doc.text('QA VERIFIED & PACKED', pageW - margin, y, { align: 'right' });
   setNorm(6);
   doc.text(`${order.packed_by_name || 'Packing Staff'} \u2022 ${order.package_weight_grams || 450}g`, pageW - margin, y + 4, { align: 'right' });
-
-  doc.save(fileName);
 }

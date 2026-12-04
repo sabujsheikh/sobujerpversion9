@@ -298,7 +298,6 @@ export function createApp() {
     // Allowlisted public / self-authenticated endpoints
     if (req.method === 'GET' && req.path === '/health') return next();
     if (req.method === 'POST' && req.path === '/auth/login') return next();
-    if (req.method === 'POST' && req.path === '/auth/firebase-login') return next();
     if (req.method === 'POST' && req.path === '/webhooks/steadfast') return next();
 
     // Payment Inbox router enforces its own strict session middleware + audit logging
@@ -529,58 +528,6 @@ export function createApp() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/auth/firebase-login', async (req, res) => {
-    try {
-      const { idToken } = req.body || {};
-      if (!idToken || typeof idToken !== 'string') {
-        return res.status(400).json({ error: 'Firebase ID token is required' });
-      }
-
-      const verified = await verifyFirebaseIdToken(idToken);
-      const ip = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-
-      let foundUser: User | undefined;
-      for (const u of db.users.values()) {
-        if (u.active && u.email.toLowerCase() === verified.email) {
-          foundUser = u;
-          break;
-        }
-      }
-
-      // Workspace Google owner email maps to the active ERP Owner account
-      if (!foundUser && verified.email === 'sabujsheiikh@gmail.com') {
-        const owner = db.users.get('usr_owner');
-        if (owner && owner.active) {
-          foundUser = owner;
-        }
-      }
-
-      if (!foundUser) {
-        return res.status(403).json({
-          error: 'Your Google account is not linked to an active Mirage ERP user. Sign in with your ERP credentials or ask the Owner to register your email.',
-        });
-      }
-
-      const token = db.createSession(foundUser.id, ip, req.headers['user-agent']);
-      db.logAudit(
-        foundUser.id,
-        foundUser.name,
-        'user_firebase_login',
-        'auth',
-        foundUser.id,
-        `User logged in via Google (${verified.email}) from ${ip}`
-      );
-
-      res.json({
-        token,
-        user: sanitizeUser(foundUser),
-        expires_in_minutes: db.securitySettings.session_timeout_minutes || 60,
-      });
-    } catch (err: any) {
-      res.status(401).json({ error: err.message || 'Invalid Google authentication token' });
     }
   });
 

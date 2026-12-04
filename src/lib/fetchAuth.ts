@@ -95,8 +95,7 @@ export function createAuthFetchWrapper(
 
     const useMemoryFallback = typeof window !== 'undefined' && target === (window as unknown as FetchTarget);
     const isLoginEndpoint =
-      parsed.pathname === '/api/auth/login' ||
-      parsed.pathname === '/api/auth/firebase-login';
+      parsed.pathname === '/api/auth/login';
     if (!isLoginEndpoint) {
       let token: string | null = null;
       try {

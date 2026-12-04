@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -13,8 +12,7 @@ import {
   TIER_TO_ROLE_KEY,
 } from '../lib/permissions';
 import { apiFetch, installFetchAuthInterceptor, setSessionTokenForFetch } from '../lib/fetchAuth';
-import { auth, googleAuthProvider } from '../lib/firebase';
-import { ensureFirebaseWorkspaceAndUser } from '../lib/firebaseSync';
+import { auth } from '../lib/firebase';
 
 interface LoginResult {
   success: boolean;
@@ -52,7 +50,6 @@ interface AuthContextType {
   isLoading: boolean;
   sessionToken: string | null;
   login: (identifier: string, password: string) => Promise<LoginResult>;
-  loginWithGoogle: () => Promise<LoginResult>;
   logout: () => Promise<void>;
   switchUser: (userId: string) => void;
   can: (capability: Capability) => boolean;
@@ -274,43 +271,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithGoogle = async (): Promise<LoginResult> => {
-    try {
-      const credential = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await credential.user.getIdToken();
-      await ensureFirebaseWorkspaceAndUser(credential.user);
-
-      const res = await apiFetch('/api/auth/firebase-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        return {
-          success: false,
-          error: data.error || 'Google sign-in is not authorized for this workspace.',
-        };
-      }
-
-      lastVerifiedTokenRef.current = data.token;
-      setSessionTokenForFetch(data.token);
-      setSessionToken(data.token);
-      setCurrentUser(data.user);
-      try {
-        localStorage.setItem(TOKEN_KEY, data.token);
-      } catch (e) {
-        console.warn('Could not persist session token to localStorage', e);
-      }
-      lastActiveRef.current = Date.now();
-      await fetchUsers();
-      return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Google sign-in failed' };
-    }
-  };
-
   const logout = async () => {
     if (sessionToken) {
       try {
@@ -528,7 +488,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         sessionToken,
         login,
-        loginWithGoogle,
         logout,
         switchUser,
         can,

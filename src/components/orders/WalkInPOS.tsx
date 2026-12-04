@@ -1526,7 +1526,7 @@ export const WalkInPOS: React.FC = () => {
               : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
           }`}
         >
-          Pending drafts ({liveDrafts.length})
+          Pending Sales ({liveDrafts.length})
         </button>
       </div>
 
@@ -1809,12 +1809,15 @@ export const WalkInPOS: React.FC = () => {
         </div>
       )}
 
-      {/* VIEW 2: PENDING DRAFTS */}
+      {/* VIEW 2: PENDING SALES */}
       {view === 'drafts' && (
-        <div className="grid gap-[10px]">
+        <div className="grid gap-3">
+          <div className="text-[13px] text-[var(--text-secondary)] px-1">
+            Active negotiation drafts and counter queues across salespeople. Stock is temporarily reserved.
+          </div>
           {visibleDrafts.length === 0 ? (
             <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] text-center text-[var(--text-secondary)] py-12">
-              No pending drafts.
+              No pending sales.
             </div>
           ) : (
             visibleDrafts.map(d => {
@@ -1838,59 +1841,76 @@ export const WalkInPOS: React.FC = () => {
               return (
                 <div
                   key={d.id}
-                  className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] grid grid-cols-1 min-[901px]:grid-cols-[1fr_auto] gap-2 min-[901px]:gap-4 items-center"
+                  className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 grid grid-cols-1 min-[901px]:grid-cols-[1fr_auto] gap-3 items-center"
                 >
-                  <div>
+                  <div className="space-y-1.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <b className="font-semibold text-[var(--text)] tabular-nums">{d.id}</b>
+                      <b className="font-semibold text-[var(--text)] text-[15px] tabular-nums">{d.id}</b>
                       {exp ? (
                         <span
-                          className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block"
+                          className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block font-medium"
                           style={{
                             background: 'color-mix(in srgb, var(--status-red) 12%, transparent)',
                             color: 'var(--status-red)',
                           }}
                         >
-                          Expired, stock released
+                          Expired (Stock Released)
                         </span>
                       ) : d.status === 'sent' ? (
                         <span
-                          className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block"
+                          className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block font-medium"
                           style={{
                             background: 'color-mix(in srgb, var(--status-amber) 12%, transparent)',
                             color: 'var(--status-amber)',
                           }}
                         >
-                          Waiting at counter
+                          Waiting at Counter
                         </span>
                       ) : (
-                        <span className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block bg-[var(--surface-sunken)] text-[var(--text-secondary)]">
-                          Draft
+                        <span className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block bg-[var(--surface-sunken)] text-[var(--text-secondary)] font-medium">
+                          Active Pending Draft
                         </span>
                       )}
+                      <span className="text-[12px] text-[var(--text-secondary)] ml-auto tabular-nums">
+                        Salesperson: <strong className="text-[var(--text)]">{d.created_by_name || 'Staff'}</strong>
+                      </span>
                     </div>
-                    <div className="text-[var(--text)] mt-0.5">
-                      {d.customer_name || 'Anonymous walk-in'}
+
+                    <div className="text-[14px] font-medium text-[var(--text)]">
+                      {d.customer_name ? `Customer: ${d.customer_name}` : 'Walk-in Customer'}
                       {d.customer_phone ? ` · ${d.customer_phone}` : ''}
                     </div>
-                    <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-                      {totalUnits} units · {formatCurrency(draftTotal)} · by {d.created_by_name} ·{' '}
-                      <span style={{ color: left < 10 ? 'var(--status-red)' : 'inherit' }}>
-                        {exp ? 'expired' : `${left} min left`}
+
+                    <div className="text-[13px] text-[var(--text-secondary)] bg-[var(--surface-sunken)] p-2 rounded-lg space-y-1">
+                      <div className="font-medium text-[var(--text)]">Products ({totalUnits} units total):</div>
+                      <ul className="list-disc list-inside space-y-0.5 text-[12px]">
+                        {activeItems.map((item, idx) => (
+                          <li key={idx} className="truncate">
+                            {item.product_name} × {item.quantity} ({formatCurrency(item.unit_price * item.quantity - (item.discount_amount || 0))})
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-3 tabular-nums">
+                      <span>Total: <strong className="text-[var(--text)]">{formatCurrency(draftTotal)}</strong></span>
+                      <span>Updated: {formatShortDate(d.updated_at || d.created_at)}</span>
+                      <span style={{ color: left < 10 ? 'var(--status-red)' : 'inherit' }} className="font-medium">
+                        {exp ? 'Expired' : `${left} min remaining`}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex gap-2 flex-wrap justify-start min-[901px]:justify-end">
+                  <div className="flex gap-2 flex-wrap justify-start min-[901px]:justify-end shrink-0">
                     {!exp && d.status === 'draft' && (
                       <>
                         <button
                           type="button"
                           disabled={isSubmitting}
                           onClick={() => handleReopenDraft(d)}
-                          className="h-[36px] px-2.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
+                          className="h-[38px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
                         >
-                          Open
+                          Resume / Edit
                         </button>
                         <button
                           type="button"
@@ -1904,7 +1924,7 @@ export const WalkInPOS: React.FC = () => {
                               showToast(err.message || 'Failed to send');
                             }
                           }}
-                          className="h-[36px] px-2.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
+                          className="h-[38px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
                         >
                           Send to counter
                         </button>
@@ -1914,7 +1934,7 @@ export const WalkInPOS: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleOpenCounter(d)}
-                        className="h-[36px] px-2.5 border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] rounded-lg text-[14px] font-medium cursor-pointer"
+                        className="h-[38px] px-4 border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] rounded-lg text-[13px] font-semibold cursor-pointer shadow-sm"
                       >
                         Open at counter
                       </button>
@@ -1932,7 +1952,7 @@ export const WalkInPOS: React.FC = () => {
                             showToast(err.message || 'Failed to extend hold');
                           }
                         }}
-                        className="h-[36px] px-2.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] tabular-nums"
+                        className="h-[38px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] tabular-nums"
                       >
                         +{holdMinutes} min
                       </button>
@@ -1949,9 +1969,9 @@ export const WalkInPOS: React.FC = () => {
                           showToast(err.message || 'Failed to cancel draft');
                         }
                       }}
-                      className="h-[36px] px-2.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)]"
+                      className="h-[38px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] text-[var(--status-red)]"
                     >
-                      Cancel
+                      Remove
                     </button>
                   </div>
                 </div>
