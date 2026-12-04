@@ -40,10 +40,94 @@ import {
   evaluateRouteAccess,
   resolveRouteRule,
 } from './server/routePermissions';
+import firebaseConfig from './firebase-applet-config.json';
 
 export { ROUTE_PERMISSION_MAP };
 
 dotenv.config();
+
+// Cached Google public X.509 certificates for verifying Firebase ID tokens without firebase-admin IAM
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedFirebaseCerts && cachedFirebaseCerts.expiresAt > now) {
+    return cachedFirebaseCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Google public certificates for token verification');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
+  cachedFirebaseCerts = { certs, expiresAt: now + maxAgeMs };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  email_verified: boolean;
+  name?: string;
+}> {
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase ID token');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+  const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported token signature algorithm');
+  }
+
+  const certs = await fetchGoogleSecureTokenCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Unknown token signing key');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigBuf = Buffer.from(signatureB64, 'base64url');
+  if (!verifier.verify(certPem, sigBuf)) {
+    throw new Error('Invalid Firebase ID token signature');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const projectId = firebaseConfig.projectId;
+  if (payload.aud !== projectId) {
+    throw new Error('Token audience mismatch');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error('Token issuer mismatch');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Firebase ID token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Firebase ID token issued in the future');
+  }
+  if (typeof payload.sub !== 'string' || !payload.sub.trim()) {
+    throw new Error('Token missing subject');
+  }
+  if (payload.email_verified !== true || typeof payload.email !== 'string' || !payload.email.trim()) {
+    throw new Error('Verified email is required');
+  }
+
+  return {
+    uid: payload.sub.trim(),
+    email: payload.email.trim().toLowerCase(),
+    email_verified: true,
+    name: typeof payload.name === 'string' ? payload.name.trim() : undefined,
+  };
+}
 
 // Constant-time string comparison for webhook signatures (Section 35.6).
 // Avoids leaking match/fail timing and works for equal-length tokens.
@@ -214,6 +298,7 @@ export function createApp() {
     // Allowlisted public / self-authenticated endpoints
     if (req.method === 'GET' && req.path === '/health') return next();
     if (req.method === 'POST' && req.path === '/auth/login') return next();
+    if (req.method === 'POST' && req.path === '/auth/firebase-login') return next();
     if (req.method === 'POST' && req.path === '/webhooks/steadfast') return next();
 
     // Payment Inbox router enforces its own strict session middleware + audit logging
@@ -444,6 +529,58 @@ export function createApp() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/firebase-login', async (req, res) => {
+    try {
+      const { idToken } = req.body || {};
+      if (!idToken || typeof idToken !== 'string') {
+        return res.status(400).json({ error: 'Firebase ID token is required' });
+      }
+
+      const verified = await verifyFirebaseIdToken(idToken);
+      const ip = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
+
+      let foundUser: User | undefined;
+      for (const u of db.users.values()) {
+        if (u.active && u.email.toLowerCase() === verified.email) {
+          foundUser = u;
+          break;
+        }
+      }
+
+      // Workspace Google owner email maps to the active ERP Owner account
+      if (!foundUser && verified.email === 'sabujsheiikh@gmail.com') {
+        const owner = db.users.get('usr_owner');
+        if (owner && owner.active) {
+          foundUser = owner;
+        }
+      }
+
+      if (!foundUser) {
+        return res.status(403).json({
+          error: 'Your Google account is not linked to an active Mirage ERP user. Sign in with your ERP credentials or ask the Owner to register your email.',
+        });
+      }
+
+      const token = db.createSession(foundUser.id, ip, req.headers['user-agent']);
+      db.logAudit(
+        foundUser.id,
+        foundUser.name,
+        'user_firebase_login',
+        'auth',
+        foundUser.id,
+        `User logged in via Google (${verified.email}) from ${ip}`
+      );
+
+      res.json({
+        token,
+        user: sanitizeUser(foundUser),
+        expires_in_minutes: db.securitySettings.session_timeout_minutes || 60,
+      });
+    } catch (err: any) {
+      res.status(401).json({ error: err.message || 'Invalid Google authentication token' });
     }
   });
 
@@ -5361,6 +5498,27 @@ export function createApp() {
       const result = db.restoreDatabaseFromSnapshot(snapshot_data, actor.id, actor.name);
       broadcastEvent('database_restored', result);
       res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/cloud-sync/state', (_req, res) => {
+    try {
+      res.json(db.exportStateForCloudSync());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/cloud-sync/state', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { state } = req.body || {};
+      db.importStateFromCloudSync(state);
+      db.logAudit(actor.id, actor.name, 'cloud_sync_restore', 'system', 'firestore', 'Restored ERP state from Firebase Firestore cloud sync');
+      broadcastEvent('database_restored', { source: 'firestore' });
+      res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }

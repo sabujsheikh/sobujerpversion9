@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import {
   Plus,
   Search,
@@ -73,10 +74,10 @@ export const ExpensesView: React.FC = () => {
     try {
       const headers = getAuthHeaders();
       const [catRes, tplRes, bgtRes, schRes] = await Promise.all([
-        fetch('/api/accounting/expense-categories', { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch('/api/accounting/expense-templates', { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch('/api/accounting/expense-budgets', { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch('/api/accounting/expense-schedules', { headers }).then((r) => (r.ok ? r.json() : [])),
+        apiFetch('/api/accounting/expense-categories', { headers }).then((r) => (r.ok ? r.json() : [])),
+        apiFetch('/api/accounting/expense-templates', { headers }).then((r) => (r.ok ? r.json() : [])),
+        apiFetch('/api/accounting/expense-budgets', { headers }).then((r) => (r.ok ? r.json() : [])),
+        apiFetch('/api/accounting/expense-schedules', { headers }).then((r) => (r.ok ? r.json() : [])),
       ]);
       if (Array.isArray(catRes)) setCategories(catRes);
       if (Array.isArray(tplRes)) setTemplates(tplRes);

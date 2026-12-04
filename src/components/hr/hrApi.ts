@@ -3,10 +3,10 @@
  * Same-origin requests are automatically Bearer-authenticated by fetchAuth.
  */
 
-import { parseJsonResponse } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 
 async function apiJson<T = any>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await apiFetch(url, init);
   return parseJsonResponse<T>(res, 'HR API request failed');
 }
 
@@ -456,7 +456,7 @@ export const hrApi = {
   },
 
   async getNotifications(userId: string) {
-    const res = await fetch(`/api/hr/notifications?user_id=${encodeURIComponent(userId)}`);
+    const res = await apiFetch(`/api/hr/notifications?user_id=${encodeURIComponent(userId)}`);
     if (!res.ok) return [];
     return res.json();
   },

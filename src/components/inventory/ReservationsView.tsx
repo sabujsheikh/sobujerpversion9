@@ -1,23 +1,25 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Search, Loader2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ReservationEvent } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 
 export const ReservationsView: React.FC = () => {
   const { products } = useApp();
-  const { can } = useAuth();
+  const { can, currentUser } = useAuth();
   const [events, setEvents] = useState<ReservationEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
 
   useEffect(() => {
+    if (!currentUser?.id) return;
     let active = true;
-    fetch('/api/inventory/reservations')
-      .then(r => r.json())
+    apiFetch('/api/inventory/reservations')
+      .then(r => (r.ok ? r.json() : []))
       .then(data => {
-        if (active) setEvents(data || []);
+        if (active) setEvents(Array.isArray(data) ? data : []);
       })
       .catch(() => {
         if (active) setEvents([]);
@@ -28,7 +30,7 @@ export const ReservationsView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentUser?.id]);
 
   const productName = (id: string) => {
     const p = products.find(x => x.id === id);

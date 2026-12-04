@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Printer, X, Download, ShieldCheck, Truck, Package, AlertTriangle } from 'lucide-react';
 import { Order } from '../../types';
 import { BarcodeSvg } from '../common/BarcodeSvg';
@@ -9,26 +9,53 @@ interface ShippingLabelModalProps {
   order: Order;
   isOpen: boolean;
   onClose: () => void;
-  // Called after the label PDF has been generated/printed, so the caller can
+  // Called after the label has been printed/downloaded, so the caller can
   // record the "label printed & attached" step server-side (Section 9/11).
   onPrint?: (order: Order) => void;
+  autoPrint?: boolean;
 }
 
-export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, isOpen, onClose, onPrint }) => {
+export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
+  order,
+  isOpen,
+  onClose,
+  onPrint,
+  autoPrint = false,
+}) => {
   const { settings } = useApp();
-
-  if (!isOpen) return null;
+  const autoPrintedOrderRef = useRef<string | null>(null);
 
   const trackingCode = order.courier_tracking_code || `STF-${order.invoice_number.replace('INV-2026-', '')}`;
 
-  const handlePrint = () => {
-    // Section 9 \u2014 proper 4x6" thermal-label PDF, not a raw browser print
+  const handleDirectPrint = () => {
+    window.print();
+    if (onPrint) onPrint(order);
+  };
+
+  const handleDownloadPdf = () => {
     generateShippingLabelPdf(
       order,
       { business_name: settings?.business_name, business_phone: settings?.phone }
     );
     if (onPrint) onPrint(order);
   };
+
+  useEffect(() => {
+    if (!isOpen) {
+      autoPrintedOrderRef.current = null;
+      return;
+    }
+    if (autoPrint && autoPrintedOrderRef.current !== order.id) {
+      autoPrintedOrderRef.current = order.id;
+      const timer = setTimeout(() => {
+        window.print();
+        if (onPrint) onPrint(order);
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen, autoPrint, order.id]);
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
@@ -38,19 +65,29 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({ order, i
           <div className="flex items-center gap-2">
             <Package className="w-5 h-5 text-[var(--accent-secondary)]" />
             <h3 className="text-sm font-bold tracking-wide">
-              Thermal Shipping Label & QA Packing Slip
+              4x6" Shipping Label
             </h3>
           </div>
 
           <div className="flex items-center gap-2">
             <button
-              onClick={handlePrint}
+              type="button"
+              onClick={handleDirectPrint}
               className="px-3.5 py-1.5 bg-[var(--accent-secondary)] hover:opacity-90 text-[var(--accent-contrast)] text-xs font-bold rounded flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
             >
               <Printer className="w-4 h-4" />
-              <span>Download 4x6" Label PDF</span>
+              <span>Print Label</span>
             </button>
             <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold rounded flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               className="p-1.5 hover:bg-white/10 rounded text-white/80 hover:text-white cursor-pointer"
             >

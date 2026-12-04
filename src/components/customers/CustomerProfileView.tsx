@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { PageHeader } from '../common/PageHeader';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Customer, Customer360Data, Order } from '../../types';
 import { Star, ArrowLeft, RefreshCw, Building2, Phone, MapPin, Package, ShoppingBag, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
@@ -31,9 +32,9 @@ export const CustomerProfileView: React.FC = () => {
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
       const [custRes, c360Res, histRes] = await Promise.all([
-        fetch(`/api/customers/${customerId}`, { headers }),
-        fetch(`/api/crm/customers/${customerId}/360`, { headers }).catch(() => null),
-        fetch(`/api/customers/${customerId}/item-history?view=products&page_size=5`, { headers }).catch(() => null),
+        apiFetch(`/api/customers/${customerId}`, { headers }),
+        apiFetch(`/api/crm/customers/${customerId}/360`, { headers }).catch(() => null),
+        apiFetch(`/api/customers/${customerId}/item-history?view=products&page_size=5`, { headers }).catch(() => null),
       ]);
 
       if (!custRes.ok) throw new Error('Customer not found');
@@ -67,7 +68,7 @@ export const CustomerProfileView: React.FC = () => {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
-      const res = await fetch(`/api/customers/${customer.id}/type`, {
+      const res = await apiFetch(`/api/customers/${customer.id}/type`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
@@ -95,7 +96,7 @@ export const CustomerProfileView: React.FC = () => {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
-      const res = await fetch(`/api/customers/${customer.id}/rating`, {
+      const res = await apiFetch(`/api/customers/${customer.id}/rating`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({

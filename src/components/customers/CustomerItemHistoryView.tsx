@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { ArrowLeft, RefreshCw, Search, Download, FileText, Printer, SlidersHorizontal, ChevronLeft, ChevronRight, Check } from 'lucide-react';
 import jsPDF from 'jspdf';
 
@@ -160,7 +161,7 @@ export const CustomerItemHistoryView: React.FC = () => {
       const headers: Record<string, string> = {};
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
-      const res = await fetch(`/api/customers/${encodeURIComponent(customerId)}/item-history?${params.toString()}`, { headers });
+      const res = await apiFetch(`/api/customers/${encodeURIComponent(customerId)}/item-history?${params.toString()}`, { headers });
       if (!res.ok) {
         if (res.status === 404) throw new Error('Customer not found');
         throw new Error('Failed to load item history');

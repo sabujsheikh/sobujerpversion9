@@ -25,23 +25,7 @@ import {
 } from '../../types';
 
 
-function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
-  const token = typeof localStorage !== "undefined" ? localStorage.getItem("mirage_session_token") : null;
-  const headers: Record<string, string> = { ...extraHeaders };
-  if (token) {
-    headers["Authorization"] = "Bearer " + token;
-  }
-  return headers;
-}
-
-async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-  const customHeaders = init.headers ? (init.headers as Record<string, string>) : {};
-  const mergedHeaders = getAuthHeaders(customHeaders);
-  return fetch(input, {
-    ...init,
-    headers: mergedHeaders,
-  });
-}
+import { apiFetch } from '../../lib/fetchAuth';
 
 export const crmApi = {
   // Dashboard Aggregates

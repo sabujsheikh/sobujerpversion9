@@ -14,11 +14,12 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { Order } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { OrderWorkspaceModal } from './OrderWorkspaceModal';
 import { CustomerProfileModal } from './CustomerProfileModal';
-import { parseJsonResponse } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   getCustomerStats,
@@ -40,6 +41,7 @@ export const CancelledOrdersView: React.FC = () => {
     refreshAll,
     customerReturns,
   } = useApp();
+  const { currentUser } = useAuth();
 
   // Page state
   const [pageOrders, setPageOrders] = useState<Order[]>([]);
@@ -71,6 +73,7 @@ export const CancelledOrdersView: React.FC = () => {
 
   // Fetch cancelled orders
   useEffect(() => {
+    if (!currentUser?.id) return;
     const controller = new AbortController();
     const params = new URLSearchParams({
       page: String(currentPage),
@@ -82,7 +85,7 @@ export const CancelledOrdersView: React.FC = () => {
 
     setIsLoadingOrders(true);
     setFetchError(null);
-    fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
+    apiFetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
       .then((res) => parseJsonResponse(res, 'Failed to load cancelled orders'))
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -92,8 +95,11 @@ export const CancelledOrdersView: React.FC = () => {
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          console.error('Failed to fetch cancelled orders:', err);
-          setFetchError(err?.message || 'Failed to load cancelled orders.');
+          const msg = err?.message || 'Failed to load cancelled orders.';
+          if (!msg.includes('Authentication required')) {
+            console.error('Failed to fetch cancelled orders:', err);
+          }
+          setFetchError(msg);
         }
       })
       .finally(() => {
@@ -101,7 +107,7 @@ export const CancelledOrdersView: React.FC = () => {
       });
 
     return () => controller.abort();
-  }, [effectivePageSize, currentPage, searchQuery, pageRefreshKey, ordersSyncKey]);
+  }, [currentUser?.id, effectivePageSize, currentPage, searchQuery, pageRefreshKey, ordersSyncKey]);
 
   // Client-side categorization filter
   const displayedOrders = pageOrders.filter((order) => {

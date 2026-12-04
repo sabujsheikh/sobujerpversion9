@@ -14,6 +14,7 @@ import {
   Info,
 } from 'lucide-react';
 import { ExpenseBudget, ExpenseCategoryDefinition } from '../../../types';
+import { apiFetch } from '../../../lib/fetchAuth';
 
 interface BudgetsTabProps {
   budgets: ExpenseBudget[];
@@ -103,7 +104,7 @@ export const BudgetsTab: React.FC<BudgetsTabProps> = ({
       };
 
       if (editingBudget) {
-        const res = await fetch(`/api/accounting/expense-budgets/${editingBudget.id}`, {
+        const res = await apiFetch(`/api/accounting/expense-budgets/${editingBudget.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -113,7 +114,7 @@ export const BudgetsTab: React.FC<BudgetsTabProps> = ({
           throw new Error(err.error || 'Failed to update budget');
         }
       } else {
-        const res = await fetch('/api/accounting/expense-budgets', {
+        const res = await apiFetch('/api/accounting/expense-budgets', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -136,7 +137,7 @@ export const BudgetsTab: React.FC<BudgetsTabProps> = ({
   const handleDelete = async (id: string, name: string) => {
     if (!window.confirm(`Are you sure you want to delete budget for "${name}"?`)) return;
     try {
-      const res = await fetch(`/api/accounting/expense-budgets/${id}`, {
+      const res = await apiFetch(`/api/accounting/expense-budgets/${id}`, {
         method: 'DELETE',
       });
       if (!res.ok) {

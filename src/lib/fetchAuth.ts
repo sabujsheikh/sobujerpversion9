@@ -8,6 +8,29 @@ export function setSessionTokenForFetch(token: string | null): void {
   activeMemoryToken = token || null;
 }
 
+export function getSessionToken(target?: FetchTarget): string | null {
+  if (activeMemoryToken) {
+    return activeMemoryToken;
+  }
+  const storage =
+    target?.localStorage ??
+    (typeof window !== 'undefined' ? window.localStorage : typeof localStorage !== 'undefined' ? localStorage : undefined);
+  try {
+    return storage?.getItem(SESSION_TOKEN_STORAGE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = getSessionToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+type WrappedFetch = typeof fetch & {
+  [INTERCEPTOR_MARKER]?: boolean;
+};
+
 type FetchTarget = typeof globalThis & {
   [INTERCEPTOR_MARKER]?: boolean;
   location?: { origin?: string };
@@ -23,7 +46,8 @@ function resolveRequestUrl(input: RequestInfo | URL, baseOrigin: string): URL | 
         : input instanceof URL
           ? input.href
           : input.url;
-    return new URL(rawUrl, baseOrigin);
+    const safeBase = baseOrigin && baseOrigin !== 'null' ? baseOrigin : 'http://localhost';
+    return new URL(rawUrl, safeBase);
   } catch {
     return null;
   }
@@ -49,11 +73,12 @@ export function createAuthFetchWrapper(
   baseFetch: typeof fetch,
   target: FetchTarget = (typeof window !== 'undefined' ? window : globalThis) as FetchTarget
 ): typeof fetch {
-  return async function authInterceptedFetch(
+  const wrapped: WrappedFetch = async function authInterceptedFetch(
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> {
-    const baseOrigin = target.location?.origin || 'http://localhost';
+    const rawOrigin = target.location?.origin;
+    const baseOrigin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : 'http://localhost';
     const parsed = resolveRequestUrl(input, baseOrigin);
     const isSameOriginApi =
       parsed !== null &&
@@ -69,7 +94,9 @@ export function createAuthFetchWrapper(
     headers.delete('x-authenticated-user-id');
 
     const useMemoryFallback = typeof window !== 'undefined' && target === (window as unknown as FetchTarget);
-    const isLoginEndpoint = parsed.pathname === '/api/auth/login';
+    const isLoginEndpoint =
+      parsed.pathname === '/api/auth/login' ||
+      parsed.pathname === '/api/auth/firebase-login';
     if (!isLoginEndpoint) {
       let token: string | null = null;
       try {
@@ -103,6 +130,8 @@ export function createAuthFetchWrapper(
 
     return response;
   };
+  wrapped[INTERCEPTOR_MARKER] = true;
+  return wrapped;
 }
 
 export function installFetchAuthInterceptor(): void {
@@ -110,12 +139,38 @@ export function installFetchAuthInterceptor(): void {
     return;
   }
   const target = window as unknown as FetchTarget;
-  if (target[INTERCEPTOR_MARKER]) {
+  const currentFetch = window.fetch as WrappedFetch;
+  if (currentFetch[INTERCEPTOR_MARKER]) {
+    target[INTERCEPTOR_MARKER] = true;
     return;
   }
   const originalFetch = window.fetch.bind(window);
-  window.fetch = createAuthFetchWrapper(originalFetch, target);
+  const wrapped = createAuthFetchWrapper(originalFetch, target);
+  try {
+    window.fetch = wrapped;
+  } catch {
+    try {
+      Object.defineProperty(window, 'fetch', {
+        value: wrapped,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    } catch {
+      // ignore if window.fetch is non-configurable; apiFetch remains unaffected
+    }
+  }
   target[INTERCEPTOR_MARKER] = true;
+}
+
+export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const target = (typeof window !== 'undefined' ? window : globalThis) as FetchTarget;
+  const currentFetch = globalThis.fetch as WrappedFetch;
+  if (currentFetch && currentFetch[INTERCEPTOR_MARKER]) {
+    return globalThis.fetch(input, init);
+  }
+  const baseFetch: typeof fetch = (reqInput, reqInit) => globalThis.fetch(reqInput, reqInit);
+  return createAuthFetchWrapper(baseFetch, target)(input, init);
 }
 
 function isLikelyHtmlPayload(text: string, contentType: string | null): boolean {

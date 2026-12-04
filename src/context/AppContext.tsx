@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   Product,
   Order,
@@ -53,7 +53,8 @@ import {
 } from '../types';
 import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
-import { parseJsonResponse, tryParseJsonResponse } from '../lib/fetchAuth';
+import { apiFetch, parseJsonResponse, tryParseJsonResponse } from '../lib/fetchAuth';
+import { loadErpStateFromFirestore, syncErpStateToFirestore } from '../lib/firebaseSync';
 
 export interface AppContextType {
   products: Product[];
@@ -263,7 +264,9 @@ export interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentUser, users, sessionToken } = useAuth();
+  const { currentUser, firebaseUser, firebaseAuthReady, users, sessionToken } = useAuth();
+  const cloudSyncBootstrappedRef = useRef<boolean>(false);
+  const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -397,7 +400,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...authHeaders,
       ...(init?.headers || {}),
     };
-    return fetch(input, { ...init, headers: mergedHeaders });
+    return apiFetch(input, { ...init, headers: mergedHeaders });
   }, [getAuthHeaders]);
 
   const fetchAllData = useCallback(async () => {
@@ -409,7 +412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const authH = getAuthHeaders();
       const safeFetch = (url: string) =>
-        fetch(url, { headers: authH })
+        apiFetch(url, { headers: authH })
           .then(r => tryParseJsonResponse(r))
           .catch(() => null);
 
@@ -572,10 +575,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (sessionToken && currentUser?.id) {
       fetchAllData();
     } else {
+      cloudSyncBootstrappedRef.current = false;
       setIsLoading(false);
       setIsInitialized(true);
     }
   }, [fetchAllData, sessionToken, currentUser?.id]);
+
+  // Automatic silent Firestore persistence when authenticated via Firebase (Owner)
+  useEffect(() => {
+    if (
+      !firebaseAuthReady ||
+      !firebaseUser?.emailVerified ||
+      !sessionToken ||
+      !currentUser?.id ||
+      currentUser.tier !== 1 ||
+      !isInitialized
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const authH = getAuthHeaders();
+
+    const runCloudSync = async () => {
+      try {
+        const stateRes = await apiFetch('/api/cloud-sync/state', { headers: authH });
+        if (!stateRes.ok || cancelled) return;
+        const localState = await stateRes.json();
+
+        if (!cloudSyncBootstrappedRef.current) {
+          cloudSyncBootstrappedRef.current = true;
+          const cloudState = await loadErpStateFromFirestore(firebaseUser);
+          if (cloudState && !cancelled) {
+            const localInv = Number(localState?.counters?.nextInvoiceNumber || 0);
+            const cloudInv = Number(cloudState?.counters?.nextInvoiceNumber || 0);
+            const localOrders = Array.isArray(localState?.maps?.orders) ? localState.maps.orders.length : 0;
+            const cloudOrders = Array.isArray(cloudState?.maps?.orders) ? cloudState.maps.orders.length : 0;
+            if (cloudInv > localInv || cloudOrders > localOrders) {
+              const restoreRes = await apiFetch('/api/cloud-sync/state', {
+                method: 'POST',
+                headers: { ...authH, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ state: cloudState }),
+              });
+              if (restoreRes.ok && !cancelled) {
+                await fetchAllData();
+                return;
+              }
+            }
+          }
+        }
+
+        if (!cancelled) {
+          await syncErpStateToFirestore(firebaseUser, localState);
+        }
+      } catch (err) {
+        console.warn('Firestore background sync deferred:', err);
+      }
+    };
+
+    if (cloudSyncTimerRef.current) {
+      clearTimeout(cloudSyncTimerRef.current);
+    }
+    cloudSyncTimerRef.current = setTimeout(() => {
+      void runCloudSync();
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      if (cloudSyncTimerRef.current) {
+        clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, [
+    firebaseAuthReady,
+    firebaseUser,
+    sessionToken,
+    currentUser?.id,
+    currentUser?.tier,
+    isInitialized,
+    orders.length,
+    products.length,
+    customers.length,
+    expenses.length,
+    journalEntries.length,
+    getAuthHeaders,
+    fetchAllData,
+  ]);
 
   useEffect(() => {
     if (!sessionToken || !currentUser?.id) {
@@ -589,7 +674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const connectSse = async () => {
       if (isDisposed) return;
       try {
-        const ticketRes = await fetch('/api/events/ticket', { method: 'POST' });
+        const ticketRes = await authFetch('/api/events/ticket', { method: 'POST' });
         if (!ticketRes.ok || isDisposed) return;
         const { ticket } = await ticketRes.json();
         if (!ticket || isDisposed) return;
@@ -983,7 +1068,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/orders/${orderId}/pack`, {
+    const res = await authFetch(`/api/orders/${orderId}/pack`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1003,7 +1088,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actual_charge: actualCharge,
       force_steadfast: true,
     };
-    const res = await fetch(`/api/orders/${orderId}/book-courier`, {
+    const res = await authFetch(`/api/orders/${orderId}/book-courier`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1030,7 +1115,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notes?: string;
     }
   ): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/payments`, {
+    const res = await authFetch(`/api/orders/${orderId}/payments`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1047,7 +1132,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const recordLabelPrinted = async (orderId: string): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/label-printed`, {
+    const res = await authFetch(`/api/orders/${orderId}/label-printed`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -1062,7 +1147,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const verifyTrackingBarcode = async (orderId: string, scannedBarcode: string): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/verify-tracking`, {
+    const res = await authFetch(`/api/orders/${orderId}/verify-tracking`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scanned_barcode: scannedBarcode }),
@@ -1077,7 +1162,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const dispatchOrder = async (orderId: string): Promise<Order> => {
-    const res = await fetch(`/api/orders/${orderId}/dispatch`, {
+    const res = await authFetch(`/api/orders/${orderId}/dispatch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -1092,7 +1177,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const calculateCourierCharge = async (address: string, weightGrams?: number): Promise<{ zone: string; actualFee: number }> => {
-    const res = await fetch('/api/courier/calculate-charge', {
+    const res = await authFetch('/api/courier/calculate-charge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ address, weight_grams: weightGrams }),
@@ -1117,7 +1202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_name: currentUser?.name || 'Staff',
       notes,
     };
-    const res = await fetch('/api/courier/sync-status', {
+    const res = await authFetch('/api/courier/sync-status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1145,7 +1230,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_name: currentUser?.name || 'Staff',
       notes,
     };
-    const res = await fetch('/api/courier/reconcile-payout', {
+    const res = await authFetch('/api/courier/reconcile-payout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1168,7 +1253,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actual_charge: actualCharge,
       notes,
     };
-    const res = await fetch(`/api/courier/bookings/${bookingId}/update-actual-charge`, {
+    const res = await authFetch(`/api/courier/bookings/${bookingId}/update-actual-charge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1191,7 +1276,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resolution,
       notes,
     };
-    const res = await fetch(`/api/courier/bookings/${bookingId}/resolve-conflict`, {
+    const res = await authFetch(`/api/courier/bookings/${bookingId}/resolve-conflict`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1214,7 +1299,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       courier_fee_loss: feeLoss,
       notes,
     };
-    const res = await fetch(`/api/returns/${returnId}/update-fee`, {
+    const res = await authFetch(`/api/returns/${returnId}/update-fee`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1250,7 +1335,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/accounting/journal', {
+    const res = await authFetch('/api/accounting/journal', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1265,7 +1350,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const reverseJournalEntry = async (id: string, reason: string): Promise<JournalEntry> => {
-    const res = await fetch(`/api/accounting/journal/${id}/reverse`, {
+    const res = await authFetch(`/api/accounting/journal/${id}/reverse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
@@ -1284,7 +1369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (startDate) params.set('start_date', startDate);
     if (endDate) params.set('end_date', endDate);
     if (asOfDate) params.set('as_of_date', asOfDate);
-    const res = await fetch(`/api/accounting/reports/trial-balance?${params.toString()}`);
+    const res = await authFetch(`/api/accounting/reports/trial-balance?${params.toString()}`);
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.error || 'Failed to fetch trial balance report');
@@ -1298,7 +1383,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/products', {
+    const res = await authFetch('/api/products', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1318,7 +1403,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/products/${id}`, {
+    const res = await authFetch(`/api/products/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1338,7 +1423,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/products/bulk-csv', {
+    const res = await authFetch('/api/products/bulk-csv', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1353,7 +1438,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteProduct = async (id: string, reason: string): Promise<void> => {
-    const res = await fetch(`/api/products/${id}`, {
+    const res = await authFetch(`/api/products/${id}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1376,7 +1461,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/settings', {
+    const res = await authFetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1392,7 +1477,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Packaging Materials CRUD
   const createPackagingMaterial = async (data: any): Promise<PackagingMaterial> => {
     const payload = { ...data, actor_id: currentUser?.id || 'system', actor_name: currentUser?.name || 'Staff' };
-    const res = await fetch('/api/packaging/materials', {
+    const res = await authFetch('/api/packaging/materials', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1405,7 +1490,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updatePackagingMaterial = async (id: string, data: any, actor_id?: string, actor_name?: string): Promise<void> => {
     const payload = { ...data, actor_id: actor_id || currentUser?.id || 'system', actor_name: actor_name || currentUser?.name || 'Staff' };
-    const res = await fetch(`/api/packaging/materials/${id}`, {
+    const res = await authFetch(`/api/packaging/materials/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1417,15 +1502,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshPackagingData = async () => {
     const [mats, movs] = await Promise.all([
-      fetch('/api/packaging/materials').then(r => r.json()),
-      fetch('/api/packaging/movements').then(r => r.json()),
+      authFetch('/api/packaging/materials').then(r => r.json()),
+      authFetch('/api/packaging/movements').then(r => r.json()),
     ]);
     setPackagingMaterials(mats || []);
     setPackagingMovements(movs || []);
   };
 
   const createPackagingPurchase = async (data: any): Promise<any> => {
-    const res = await fetch('/api/packaging/purchases', {
+    const res = await authFetch('/api/packaging/purchases', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1437,7 +1522,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updatePackagingPurchase = async (id: string, data: any): Promise<any> => {
-    const res = await fetch(`/api/packaging/purchases/${id}`, {
+    const res = await authFetch(`/api/packaging/purchases/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1449,7 +1534,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const voidPackagingPurchase = async (id: string, reason: string): Promise<any> => {
-    const res = await fetch(`/api/packaging/purchases/${id}/void`, {
+    const res = await authFetch(`/api/packaging/purchases/${id}/void`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
@@ -1462,13 +1547,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const listPackagingPurchases = async (filters?: any): Promise<any[]> => {
     const query = new URLSearchParams(filters).toString();
-    const res = await fetch(`/api/packaging/purchases?${query}`);
+    const res = await authFetch(`/api/packaging/purchases?${query}`);
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to list purchases'); }
     return res.json();
   };
 
   const recordPackagingCount = async (data: any): Promise<any> => {
-    const res = await fetch('/api/packaging/counts', {
+    const res = await authFetch('/api/packaging/counts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1480,7 +1565,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const voidPackagingCount = async (id: string, reason: string): Promise<any> => {
-    const res = await fetch(`/api/packaging/counts/${id}/void`, {
+    const res = await authFetch(`/api/packaging/counts/${id}/void`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason }),
@@ -1492,7 +1577,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const createPackagingAdjustment = async (data: any): Promise<any> => {
-    const res = await fetch('/api/packaging/adjustments', {
+    const res = await authFetch('/api/packaging/adjustments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1504,7 +1589,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const reversePackagingMovement = async (id: string): Promise<any> => {
-    const res = await fetch(`/api/packaging/movements/${id}/reverse`, {
+    const res = await authFetch(`/api/packaging/movements/${id}/reverse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
@@ -1516,19 +1601,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const convertPackaging = async (material_id: string, kg: number, queryParams?: any): Promise<any> => {
     const query = new URLSearchParams({ material_id, kg: String(kg), ...queryParams }).toString();
-    const res = await fetch(`/api/packaging/convert?${query}`);
+    const res = await authFetch(`/api/packaging/convert?${query}`);
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to convert packaging'); }
     return res.json();
   };
 
   const fetchPackagingReport = async (month: string): Promise<any> => {
-    const res = await fetch(`/api/packaging/report?month=${month}`);
+    const res = await authFetch(`/api/packaging/report?month=${month}`);
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to fetch report'); }
     return res.json();
   };
 
   const closePackagingMonth = async (month: string): Promise<any> => {
-    const res = await fetch('/api/packaging/report/close', {
+    const res = await authFetch('/api/packaging/report/close', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ month }),
@@ -1539,19 +1624,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const fetchPackagingBuyList = async (cover_days?: number): Promise<any[]> => {
     const query = cover_days ? `?cover_days=${cover_days}` : '';
-    const res = await fetch(`/api/packaging/buy-list${query}`);
+    const res = await authFetch(`/api/packaging/buy-list${query}`);
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to fetch buy-list'); }
     return res.json();
   };
 
   const fetchPackagingRules = async (): Promise<any[]> => {
-    const res = await fetch('/api/packaging/rules');
+    const res = await authFetch('/api/packaging/rules');
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to fetch rules'); }
     return res.json();
   };
 
   const createPackagingRule = async (data: any): Promise<any> => {
-    const res = await fetch('/api/packaging/rules', {
+    const res = await authFetch('/api/packaging/rules', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1561,7 +1646,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updatePackagingRule = async (id: string, data: any): Promise<any> => {
-    const res = await fetch(`/api/packaging/rules/${id}`, {
+    const res = await authFetch(`/api/packaging/rules/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1571,20 +1656,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deletePackagingRule = async (id: string): Promise<void> => {
-    const res = await fetch(`/api/packaging/rules/${id}`, {
+    const res = await authFetch(`/api/packaging/rules/${id}`, {
       method: 'DELETE',
     });
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to delete rule'); }
   };
 
   const fetchPackagingSettings = async (): Promise<any> => {
-    const res = await fetch('/api/packaging/settings');
+    const res = await authFetch('/api/packaging/settings');
     if (!res.ok) { const err = await res.json(); throw new Error(err.error || 'Failed to fetch settings'); }
     return res.json();
   };
 
   const updatePackagingSettings = async (data: any): Promise<any> => {
-    const res = await fetch('/api/packaging/settings', {
+    const res = await authFetch('/api/packaging/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1608,7 +1693,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/suppliers', {
+    const res = await authFetch('/api/suppliers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1628,7 +1713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/suppliers/${id}`, {
+    const res = await authFetch(`/api/suppliers/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1648,7 +1733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/suppliers/${supplierId}/pay`, {
+    const res = await authFetch(`/api/suppliers/${supplierId}/pay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1663,7 +1748,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const fetchSupplierStatement = async (supplierId: string): Promise<any> => {
-    const res = await fetch(`/api/suppliers/${supplierId}/statement`);
+    const res = await authFetch(`/api/suppliers/${supplierId}/statement`);
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.error || 'Failed to fetch supplier statement');
@@ -1677,7 +1762,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/purchasing/orders', {
+    const res = await authFetch('/api/purchasing/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1697,7 +1782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/purchasing/orders/${id}/status`, {
+    const res = await authFetch(`/api/purchasing/orders/${id}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1717,7 +1802,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/purchasing/orders/${id}/receive`, {
+    const res = await authFetch(`/api/purchasing/orders/${id}/receive`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1737,7 +1822,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/purchasing/returns', {
+    const res = await authFetch('/api/purchasing/returns', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1756,7 +1841,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/courier/sync-all', {
+    const res = await authFetch('/api/courier/sync-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1771,7 +1856,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const simulateCourierWebhook = async (data: any): Promise<any> => {
-    const res = await fetch('/api/courier/webhooks/simulate', {
+    const res = await authFetch('/api/courier/webhooks/simulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -1791,7 +1876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/courier/config', {
+    const res = await authFetch('/api/courier/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1806,7 +1891,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const testCourierApiConnection = async (): Promise<any> => {
-    const res = await fetch('/api/courier/config/test', { method: 'POST' });
+    const res = await authFetch('/api/courier/config/test', { method: 'POST' });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.message || 'Courier API connection test failed');
@@ -1820,7 +1905,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/returns', {
+    const res = await authFetch('/api/returns', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1840,7 +1925,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/accounting/cash-register/reconcile', {
+    const res = await authFetch('/api/accounting/cash-register/reconcile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2126,7 +2211,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/accounting/expenses', {
+    const res = await authFetch('/api/accounting/expenses', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2146,7 +2231,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/accounting/expenses/${id}/void`, {
+    const res = await authFetch(`/api/accounting/expenses/${id}/void`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2166,7 +2251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/employees', {
+    const res = await authFetch('/api/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2186,7 +2271,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/employees/${id}`, {
+    const res = await authFetch(`/api/employees/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2206,7 +2291,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/accounting/payroll', {
+    const res = await authFetch('/api/accounting/payroll', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2224,7 +2309,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const query = new URLSearchParams();
     if (startDate) query.set('start_date', startDate);
     if (endDate) query.set('end_date', endDate);
-    const res = await fetch(`/api/accounting/reports/pnl?${query.toString()}`, {
+    const res = await authFetch(`/api/accounting/reports/pnl?${query.toString()}`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to fetch P&L report');
@@ -2236,7 +2321,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const fetchBalanceSheetReport = async (asOfDate?: string): Promise<BalanceSheetReport> => {
     const query = new URLSearchParams();
     if (asOfDate) query.set('as_of_date', asOfDate);
-    const res = await fetch(`/api/accounting/reports/balance-sheet?${query.toString()}`, {
+    const res = await authFetch(`/api/accounting/reports/balance-sheet?${query.toString()}`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to fetch Balance Sheet report');
@@ -2255,7 +2340,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (filters?.user_name) query.set('user_name', filters.user_name);
     if (filters?.search) query.set('search', filters.search);
 
-    const res = await fetch(`/api/accounting/reports/payment-accounts?${query.toString()}`, {
+    const res = await authFetch(`/api/accounting/reports/payment-accounts?${query.toString()}`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to fetch Payment Accounts report');
@@ -2268,7 +2353,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (filters?.end_date) query.set('end_date', filters.end_date);
     if (filters?.business_date) query.set('business_date', filters.business_date);
 
-    const res = await fetch(`/api/accounting/reports/daily-control?${query.toString()}`, {
+    const res = await authFetch(`/api/accounting/reports/daily-control?${query.toString()}`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to fetch Daily Business Control report');
@@ -2276,7 +2361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const fetchFinancialCrossCheck = async (): Promise<FinancialCrossCheckReport> => {
-    const res = await fetch('/api/accounting/reports/cross-check', {
+    const res = await authFetch('/api/accounting/reports/cross-check', {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to fetch Financial Cross-Check report');
@@ -2289,7 +2374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/approvals', {
+    const res = await authFetch('/api/approvals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2310,7 +2395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch(`/api/approvals/${id}/review`, {
+    const res = await authFetch(`/api/approvals/${id}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2330,7 +2415,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/pricing/competitors', {
+    const res = await authFetch('/api/pricing/competitors', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2349,7 +2434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch(`/api/pricing/competitors/${id}`, {
+    const res = await authFetch(`/api/pricing/competitors/${id}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2367,7 +2452,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/pricing/rules', {
+    const res = await authFetch('/api/pricing/rules', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2387,7 +2472,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/pricing/campaigns', {
+    const res = await authFetch('/api/pricing/campaigns', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2407,7 +2492,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch(`/api/pricing/campaigns/${id}/toggle`, {
+    const res = await authFetch(`/api/pricing/campaigns/${id}/toggle`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2429,7 +2514,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/pricing/apply', {
+    const res = await authFetch('/api/pricing/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2444,7 +2529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const generate2FASetup = async (userId: string): Promise<{ secret: string; qr_code_uri: string; backup_codes: string[] }> => {
-    const res = await fetch('/api/security/2fa/setup', {
+    const res = await authFetch('/api/security/2fa/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId }),
@@ -2462,7 +2547,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Staff',
     };
-    const res = await fetch('/api/security/2fa/verify', {
+    const res = await authFetch('/api/security/2fa/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2482,7 +2567,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/security/2fa/disable', {
+    const res = await authFetch('/api/security/2fa/disable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2501,7 +2586,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/backups/create', {
+    const res = await authFetch('/api/backups/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2516,7 +2601,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const downloadBackup = async (id: string) => {
-    const res = await fetch(`/api/backups/${encodeURIComponent(id)}/download`);
+    const res = await authFetch(`/api/backups/${encodeURIComponent(id)}/download`);
     if (!res.ok) {
       throw new Error('Failed to download backup');
     }
@@ -2537,7 +2622,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/backups/restore', {
+    const res = await authFetch('/api/backups/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2557,7 +2642,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor_id: currentUser?.id || 'system',
       actor_name: currentUser?.name || 'Owner',
     };
-    const res = await fetch('/api/security/settings', {
+    const res = await authFetch('/api/security/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -2572,7 +2657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const fetchSystemHealth = async (): Promise<SystemHealthStatus> => {
-    const res = await fetch('/api/system/health');
+    const res = await authFetch('/api/system/health');
     if (!res.ok) throw new Error('Failed to fetch system health');
     const health = await res.json();
     setSystemHealth(health);
@@ -2580,12 +2665,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markNotificationsRead = async () => {
-    await fetch('/api/notifications/mark-read', { method: 'POST' });
+    await authFetch('/api/notifications/mark-read', { method: 'POST' });
     setNotifications(prev => prev.map(n => ({ ...n, read: true })));
   };
 
   const deleteOrder = async (orderId: string) => {
-    const res = await fetch(`/api/orders/${orderId}`, {
+    const res = await authFetch(`/api/orders/${orderId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -2595,7 +2680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const bulkDeleteOrders = async (orderIds: string[]) => {
-    const res = await fetch('/api/orders/bulk-delete', {
+    const res = await authFetch('/api/orders/bulk-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_ids: orderIds }),

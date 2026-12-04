@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Supplier, CourierBooking } from '../../types';
 import {
   Landmark,
@@ -23,8 +24,8 @@ export const PayableReceivableView: React.FC = () => {
       const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
       const headers = token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {};
       const [suppRes, recRes] = await Promise.all([
-        fetch('/api/suppliers', { headers }),
-        fetch('/api/accounting/reconciliation', { headers }),
+        apiFetch('/api/suppliers', { headers }),
+        apiFetch('/api/accounting/reconciliation', { headers }),
       ]);
 
       if (suppRes.ok) {

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { PageHeader } from '../common/PageHeader';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { StockReportItem, StockReportSummary, StockReportResponse } from '../../types';
 import { ProductStockHistoryView } from './ProductStockHistoryView';
 import {
@@ -126,7 +127,7 @@ export const StockReportView: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const res = await fetch(`/api/reports/stock?${params.toString()}`, { headers });
+      const res = await apiFetch(`/api/reports/stock?${params.toString()}`, { headers });
       if (!res.ok) {
         throw new Error(`Failed to load stock report: HTTP ${res.status}`);
       }

@@ -13,6 +13,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { ExpenseTemplate, ExpenseCategoryDefinition, Account, ExpenseType } from '../../../types';
+import { apiFetch } from '../../../lib/fetchAuth';
 
 interface TemplatesTabProps {
   templates: ExpenseTemplate[];
@@ -128,7 +129,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
       };
 
       if (editingTemplate) {
-        const res = await fetch(`/api/accounting/expense-templates/${editingTemplate.id}`, {
+        const res = await apiFetch(`/api/accounting/expense-templates/${editingTemplate.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -138,7 +139,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
           throw new Error(err.error || 'Failed to update template');
         }
       } else {
-        const res = await fetch('/api/accounting/expense-templates', {
+        const res = await apiFetch('/api/accounting/expense-templates', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -161,7 +162,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const handleDelete = async (id: string, tplName: string) => {
     if (!window.confirm(`Delete expense template "${tplName}"?`)) return;
     try {
-      const res = await fetch(`/api/accounting/expense-templates/${id}`, {
+      const res = await apiFetch(`/api/accounting/expense-templates/${id}`, {
         method: 'DELETE',
       });
       if (!res.ok) {

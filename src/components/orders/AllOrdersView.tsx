@@ -38,7 +38,7 @@ import { ManualSaleModal } from './ManualSaleModal';
 import { generateShippingLabelPdf } from '../../lib/labelPdf';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { generateOrderSheetPdf } from '../../lib/orderSheetPdf';
-import { parseJsonResponse } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   fulfillmentLabel,
@@ -60,7 +60,7 @@ export const AllOrdersView: React.FC = () => {
     customerReturns,
     bookCourier,
   } = useApp();
-  const { can } = useAuth();
+  const { can, currentUser } = useAuth();
 
   // Page state
   const [pageOrders, setPageOrders] = useState<Order[]>([]);
@@ -190,6 +190,7 @@ export const AllOrdersView: React.FC = () => {
 
   // Fetch orders from API
   useEffect(() => {
+    if (!currentUser?.id) return;
     const controller = new AbortController();
     const { date_from, date_to } = getDateRangeBounds();
 
@@ -209,7 +210,7 @@ export const AllOrdersView: React.FC = () => {
 
     setIsLoadingOrders(true);
     setFetchError(null);
-    fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
+    apiFetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
       .then((res) => parseJsonResponse(res, 'Failed to load orders'))
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -220,8 +221,11 @@ export const AllOrdersView: React.FC = () => {
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          console.error('Failed to fetch all orders:', err);
-          setFetchError(err?.message || 'Failed to load orders.');
+          const msg = err?.message || 'Failed to load orders.';
+          if (!msg.includes('Authentication required')) {
+            console.error('Failed to fetch all orders:', err);
+          }
+          setFetchError(msg);
         }
       })
       .finally(() => {
@@ -230,6 +234,7 @@ export const AllOrdersView: React.FC = () => {
 
     return () => controller.abort();
   }, [
+    currentUser?.id,
     activeTab,
     dateRangeFilter,
     channelFilter,

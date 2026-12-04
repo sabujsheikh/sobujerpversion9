@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { CourierSettlementBatch, SettlementBatchItem, CourierBooking } from '../../types';
 import { Modal } from '../common/Modal';
 
@@ -62,7 +63,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   const fetchBatches = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/courier/settlement-batches');
+      const res = await apiFetch('/api/courier/settlement-batches');
       if (res.ok) {
         const data = await res.json();
         setBatches(data);
@@ -266,7 +267,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             })),
           };
 
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method,
         headers: {
           'Content-Type': 'application/json',
@@ -338,7 +339,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           })),
         };
 
-        const res = await fetch('/api/courier/settlement-batches', {
+        const res = await apiFetch('/api/courier/settlement-batches', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -356,7 +357,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
       }
 
       // Post the batch
-      const postRes = await fetch(`/api/courier/settlement-batches/${targetId}/post`, {
+      const postRes = await apiFetch(`/api/courier/settlement-batches/${targetId}/post`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -389,7 +390,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   const handleDeleteDraft = async (batchId: string) => {
     if (!window.confirm('Are you sure you want to delete this draft batch?')) return;
     try {
-      const res = await fetch(`/api/courier/settlement-batches/${batchId}`, {
+      const res = await apiFetch(`/api/courier/settlement-batches/${batchId}`, {
         method: 'DELETE',
       });
       if (res.ok) {

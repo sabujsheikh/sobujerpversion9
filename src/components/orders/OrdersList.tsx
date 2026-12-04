@@ -41,6 +41,7 @@ import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { generateOrderSheetPdf } from '../../lib/orderSheetPdf';
 import { generateMerchantStickerPdf } from '../../lib/merchantStickerPdf';
 import { MerchantStickerModal } from '../packing/MerchantStickerModal';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 
 export const OrdersList: React.FC<{
   filterStatus?: OrderStatus | 'cancelled';
@@ -65,7 +66,7 @@ export const OrdersList: React.FC<{
     movePreOrderToToday,
     bulkMovePreOrdersToToday,
   } = useApp();
-  const { can } = useAuth();
+  const { can, currentUser } = useAuth();
   const isTodayView = defaultDateFilter === 'today';
   const isCancelledView = filterStatus === 'cancelled';
   const isPreOrdersView = viewMode === 'pre_orders' || (filterStatus as string) === 'pre_orders';
@@ -299,6 +300,7 @@ export const OrdersList: React.FC<{
   };
 
   useEffect(() => {
+    if (!currentUser?.id) return;
     const controller = new AbortController();
     const isPreOrderViewActive = viewMode === 'pre_orders' || activeTab === 'pre_orders';
     const params = new URLSearchParams({
@@ -324,8 +326,8 @@ export const OrdersList: React.FC<{
     if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
     setIsLoadingOrders(true);
-    fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
-      .then(response => response.json())
+    apiFetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
+      .then(response => parseJsonResponse(response, 'Failed to fetch orders'))
       .then(result => {
         if (controller.signal.aborted) return;
         setPageOrders(result.orders || []);
@@ -333,10 +335,14 @@ export const OrdersList: React.FC<{
         setServerTotalPages(result.total_pages || 1);
         setServerStatusCounts(result.status_counts || {});
       })
-      .catch(error => { if (error.name !== 'AbortError') console.error('Failed to fetch order page:', error); })
+      .catch(error => {
+        if (error.name !== 'AbortError' && !String(error?.message || '').includes('Authentication required')) {
+          console.error('Failed to fetch order page:', error);
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setIsLoadingOrders(false); });
     return () => controller.abort();
-  }, [activeTab, channelFilter, dateFilter, isTodayView, viewMode, orderTypeFilter, pageSize, currentPage, searchQuery, pageRefreshKey]);
+  }, [currentUser?.id, activeTab, channelFilter, dateFilter, isTodayView, viewMode, orderTypeFilter, pageSize, currentPage, searchQuery, pageRefreshKey]);
 
   // Relative Time Helper
   const getRelativeTime = (dateStr: string) => {

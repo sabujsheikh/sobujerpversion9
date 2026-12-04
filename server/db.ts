@@ -772,6 +772,59 @@ export class MirageDB {
     }
   }
 
+  public exportStateForCloudSync(): Record<string, any> {
+    const raw = this.serializeState();
+    const safeMaps = { ...(raw.maps || {}) };
+    delete safeMaps.users;
+    delete safeMaps.sessions;
+    delete safeMaps.loginAttempts;
+    delete safeMaps.backupPayloads;
+
+    const safeObjects = { ...(raw.objects || {}) };
+    if (safeObjects.courierApiConfig) {
+      safeObjects.courierApiConfig = {
+        ...safeObjects.courierApiConfig,
+        api_key: '',
+        secret_key: '',
+        webhook_secret: '',
+      };
+    }
+
+    return {
+      version: raw.version,
+      saved_at: raw.saved_at,
+      maps: safeMaps,
+      arrays: raw.arrays || {},
+      objects: safeObjects,
+      counters: raw.counters || {},
+    };
+  }
+
+  public importStateFromCloudSync(parsed: any): boolean {
+    if (!parsed || typeof parsed !== 'object' || !parsed.maps || typeof parsed.maps !== 'object') {
+      throw new Error('Invalid cloud sync payload');
+    }
+
+    const preservedUsers = new Map(this.users);
+    const preservedSessions = new Map(this.sessions);
+    const preservedAttempts = new Map(this.loginAttempts);
+    const preservedCourierConfig = { ...this.courierApiConfig };
+
+    this.isHydratingFromDisk = true;
+    try {
+      this.hydrateState(parsed);
+      this.users = preservedUsers;
+      this.sessions = preservedSessions;
+      this.loginAttempts = preservedAttempts;
+      this.courierApiConfig = preservedCourierConfig;
+    } finally {
+      this.isHydratingFromDisk = false;
+    }
+
+    this.persistToDisk();
+    return true;
+  }
+
   private invKey(productId: string, warehouseId: string): string {
     return `${productId}_${warehouseId}`;
   }

@@ -14,12 +14,13 @@ import {
   Package,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { Order } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { OrderWorkspaceModal } from './OrderWorkspaceModal';
 import { CustomerProfileModal } from './CustomerProfileModal';
 import { CancelOrderModal } from './CancelOrderModal';
-import { parseJsonResponse } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   orderPaymentState,
@@ -36,6 +37,7 @@ export const PreOrdersView: React.FC = () => {
     refreshAll,
     customerReturns,
   } = useApp();
+  const { currentUser } = useAuth();
 
   // Page state
   const [pageOrders, setPageOrders] = useState<Order[]>([]);
@@ -70,6 +72,7 @@ export const PreOrdersView: React.FC = () => {
 
   // Fetch pre-orders from API
   useEffect(() => {
+    if (!currentUser?.id) return;
     const controller = new AbortController();
     const params = new URLSearchParams({
       page: String(currentPage),
@@ -81,7 +84,7 @@ export const PreOrdersView: React.FC = () => {
 
     setIsLoadingOrders(true);
     setFetchError(null);
-    fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
+    apiFetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
       .then((res) => parseJsonResponse(res, 'Failed to load pre-orders'))
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -91,8 +94,11 @@ export const PreOrdersView: React.FC = () => {
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          console.error('Failed to fetch pre-orders:', err);
-          setFetchError(err?.message || 'Failed to load pre-orders.');
+          const msg = err?.message || 'Failed to load pre-orders.';
+          if (!msg.includes('Authentication required')) {
+            console.error('Failed to fetch pre-orders:', err);
+          }
+          setFetchError(msg);
         }
       })
       .finally(() => {
@@ -100,7 +106,7 @@ export const PreOrdersView: React.FC = () => {
       });
 
     return () => controller.abort();
-  }, [effectivePageSize, currentPage, searchQuery, pageRefreshKey, ordersSyncKey]);
+  }, [currentUser?.id, effectivePageSize, currentPage, searchQuery, pageRefreshKey, ordersSyncKey]);
 
   // Check product stock availability for pre-orders
   const checkOrderStockAvailable = (order: Order): {
@@ -146,7 +152,7 @@ export const PreOrdersView: React.FC = () => {
   const handleMoveToToday = async (order: Order) => {
     setIsProcessingMove(true);
     try {
-      const res = await fetch(`/api/orders/${order.id}/move-to-today`, {
+      const res = await apiFetch(`/api/orders/${order.id}/move-to-today`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
@@ -171,7 +177,7 @@ export const PreOrdersView: React.FC = () => {
     setIsProcessingMove(true);
     try {
       for (const orderId of selectedOrderIds) {
-        await fetch(`/api/orders/${orderId}/move-to-today`, {
+        await apiFetch(`/api/orders/${orderId}/move-to-today`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
         });

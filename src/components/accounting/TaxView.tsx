@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Download, RefreshCw, Plus, FileText, CheckCircle2 } from 'lucide-react';
 
 interface TaxData {
@@ -100,7 +101,7 @@ export const TaxView: React.FC<{ hideNavTabs?: boolean }> = ({ hideNavTabs = fal
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch('/api/accounting/tax', { headers });
+      const res = await apiFetch('/api/accounting/tax', { headers });
       if (res.ok) {
         const data = await res.json();
         setTaxData(data);
@@ -148,7 +149,7 @@ export const TaxView: React.FC<{ hideNavTabs?: boolean }> = ({ hideNavTabs = fal
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch('/api/accounting/tax/deposit', {
+      const res = await apiFetch('/api/accounting/tax/deposit', {
         method: 'POST',
         headers,
         body: JSON.stringify({

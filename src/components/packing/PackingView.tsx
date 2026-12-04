@@ -21,13 +21,18 @@ import {
   MapPin,
   X,
   Zap,
+  Minus,
+  Plus,
+  ChevronDown,
+  Usb,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Order } from '../../types';
+import { Order, OrderItem, Product } from '../../types';
 import { InvoiceModal } from '../orders/InvoiceModal';
 import { ShippingLabelModal } from './ShippingLabelModal';
 import { MerchantStickerModal } from './MerchantStickerModal';
 import { AddressStickerModal } from './AddressStickerModal';
+import { ProductThumbnail, PackingProductModal } from './PackingProductModal';
 import { sound } from '../../lib/audio';
 
 type HandoffStage = 'packed' | 'booked' | 'label_printed' | 'instant_ready' | 'ready';
@@ -35,16 +40,39 @@ type ChannelFilter = 'all' | 'steadfast' | 'instant_delivery' | 'local' | 'merch
 type TimingFilter = 'all' | 'today';
 type StageFilter = 'all' | HandoffStage;
 
+const lineKeyOf = (it: OrderItem, idx: number): string =>
+  it.id ? `${it.id}::${idx}` : `${it.product_id}::${idx}`;
+
 export const PackingView: React.FC = () => {
-  const { orders, packOrder, bookCourier, recordLabelPrinted, verifyTrackingBarcode, dispatchOrder } = useApp();
+  const {
+    orders,
+    products,
+    batches,
+    warehouses,
+    packOrder,
+    bookCourier,
+    recordLabelPrinted,
+    verifyTrackingBarcode,
+    dispatchOrder,
+  } = useApp();
 
   const [activeTab, setActiveTab] = useState<'station' | 'handoff'>('station');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<OrderItem | null>(null);
+  const [inspectedLineKey, setInspectedLineKey] = useState<string | null>(null);
   const [scanInput, setScanInput] = useState<string>('');
+  const [identifiedLines, setIdentifiedLines] = useState<Record<string, boolean>>({});
   const [scannedItems, setScannedItems] = useState<Record<string, number>>({});
+  const [lastScannedKey, setLastScannedKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Barcode scanner connection status & test mode
+  const [scannerConnected, setScannerConnected] = useState<boolean>(false);
+  const [scannerLabel, setScannerLabel] = useState<string | null>(null);
+  const [scannerInputFocused, setScannerInputFocused] = useState<boolean>(false);
+  const [isTestingScanner, setIsTestingScanner] = useState<boolean>(false);
 
   // Station queue filters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -52,7 +80,6 @@ export const PackingView: React.FC = () => {
   const [timingFilter, setTimingFilter] = useState<TimingFilter>('all');
 
   // Inline confirmation states (no window.confirm / window.alert)
-  const [confirmOverrideId, setConfirmOverrideId] = useState<string | null>(null);
   const [confirmBatchDispatch, setConfirmBatchDispatch] = useState<boolean>(false);
   const [isBatchBooking, setIsBatchBooking] = useState<boolean>(false);
 
@@ -60,18 +87,16 @@ export const PackingView: React.FC = () => {
   const [lastPackedOrder, setLastPackedOrder] = useState<Order | null>(null);
   const [quickActionBusy, setQuickActionBusy] = useState<boolean>(false);
 
-  // QA Checklist state
-  const [bubbleWrapChecked, setBubbleWrapChecked] = useState<boolean>(true);
-  const [fragileStickerChecked, setFragileStickerChecked] = useState<boolean>(true);
-  const [freeGiftChecked, setFreeGiftChecked] = useState<boolean>(false);
+  // Optional parcel specs (collapsed by default so main packing flow stays clean)
+  const [showParcelOptions, setShowParcelOptions] = useState<boolean>(false);
   const [packageWeight, setPackageWeight] = useState<number>(450);
   const [boxSize, setBoxSize] = useState<string>('Medium Box');
-  const [qaNotes, setQaNotes] = useState<string>('');
 
   // Modals
   const [showInvoiceModal, setShowInvoiceModal] = useState<boolean>(false);
   const [showShippingLabelModal, setShowShippingLabelModal] = useState<boolean>(false);
   const [labelOrder, setLabelOrder] = useState<Order | null>(null);
+  const [labelAutoPrint, setLabelAutoPrint] = useState<boolean>(false);
   const [showMerchantStickerModal, setShowMerchantStickerModal] = useState<boolean>(false);
   const [merchantStickerOrder, setMerchantStickerOrder] = useState<Order | null>(null);
   const [showAddressStickerModal, setShowAddressStickerModal] = useState<boolean>(false);
@@ -89,6 +114,8 @@ export const PackingView: React.FC = () => {
 
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const handoffScannerRef = useRef<HTMLInputElement | null>(null);
+  const lastHardwareScanRef = useRef<{ code: string; at: number } | null>(null);
+  const scanKeyTimesRef = useRef<number[]>([]);
 
   const pendingOrders = useMemo(
     () => orders.filter(o => o.status === 'confirmed'),
@@ -163,19 +190,132 @@ export const PackingView: React.FC = () => {
     return counts;
   }, [packedOrders]);
 
+  const productLookup = useMemo(() => {
+    const byId = new Map<string, Product>();
+    const bySku = new Map<string, Product>();
+    const byBarcode = new Map<string, Product>();
+    products.forEach(p => {
+      if (p.id) byId.set(p.id, p);
+      if (p.sku) bySku.set(p.sku.trim().toUpperCase(), p);
+      if (p.barcode) byBarcode.set(p.barcode.trim().toUpperCase(), p);
+    });
+    return { byId, bySku, byBarcode };
+  }, [products]);
+
+  const resolveProduct = (ref?: { product_id?: string; sku?: string; barcode?: string } | null): Product | null => {
+    if (!ref) return null;
+    if (ref.product_id && productLookup.byId.has(ref.product_id)) {
+      return productLookup.byId.get(ref.product_id) || null;
+    }
+    if (ref.sku) {
+      const hit = productLookup.bySku.get(ref.sku.trim().toUpperCase());
+      if (hit) return hit;
+    }
+    if (ref.barcode) {
+      const hit = productLookup.byBarcode.get(ref.barcode.trim().toUpperCase());
+      if (hit) return hit;
+    }
+    return null;
+  };
+
   useEffect(() => {
     if (selectedOrder) {
       barcodeInputRef.current?.focus();
+      setIdentifiedLines({});
       setScannedItems({});
-      setConfirmOverrideId(null);
+      setLastScannedKey(null);
+      setInspectedItem(null);
+      setInspectedLineKey(null);
       setErrorMsg(null);
+      setShowParcelOptions(false);
+      lastHardwareScanRef.current = null;
+      scanKeyTimesRef.current = [];
       const totalBottles = selectedOrder.items.reduce((s, i) => s + i.quantity, 0);
-      setPackageWeight(totalBottles * 350 + 100);
+      const estimatedItemsWeight = selectedOrder.items.reduce((sum, it) => {
+        const prod = resolveProduct(it);
+        const unitWeight = prod?.gross_weight && prod.gross_weight > 0 ? prod.gross_weight : 350;
+        return sum + unitWeight * it.quantity;
+      }, 0);
+      setPackageWeight(Math.round(estimatedItemsWeight + 100));
       setBoxSize(totalBottles === 1 ? 'Small Box (100ml)' : totalBottles <= 3 ? 'Medium Box' : 'Large Gift Box');
-      setFreeGiftChecked(selectedOrder.total >= 5000 || Boolean(selectedOrder.testers && selectedOrder.testers.length > 0));
-      setQaNotes('');
+    } else {
+      setInspectedItem(null);
+      setInspectedLineKey(null);
     }
   }, [selectedOrder?.id]);
+
+  // Detect USB/HID/Serial barcode scanner devices on mount & USB connect/disconnect events
+  const probeHardwareScanners = async (): Promise<{ found: boolean; label: string | null }> => {
+    try {
+      const nav = navigator as any;
+      if (nav.hid?.getDevices) {
+        const devices = await nav.hid.getDevices();
+        if (Array.isArray(devices) && devices.length > 0) {
+          const name = devices[0]?.productName || 'USB HID Scanner';
+          return { found: true, label: name };
+        }
+      }
+      if (nav.serial?.getPorts) {
+        const ports = await nav.serial.getPorts();
+        if (Array.isArray(ports) && ports.length > 0) {
+          return { found: true, label: 'Serial Barcode Scanner' };
+        }
+      }
+      if (nav.usb?.getDevices) {
+        const usbDevices = await nav.usb.getDevices();
+        if (Array.isArray(usbDevices) && usbDevices.length > 0) {
+          const name = usbDevices[0]?.productName || 'USB Scanner';
+          return { found: true, label: name };
+        }
+      }
+    } catch {
+      // Browser restricts permissioned USB enumeration; keyboard-wedge burst detection handles it live
+    }
+    return { found: false, label: null };
+  };
+
+  useEffect(() => {
+    let active = true;
+    const syncHardware = async () => {
+      const res = await probeHardwareScanners();
+      if (!active) return;
+      if (res.found) {
+        setScannerConnected(true);
+        setScannerLabel(res.label);
+      }
+    };
+    syncHardware();
+
+    const nav = navigator as any;
+    const onConnect = () => {
+      syncHardware();
+    };
+    const onDisconnect = async () => {
+      const res = await probeHardwareScanners();
+      if (!active) return;
+      if (!res.found) {
+        setScannerConnected(false);
+        setScannerLabel(null);
+      }
+    };
+
+    nav.usb?.addEventListener?.('connect', onConnect);
+    nav.usb?.addEventListener?.('disconnect', onDisconnect);
+    nav.hid?.addEventListener?.('connect', onConnect);
+    nav.hid?.addEventListener?.('disconnect', onDisconnect);
+    nav.serial?.addEventListener?.('connect', onConnect);
+    nav.serial?.addEventListener?.('disconnect', onDisconnect);
+
+    return () => {
+      active = false;
+      nav.usb?.removeEventListener?.('connect', onConnect);
+      nav.usb?.removeEventListener?.('disconnect', onDisconnect);
+      nav.hid?.removeEventListener?.('connect', onConnect);
+      nav.hid?.removeEventListener?.('disconnect', onDisconnect);
+      nav.serial?.removeEventListener?.('connect', onConnect);
+      nav.serial?.removeEventListener?.('disconnect', onDisconnect);
+    };
+  }, []);
 
   useEffect(() => {
     if (activeTab === 'handoff') {
@@ -219,11 +359,46 @@ export const PackingView: React.FC = () => {
     setSuccessMsg(null);
   };
 
-  const handleScanBarcode = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!scanInput.trim()) return;
+  const checkAllCompleted = (order: Order, nextCounts: Record<string, number>) =>
+    order.items.length > 0 &&
+    order.items.every((it, idx) => (nextCounts[lineKeyOf(it, idx)] || 0) >= it.quantity);
 
-    const trimmed = scanInput.trim().toUpperCase();
+  const processBarcodeCode = (rawInput: string, fromHardwareBurst = false) => {
+    const raw = rawInput.trim();
+    if (!raw) return;
+
+    const trimmed = raw.toUpperCase();
+    const now = Date.now();
+
+    // Detect and ignore rapid hardware duplicate-trigger bounce (<400ms on identical code)
+    if (
+      lastHardwareScanRef.current &&
+      lastHardwareScanRef.current.code === trimmed &&
+      now - lastHardwareScanRef.current.at < 400
+    ) {
+      setScanInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
+    lastHardwareScanRef.current = { code: trimmed, at: now };
+
+    if (fromHardwareBurst) {
+      setScannerConnected(true);
+      setScannerLabel(prev => prev || 'USB / HID Scanner');
+    }
+
+    // Scanner hardware check mode: accept any barcode to confirm scanner works without changing order counts
+    if (isTestingScanner) {
+      setScannerConnected(true);
+      setScannerLabel(prev => prev || (fromHardwareBurst ? 'USB / HID Scanner' : 'Barcode Input Verified'));
+      setIsTestingScanner(false);
+      setErrorMsg(null);
+      sound.playSuccessBeep();
+      setSuccessMsg(`Scanner connected (${raw}). Ready to pack.`);
+      setScanInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
 
     // 1. Switch to order if scan matches an invoice number or order barcode
     const matchedOrder = pendingOrders.find(
@@ -238,64 +413,248 @@ export const PackingView: React.FC = () => {
     }
 
     if (!selectedOrder) {
-      setErrorMsg(`Select an order or scan an invoice barcode first (scanned "${scanInput}").`);
+      setErrorMsg(`Select an order or scan an invoice barcode first.`);
       sound.playErrorBuzzer();
       setScanInput('');
       return;
     }
 
-    // 2. Match item in selected order (prefer unfulfilled line if multiple exist)
-    const matchedItem = selectedOrder.items.find(
-      it =>
-        (scannedItems[it.product_id] || 0) < it.quantity &&
-        (it.barcode.toUpperCase() === trimmed ||
-          it.sku.toUpperCase() === trimmed ||
-          it.product_name.toUpperCase().includes(trimmed))
-    ) || selectedOrder.items.find(
-      it =>
-        it.barcode.toUpperCase() === trimmed ||
-        it.sku.toUpperCase() === trimmed ||
-        it.product_name.toUpperCase().includes(trimmed)
-    );
+    // 2. Match item in selected order (prefer unidentified lines first, then incomplete, then any match)
+    const matchesQuery = (it: OrderItem) => {
+      const prod = resolveProduct(it);
+      const b = (it.barcode || prod?.barcode || '').toUpperCase();
+      const s = (it.sku || prod?.sku || '').toUpperCase();
+      const n = (prod?.display_name || it.product_name || '').toUpperCase();
+      return (b && b === trimmed) || (s && s === trimmed) || n.includes(trimmed);
+    };
 
-    if (matchedItem) {
-      const currentCount = scannedItems[matchedItem.product_id] || 0;
-      if (currentCount + 1 > matchedItem.quantity) {
-        setErrorMsg(`All ${matchedItem.quantity} unit(s) of ${matchedItem.product_name} are already verified.`);
-        sound.playErrorBuzzer();
+    const indexedItems = selectedOrder.items.map((it, idx) => ({
+      item: it,
+      key: lineKeyOf(it, idx),
+    }));
+
+    const matchedEntry =
+      indexedItems.find(({ item, key }) => !identifiedLines[key] && matchesQuery(item)) ||
+      indexedItems.find(({ item, key }) => (scannedItems[key] || 0) < item.quantity && matchesQuery(item)) ||
+      indexedItems.find(({ item }) => matchesQuery(item));
+
+    if (!matchedEntry) {
+      setErrorMsg(`"${raw}" does not match any item in ${selectedOrder.invoice_number}.`);
+      sound.playErrorBuzzer();
+      setScanInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
+    const { item: matchedItem, key } = matchedEntry;
+    const currentCount = scannedItems[key] || 0;
+    const isIdentified = Boolean(identifiedLines[key]);
+    setLastScannedKey(key);
+
+    // Single-unit item: 1 scan completes the line
+    if (matchedItem.quantity <= 1) {
+      if (currentCount >= 1) {
+        setErrorMsg(null);
+        setSuccessMsg(`${matchedItem.product_name} already verified (1 / 1).`);
       } else {
-        const newCount = currentCount + 1;
-        setScannedItems(prev => ({
-          ...prev,
-          [matchedItem.product_id]: newCount,
-        }));
+        const nextCounts = { ...scannedItems, [key]: 1 };
+        setIdentifiedLines(prev => ({ ...prev, [key]: true }));
+        setScannedItems(nextCounts);
         setErrorMsg(null);
         sound.playSuccessBeep();
-
-        const allCompleted = selectedOrder.items.every(it => {
-          const count = it.product_id === matchedItem.product_id ? newCount : (scannedItems[it.product_id] || 0);
-          return count >= it.quantity;
-        });
-
-        if (allCompleted) {
-          setSuccessMsg(`All ${selectedOrder.items.length} line(s) verified. Ready to seal.`);
-        }
+        setSuccessMsg(
+          checkAllCompleted(selectedOrder, nextCounts)
+            ? 'All items verified.'
+            : `${matchedItem.product_name} verified (1 / 1).`
+        );
       }
+      setScanInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
+    // Multi-quantity item (2+ pcs): Scan Once identifies SKU at 1/N; never auto-increment on repeat barcode scans
+    if (!isIdentified) {
+      const nextCounts = { ...scannedItems, [key]: 1 };
+      setIdentifiedLines(prev => ({ ...prev, [key]: true }));
+      setScannedItems(nextCounts);
+      setErrorMsg(null);
+      sound.playSuccessBeep();
+      setSuccessMsg(
+        `Identified ${matchedItem.product_name} (1 / ${matchedItem.quantity}) — confirm remaining ${matchedItem.quantity - 1} with +1 as you pack.`
+      );
     } else {
-      setErrorMsg(`Barcode "${scanInput}" does not match any item in ${selectedOrder.invoice_number}.`);
       sound.playErrorBuzzer();
+      setErrorMsg(
+        currentCount >= matchedItem.quantity
+          ? `${matchedItem.product_name} is already at ${matchedItem.quantity} / ${matchedItem.quantity}.`
+          : `${matchedItem.product_name} is already identified — press +1 on the row as you place each bottle.`
+      );
     }
 
     setScanInput('');
     barcodeInputRef.current?.focus();
   };
 
-  const isOrderFullyScanned =
-    selectedOrder &&
-    selectedOrder.items.every(it => (scannedItems[it.product_id] || 0) >= it.quantity);
+  const handleScannerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const now = performance.now();
+    if (e.key === 'Enter') {
+      const times = scanKeyTimesRef.current;
+      let isFastBurst = false;
+      if (times.length >= 4) {
+        let totalGap = 0;
+        for (let i = 1; i < times.length; i++) {
+          totalGap += times[i] - times[i - 1];
+        }
+        const avgGap = totalGap / (times.length - 1);
+        if (avgGap <= 55) {
+          isFastBurst = true;
+        }
+      }
+      scanKeyTimesRef.current = [];
+      if (isFastBurst) {
+        setScannerConnected(true);
+        setScannerLabel(prev => prev || 'USB / HID Scanner');
+      }
+      return;
+    }
+    if (e.key.length === 1) {
+      const times = scanKeyTimesRef.current;
+      if (times.length > 0 && now - times[times.length - 1] > 250) {
+        scanKeyTimesRef.current = [now];
+      } else {
+        scanKeyTimesRef.current.push(now);
+      }
+    }
+  };
 
-  const handleCompletePacking = async () => {
+  const handleScanBarcode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const times = scanKeyTimesRef.current;
+    let isFastBurst = false;
+    if (times.length >= 4) {
+      let totalGap = 0;
+      for (let i = 1; i < times.length; i++) {
+        totalGap += times[i] - times[i - 1];
+      }
+      isFastBurst = totalGap / (times.length - 1) <= 55;
+    }
+    scanKeyTimesRef.current = [];
+    processBarcodeCode(scanInput, isFastBurst);
+  };
+
+  // Global HID keyboard-wedge listener so scans work on Station even when focus drifted outside the box
+  useEffect(() => {
+    if (activeTab !== 'station') return;
+    let buffer = '';
+    let lastAt = 0;
+    let isBurst = false;
+
+    const onWindowKeyDown = (ev: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl === barcodeInputRef.current) return;
+      if (
+        activeEl &&
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+      ) {
+        return;
+      }
+      if (showInvoiceModal || showShippingLabelModal || showMerchantStickerModal || showAddressStickerModal || Boolean(inspectedItem)) {
+        return;
+      }
+
+      const now = performance.now();
+      if (ev.key === 'Enter') {
+        if (isBurst && buffer.length >= 4) {
+          ev.preventDefault();
+          const captured = buffer;
+          buffer = '';
+          isBurst = false;
+          processBarcodeCode(captured, true);
+        } else {
+          buffer = '';
+          isBurst = false;
+        }
+        return;
+      }
+
+      if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        if (now - lastAt <= 55 && buffer.length > 0) {
+          isBurst = true;
+          buffer += ev.key;
+        } else {
+          buffer = ev.key;
+          isBurst = false;
+        }
+        lastAt = now;
+      }
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  });
+
+  const handleCheckScanner = async () => {
+    if (isTestingScanner) {
+      setIsTestingScanner(false);
+      return;
+    }
+    setErrorMsg(null);
+    const res = await probeHardwareScanners();
+    if (res.found) {
+      setScannerConnected(true);
+      setScannerLabel(res.label);
+      sound.playSuccessBeep();
+      setSuccessMsg(`Scanner connected (${res.label}).`);
+      barcodeInputRef.current?.focus();
+      return;
+    }
+    setIsTestingScanner(true);
+    setSuccessMsg(null);
+    setTimeout(() => barcodeInputRef.current?.focus(), 30);
+  };
+
+  const handleIncrementLine = (it: OrderItem, key: string) => {
+    if (!selectedOrder || !identifiedLines[key]) return;
+    const current = scannedItems[key] || 0;
+    if (current >= it.quantity) return;
+    const nextVal = current + 1;
+    const nextCounts = { ...scannedItems, [key]: nextVal };
+    setScannedItems(nextCounts);
+    setLastScannedKey(key);
+    setErrorMsg(null);
+    if (nextVal === it.quantity) {
+      sound.playSuccessBeep();
+      if (checkAllCompleted(selectedOrder, nextCounts)) {
+        setSuccessMsg('All items verified.');
+      }
+    }
+  };
+
+  const handleDecrementLine = (it: OrderItem, key: string) => {
     if (!selectedOrder) return;
+    const current = scannedItems[key] || 0;
+    if (current <= 0) return;
+    const nextVal = current - 1;
+    const nextCounts = { ...scannedItems, [key]: nextVal };
+    setScannedItems(nextCounts);
+    if (nextVal === 0) {
+      setIdentifiedLines(prev => ({ ...prev, [key]: false }));
+    }
+    setLastScannedKey(key);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
+
+  const isOrderFullyScanned = Boolean(
+    selectedOrder &&
+      selectedOrder.items.length > 0 &&
+      selectedOrder.items.every((it, idx) => (scannedItems[lineKeyOf(it, idx)] || 0) === it.quantity)
+  );
+
+  // 1-Click: Complete Packing -> Book to Steadfast (if Steadfast) -> Directly Print Label
+  const handleCompletePacking = async () => {
+    if (!selectedOrder || !isOrderFullyScanned) return;
     const completedId = selectedOrder.id;
     const currentIdx = filteredPending.findIndex(o => o.id === completedId);
     const nextOrder =
@@ -310,12 +669,44 @@ export const PackingView: React.FC = () => {
       const packed = await packOrder(completedId, {
         package_weight_grams: packageWeight,
         box_size: boxSize,
-        qa_notes: qaNotes.trim() || undefined,
       });
+
+      if (packed.fulfillment_method === 'steadfast') {
+        try {
+          const booked = packed.courier_booked ? packed : await bookCourier(packed.id);
+          sound.playSuccessBeep();
+          setLastPackedOrder(booked);
+          setLabelAutoPrint(true);
+          setLabelOrder(booked);
+          setShowShippingLabelModal(true);
+          setSuccessMsg(
+            `${booked.invoice_number} packed, booked (${booked.courier_tracking_code}), and printing label.`
+          );
+          setSelectedOrder(nextOrder);
+        } catch (bookErr: any) {
+          sound.playErrorBuzzer();
+          setLastPackedOrder(packed);
+          setSelectedOrder(nextOrder);
+          setErrorMsg(
+            `${packed.invoice_number} packed, but Steadfast booking failed: ${bookErr.message || 'Unknown error'}`
+          );
+        }
+        return;
+      }
+
+      if (packed.fulfillment_method === 'instant_delivery') {
+        sound.playSuccessBeep();
+        setLastPackedOrder(packed);
+        setAddressStickerOrder(packed);
+        setShowAddressStickerModal(true);
+        setSuccessMsg(`${packed.invoice_number} packed.`);
+        setSelectedOrder(nextOrder);
+        return;
+      }
 
       sound.playSuccessBeep();
       setLastPackedOrder(packed);
-      setSuccessMsg(`${packed.invoice_number} packed and stock deducted.`);
+      setSuccessMsg(`${packed.invoice_number} packed.`);
       setSelectedOrder(nextOrder);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to complete packing');
@@ -323,19 +714,6 @@ export const PackingView: React.FC = () => {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const applySupervisorOverride = () => {
-    if (!selectedOrder) return;
-    const autoScanned: Record<string, number> = {};
-    selectedOrder.items.forEach(it => {
-      autoScanned[it.product_id] = it.quantity;
-    });
-    setScannedItems(autoScanned);
-    setConfirmOverrideId(null);
-    setErrorMsg(null);
-    sound.playSuccessBeep();
-    setSuccessMsg('Supervisor override applied. All line quantities verified.');
   };
 
   // Post-pack 1-click Steadfast book & print label from Station
@@ -346,10 +724,11 @@ export const PackingView: React.FC = () => {
       const target = order.courier_booked ? order : await bookCourier(order.id);
       sound.playSuccessBeep();
       setLastPackedOrder(target);
+      setLabelAutoPrint(true);
       setLabelOrder(target);
       setShowShippingLabelModal(true);
       setSuccessMsg(
-        `${target.invoice_number} booked (${target.courier_tracking_code}). Label ready to print.`
+        `${target.invoice_number} booked (${target.courier_tracking_code}). Printing label.`
       );
     } catch (err: any) {
       setErrorMsg(err.message || 'Courier booking failed');
@@ -425,6 +804,7 @@ export const PackingView: React.FC = () => {
       sound.playErrorBuzzer();
       return;
     }
+    setLabelAutoPrint(false);
     setLabelOrder(order);
     setShowShippingLabelModal(true);
   };
@@ -577,46 +957,37 @@ export const PackingView: React.FC = () => {
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       {/* Header Bar */}
-      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shrink-0">
-            <Package className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-[var(--text)] leading-tight">
-              Packing & Courier Handoff
-            </h1>
-            <div className="text-xs text-[var(--text-secondary)] font-num mt-0.5">
-              {pendingOrders.length} awaiting packing · {packedOrders.length} in handoff queue
-            </div>
-          </div>
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Package className="w-5 h-5 text-[var(--accent)] shrink-0" />
+          <h1 className="text-base font-bold text-[var(--text)] tracking-tight">Packing</h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="inline-flex items-center p-1 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)]">
           <button
             type="button"
             onClick={() => setActiveTab('station')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 border ${
+            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'station'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
-                : 'bg-[var(--surface-sunken)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                ? 'bg-[var(--card)] text-[var(--text)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
             }`}
           >
             <Scan className="w-3.5 h-3.5" />
-            <span className="font-num">Packing Station ({pendingOrders.length})</span>
+            <span className="font-num">Station ({pendingOrders.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('handoff')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 border ${
+            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'handoff'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
-                : 'bg-[var(--surface-sunken)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                ? 'bg-[var(--card)] text-[var(--text)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
             }`}
           >
             <Truck className="w-3.5 h-3.5" />
-            <span className="font-num">Courier Handoff ({packedOrders.length})</span>
+            <span className="font-num">Handoff ({packedOrders.length})</span>
           </button>
         </div>
       </div>
@@ -712,42 +1083,40 @@ export const PackingView: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Left: Confirmed Orders Queue */}
-            <div className="lg:col-span-5">
-              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left: Clean Packing Queue */}
+            <div className="lg:col-span-4 bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+              <div className="p-3.5 border-b border-[var(--border)] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Packing Queue
-                  </h2>
-                  <span className="text-xs font-num font-semibold text-[var(--status-amber)]">
+                  <span className="text-xs font-bold text-[var(--text)]">Queue</span>
+                  <span className="text-xs font-num font-semibold text-[var(--text-secondary)]">
                     {filteredPending.length} / {pendingOrders.length}
                   </span>
                 </div>
 
                 {/* Search + Timing */}
                 <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-2.5" />
+                  <div className="flex-1 flex items-center gap-2 px-2.5 min-h-[34px] bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg focus-within:border-[var(--accent)]">
+                    <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={e => setSearchQuery(e.target.value)}
-                      placeholder="Invoice, name, phone, parcel ID..."
-                      className="w-full pl-8 pr-7 py-1.5 text-xs bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
+                      placeholder="Invoice, name, phone..."
+                      className="flex-1 min-w-0 bg-transparent py-1.5 text-xs leading-normal text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-hidden"
                     />
                     {searchQuery && (
                       <button
                         type="button"
                         onClick={() => setSearchQuery('')}
-                        className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
                         aria-label="Clear search"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
-                  <div className="flex rounded-lg border border-[var(--border)] overflow-hidden text-[11px] font-semibold">
+                  <div className="flex rounded-lg border border-[var(--border)] overflow-hidden text-[11px] font-semibold shrink-0">
                     <button
                       type="button"
                       onClick={() => setTimingFilter('all')}
@@ -780,7 +1149,7 @@ export const PackingView: React.FC = () => {
                       { id: 'all', label: 'All' },
                       { id: 'steadfast', label: 'Steadfast' },
                       { id: 'instant_delivery', label: 'Instant' },
-                      { id: 'local', label: 'Local / Pickup' },
+                      { id: 'local', label: 'Local' },
                       { id: 'merchant', label: 'Dropship' },
                     ] as { id: ChannelFilter; label: string }[]
                   ).map(tab => (
@@ -788,196 +1157,151 @@ export const PackingView: React.FC = () => {
                       key={tab.id}
                       type="button"
                       onClick={() => setChannelFilter(tab.id)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer border transition-colors ${
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                         channelFilter === tab.id
-                          ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] border-[var(--accent)] text-[var(--accent)]'
-                          : 'bg-[var(--surface-sunken)] border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                          ? 'bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--surface-sunken)] hover:text-[var(--text)]'
                       }`}
                     >
                       {tab.label}
                     </button>
                   ))}
                 </div>
+              </div>
 
-                {/* Queue List */}
-                <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
-                  {filteredPending.length === 0 ? (
-                    <div className="p-8 text-center bg-[var(--surface-sunken)] rounded-lg border border-dashed border-[var(--border)]">
-                      <Package className="w-7 h-7 text-[var(--text-muted)] mx-auto mb-2" />
-                      <p className="text-xs font-semibold text-[var(--text-secondary)]">
-                        {pendingOrders.length === 0 ? 'No confirmed orders awaiting packing' : 'No orders match active filters'}
-                      </p>
-                    </div>
-                  ) : (
-                    filteredPending.map(order => {
-                      const isSelected = selectedOrder?.id === order.id;
-                      const totalBottles = order.items.reduce((s, i) => s + i.quantity, 0);
+              {/* Clean Hairline Queue List */}
+              <div className="divide-y divide-[var(--border)] max-h-[620px] overflow-y-auto">
+                {filteredPending.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-[var(--text-secondary)]">
+                    No orders to pack
+                  </div>
+                ) : (
+                  filteredPending.map(order => {
+                    const isSelected = selectedOrder?.id === order.id;
+                    const totalBottles = order.items.reduce((s, i) => s + i.quantity, 0);
 
-                      return (
-                        <button
-                          key={order.id}
-                          type="button"
-                          onClick={() => handleSelectOrder(order)}
-                          className={`w-full p-3 text-left rounded-lg border cursor-pointer transition-colors flex flex-col gap-1.5 ${
-                            isSelected
-                              ? 'bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))] border-[var(--accent)]'
-                              : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-sunken)]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-num font-bold text-xs text-[var(--accent)]">
-                              {order.invoice_number}
-                            </span>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--status-teal)_28%,transparent)] bg-[color-mix(in_srgb,var(--status-teal)_10%,transparent)] text-[var(--status-teal)]">
-                              {formatFulfillmentLabel(order)}
-                            </span>
+                    return (
+                      <button
+                        key={order.id}
+                        type="button"
+                        onClick={() => handleSelectOrder(order)}
+                        className={`w-full px-3.5 py-3 text-left cursor-pointer transition-colors flex flex-col gap-1 ${
+                          isSelected
+                            ? 'bg-[color-mix(in_srgb,var(--accent)_8%,var(--card))]'
+                            : 'bg-[var(--card)] hover:bg-[var(--surface-sunken)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-num font-bold text-xs text-[var(--accent)]">
+                            {order.invoice_number}
+                          </span>
+                          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                            {formatFulfillmentLabel(order)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-[var(--text)] truncate">
+                            {order.customer_name}
+                          </span>
+                          <span className="text-xs font-num font-semibold text-[var(--text-secondary)] shrink-0">
+                            {totalBottles} pcs
+                          </span>
+                        </div>
+
+                        {order.order_type === 'merchant_fulfillment' && (
+                          <div className="text-[11px] text-[var(--status-green)] font-medium truncate">
+                            Dropship{order.merchant_name ? ` · ${order.merchant_name}` : ''}
+                            {order.parcel_id ? ` · ${order.parcel_id}` : ''}
                           </div>
+                        )}
 
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="text-xs font-bold text-[var(--text)] truncate">{order.customer_name}</div>
-                            <div className="text-[11px] font-num text-[var(--text-secondary)] shrink-0">{order.customer_phone}</div>
+                        {order.packing_note && (
+                          <div className="text-[11px] text-[var(--status-amber)] font-medium line-clamp-1 flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{order.packing_note}</span>
                           </div>
+                        )}
 
-                          {order.order_type === 'merchant_fulfillment' && (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-green)_10%,transparent)] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_25%,transparent)] inline-flex items-center gap-1">
-                                <Building2 className="w-2.5 h-2.5" />
-                                Dropship{order.merchant_name ? `: ${order.merchant_name}` : ''}
-                                {order.parcel_id ? ` · ${order.parcel_id}` : ''}
-                              </span>
-                            </div>
-                          )}
-
-                          <div className="text-[11px] text-[var(--text-secondary)] line-clamp-1">
-                            {order.delivery_address_text || 'Self pickup at store'}
+                        {order.testers && order.testers.length > 0 && (
+                          <div className="text-[11px] text-[var(--status-green)] font-medium font-num">
+                            +{order.testers.reduce((s, t) => s + t.quantity, 0)} sample
                           </div>
-
-                          {order.packing_note && (
-                            <div className="p-2 rounded bg-[color-mix(in_srgb,var(--status-amber)_12%,var(--surface))] border border-[color-mix(in_srgb,var(--status-amber)_35%,transparent)] text-[11px]">
-                              <div className="flex items-center gap-1 font-bold uppercase text-[10px] text-[var(--status-amber)]">
-                                <AlertTriangle className="w-3 h-3 shrink-0" />
-                                <span>Packing Note</span>
-                              </div>
-                              <p className="mt-0.5 font-medium text-[var(--text)] whitespace-pre-wrap leading-tight">
-                                {order.packing_note}
-                              </p>
-                            </div>
-                          )}
-
-                          {order.testers && order.testers.length > 0 && (
-                            <div className="flex items-center gap-1 text-[10px] font-semibold text-[var(--status-green)]">
-                              <Gift className="w-3 h-3" />
-                              <span className="font-num">{order.testers.reduce((s, t) => s + t.quantity, 0)} sample(s) included</span>
-                            </div>
-                          )}
-
-                          <div className="pt-1.5 border-t border-[var(--border)] flex items-center justify-between text-xs">
-                            <span className="font-num font-medium text-[var(--text-secondary)]">
-                              {totalBottles} unit(s) · {order.items.length} SKU
-                            </span>
-                            <span className="font-num font-bold text-[var(--text)]">
-                              &#2547;{order.total.toLocaleString()}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
 
-            {/* Right: Active Packing Verification Station */}
-            <div className="lg:col-span-7">
+            {/* Right: Focused Packing Station */}
+            <div className="lg:col-span-8">
               {selectedOrder ? (
                 <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
-                  {/* Station Header */}
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between border-b border-[var(--border)] pb-3.5 gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
+                  {/* Minimal Order Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--border)] pb-3.5 gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5 flex-wrap">
                         <span className="font-num font-bold text-sm text-[var(--accent)]">
                           {selectedOrder.invoice_number}
                         </span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-secondary)]">
-                          {formatFulfillmentLabel(selectedOrder)}
-                        </span>
-                        {selectedOrder.order_type === 'merchant_fulfillment' && (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[color-mix(in_srgb,var(--status-green)_12%,transparent)] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_28%,transparent)] inline-flex items-center gap-1">
-                            <Building2 className="w-3 h-3" />
-                            {selectedOrder.merchant_name || 'Dropship'}
-                            {selectedOrder.parcel_id ? ` (${selectedOrder.parcel_id})` : ''}
-                          </span>
-                        )}
+                        <h3 className="text-base font-bold text-[var(--text)] truncate">
+                          {selectedOrder.customer_name}
+                        </h3>
                       </div>
-                      <h3 className="text-base font-bold text-[var(--text)] mt-1">
-                        {selectedOrder.customer_name}
-                      </h3>
-                      <div className="text-xs text-[var(--text-secondary)] font-num mt-0.5">
-                        {selectedOrder.customer_phone} · Total &#2547;{selectedOrder.total.toLocaleString()}
-                        {selectedOrder.due_amount > 0 ? ` · Due &#2547;${selectedOrder.due_amount.toLocaleString()}` : ' · Prepaid'}
+                      <div className="text-xs text-[var(--text-secondary)] font-num mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>{selectedOrder.customer_phone}</span>
+                        <span>·</span>
+                        <span>{formatFulfillmentLabel(selectedOrder)}</span>
+                        {selectedOrder.order_type === 'merchant_fulfillment' && (
+                          <>
+                            <span>·</span>
+                            <span className="text-[var(--status-green)] font-semibold">
+                              {selectedOrder.merchant_name || 'Dropship'}
+                              {selectedOrder.parcel_id ? ` (${selectedOrder.parcel_id})` : ''}
+                            </span>
+                          </>
+                        )}
+                        {selectedOrder.delivery_address_text && (
+                          <>
+                            <span>·</span>
+                            <span className="truncate max-w-xs" title={selectedOrder.delivery_address_text}>
+                              {selectedOrder.delivery_address_text}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center flex-wrap gap-2">
+                    <div className="flex items-center gap-2 shrink-0">
                       {selectedOrder.order_type === 'merchant_fulfillment' ? (
                         <button
                           type="button"
                           onClick={() => handleOpenMerchantSticker(selectedOrder)}
-                          className="px-3 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer"
+                          className="px-3 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Tag className="w-3.5 h-3.5 text-[var(--accent-secondary)]" />
-                          <span>Merchant Sticker</span>
+                          <Tag className="w-3.5 h-3.5" />
+                          <span>Sticker</span>
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => setShowInvoiceModal(true)}
-                          className="px-3 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer"
+                          className="px-3 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <FileText className="w-3.5 h-3.5" />
-                          <span>View Invoice</span>
-                        </button>
-                      )}
-
-                      {confirmOverrideId === selectedOrder.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={applySupervisorOverride}
-                            className="px-2.5 py-1.5 bg-[var(--status-amber)] text-white text-xs font-semibold rounded-lg hover:opacity-90 cursor-pointer"
-                          >
-                            Confirm Override
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmOverrideId(null)}
-                            className="px-2 py-1.5 bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] rounded-lg cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmOverrideId(selectedOrder.id)}
-                          className="px-3 py-1.5 bg-[color-mix(in_srgb,var(--status-amber)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-amber)_28%,transparent)] text-xs font-semibold text-[var(--status-amber)] rounded-lg hover:bg-[color-mix(in_srgb,var(--status-amber)_16%,transparent)] flex items-center gap-1.5 cursor-pointer"
-                          title="Verify all items without scanning"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Override</span>
+                          <span>Invoice</span>
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Packing Note */}
+                  {/* Packing Note (only when present) */}
                   {selectedOrder.packing_note && (
-                    <div className="p-3 bg-[color-mix(in_srgb,var(--status-amber)_12%,var(--surface))] border border-[color-mix(in_srgb,var(--status-amber)_40%,transparent)] rounded-lg space-y-1">
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--status-amber)]">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>Packing Note</span>
-                      </div>
-                      <p className="text-xs font-semibold text-[var(--text)] whitespace-pre-wrap leading-relaxed">
+                    <div className="px-3.5 py-2.5 bg-[color-mix(in_srgb,var(--status-amber)_10%,var(--surface))] border border-[color-mix(in_srgb,var(--status-amber)_35%,transparent)] rounded-lg flex items-start gap-2 text-xs text-[var(--text)]">
+                      <AlertTriangle className="w-4 h-4 text-[var(--status-amber)] shrink-0 mt-0.5" />
+                      <p className="font-medium whitespace-pre-wrap leading-relaxed">
                         {selectedOrder.packing_note}
                       </p>
                     </div>
@@ -985,7 +1309,7 @@ export const PackingView: React.FC = () => {
 
                   {/* Feedback Banners */}
                   {errorMsg && (
-                    <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] text-[var(--status-red)] border border-[color-mix(in_srgb,var(--status-red)_28%,transparent)] rounded-lg text-xs font-semibold flex items-center justify-between gap-2">
+                    <div className="px-3.5 py-2.5 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] text-[var(--status-red)] border border-[color-mix(in_srgb,var(--status-red)_28%,transparent)] rounded-lg text-xs font-semibold flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <AlertCircle className="w-4 h-4 shrink-0" />
                         <span>{errorMsg}</span>
@@ -997,7 +1321,7 @@ export const PackingView: React.FC = () => {
                   )}
 
                   {successMsg && (
-                    <div className="p-3 bg-[color-mix(in_srgb,var(--status-green)_10%,transparent)] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_28%,transparent)] rounded-lg text-xs font-semibold flex items-center justify-between gap-2">
+                    <div className="px-3.5 py-2.5 bg-[color-mix(in_srgb,var(--status-green)_10%,transparent)] text-[var(--status-green)] border border-[color-mix(in_srgb,var(--status-green)_28%,transparent)] rounded-lg text-xs font-semibold flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>{successMsg}</span>
@@ -1008,80 +1332,244 @@ export const PackingView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Barcode Scanner Input */}
-                  <form onSubmit={handleScanBarcode} className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-secondary)]">
-                      <span className="flex items-center gap-1 uppercase tracking-wider text-[var(--accent)]">
-                        <Scan className="w-3.5 h-3.5" />
-                        <span>Barcode Scan Verification</span>
-                      </span>
-                      <span className="text-[var(--text-muted)]">Bottle barcode, SKU, or invoice</span>
+                  {/* Barcode Scanner Connection Status + Clean Input */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <Usb
+                          className={`w-3.5 h-3.5 ${
+                            scannerConnected
+                              ? 'text-[var(--status-green)]'
+                              : isTestingScanner
+                              ? 'text-[var(--status-amber)]'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        />
+                        {scannerConnected ? (
+                          <span className="text-[var(--status-green)] font-semibold">
+                            Scanner connected ({scannerLabel || 'USB / HID'})
+                          </span>
+                        ) : isTestingScanner ? (
+                          <span className="text-[var(--status-amber)] font-semibold">
+                            Scan any barcode now to test...
+                          </span>
+                        ) : (
+                          <span className="text-[var(--text-secondary)]">
+                            {scannerInputFocused ? 'Scanner ready' : 'Scanner not connected / click box'}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleCheckScanner}
+                        className="text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+                      >
+                        {isTestingScanner ? 'Cancel test' : 'Check scanner'}
+                      </button>
                     </div>
 
-                    <div className="relative">
+                    <form
+                      onSubmit={handleScanBarcode}
+                      className={`flex items-center gap-2.5 pl-3.5 pr-1.5 py-1.5 min-h-[44px] bg-[var(--surface-sunken)] border rounded-lg transition-colors focus-within:bg-[var(--card)] ${
+                        isTestingScanner ? 'border-[var(--status-amber)]' : 'border-[var(--accent)]'
+                      }`}
+                    >
+                      <Scan className="w-4 h-4 text-[var(--accent)] shrink-0" />
                       <input
                         ref={barcodeInputRef}
                         type="text"
                         value={scanInput}
                         onChange={e => setScanInput(e.target.value)}
-                        placeholder="Scan barcode or SKU and press Enter..."
-                        className="w-full pl-3.5 pr-24 py-2.5 text-sm font-num font-semibold bg-[var(--surface-sunken)] border border-[var(--accent)] rounded-lg text-[var(--text)] focus:bg-[var(--card)] focus:outline-hidden"
+                        onKeyDown={handleScannerKeyDown}
+                        onFocus={() => setScannerInputFocused(true)}
+                        onBlur={() => setScannerInputFocused(false)}
+                        placeholder={isTestingScanner ? 'Scan any barcode now...' : 'Scan barcode or SKU...'}
+                        className="flex-1 min-w-0 bg-transparent py-1 text-sm leading-normal font-num font-semibold text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-hidden"
                       />
                       <button
                         type="submit"
-                        className="absolute right-1.5 top-1.5 px-3.5 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold rounded-md hover:opacity-90 cursor-pointer"
+                        className="px-3.5 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold rounded-md hover:opacity-90 cursor-pointer shrink-0"
                       >
                         Verify
                       </button>
-                    </div>
-                  </form>
+                    </form>
+                  </div>
 
                   {/* Line Items Verification List */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold uppercase text-[var(--text-secondary)]">
-                      <span>Order Items ({selectedOrder.items.length} SKU)</span>
-                      <span className="font-num text-[var(--accent)]">
-                        {(Object.values(scannedItems) as number[]).reduce((s, c) => s + c, 0)} /{' '}
-                        {selectedOrder.items.reduce((s, i) => s + i.quantity, 0)} Verified
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
+                      <span>Items ({selectedOrder.items.length})</span>
+                      <span className="font-num text-[var(--text)]">
+                        {selectedOrder.items.reduce(
+                          (s, it, idx) => s + (scannedItems[lineKeyOf(it, idx)] || 0),
+                          0
+                        )}{' '}
+                        / {selectedOrder.items.reduce((s, i) => s + i.quantity, 0)} verified
                       </span>
                     </div>
 
                     <div className="border border-[var(--border)] rounded-lg overflow-hidden divide-y divide-[var(--border)]">
                       {selectedOrder.items.map((it, idx) => {
-                        const scanned = scannedItems[it.product_id] || 0;
-                        const isMatched = scanned >= it.quantity;
+                        const key = lineKeyOf(it, idx);
+                        const packedCount = scannedItems[key] || 0;
+                        const isIdentified = Boolean(identifiedLines[key]);
+                        const isComplete = packedCount >= it.quantity;
+                        const isMultiQty = it.quantity > 1;
+                        const isHighlighted = lastScannedKey === key && !isComplete;
+                        const remaining = Math.max(0, it.quantity - packedCount);
+
+                        const matchedProduct = resolveProduct(it);
+                        const shopLoc = matchedProduct?.location_shop?.trim();
+                        const mainLoc = matchedProduct?.location_main?.trim();
+                        const allocLoc = it.allocations?.find(a => a.location)?.location;
 
                         return (
                           <div
-                            key={idx}
-                            className={`px-3.5 py-2.5 flex items-center justify-between text-xs ${
-                              isMatched
+                            key={key}
+                            className={`px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                              isComplete
                                 ? 'bg-[color-mix(in_srgb,var(--status-green)_8%,var(--surface))]'
+                                : isHighlighted
+                                ? 'bg-[color-mix(in_srgb,var(--accent)_5%,var(--card))]'
                                 : 'bg-[var(--card)]'
                             }`}
                           >
-                            <div className="pr-4">
-                              <div className="font-semibold text-[var(--text)] text-xs">{it.product_name}</div>
-                              <div className="font-num text-[11px] text-[var(--text-secondary)] mt-0.5 flex items-center gap-2">
-                                <span>SKU: <strong className="text-[var(--text)]">{it.sku}</strong></span>
-                                <span>·</span>
-                                <span>Barcode: <strong className="text-[var(--text)]">{it.barcode}</strong></span>
-                              </div>
-                            </div>
+                            {/* Clickable Photo + Name + Quiet Metadata */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedItem(it);
+                                setInspectedLineKey(key);
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-3.5 text-left group cursor-pointer focus:outline-none"
+                            >
+                              <ProductThumbnail
+                                photoUrl={matchedProduct?.photo_url}
+                                alt={matchedProduct?.display_name || it.product_name}
+                                sizeClass="w-14 h-14 sm:w-16 sm:h-16"
+                                iconClass="w-6 h-6"
+                              />
 
-                            <div className="flex items-center gap-3 shrink-0">
-                              <span className="font-num font-bold text-sm text-[var(--text)]">
-                                {scanned} / {it.quantity}
-                              </span>
-                              <div
-                                className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                                  isMatched
-                                    ? 'bg-[var(--status-green)] text-white'
-                                    : 'bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-muted)]'
-                                }`}
-                              >
-                                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[15px] sm:text-base font-bold text-[var(--text)] leading-snug group-hover:text-[var(--accent)] transition-colors">
+                                  {matchedProduct?.display_name || it.product_name}
+                                </div>
+
+                                <div className="font-num text-xs text-[var(--text-secondary)] mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span>{it.sku || matchedProduct?.sku || '—'}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{it.barcode || matchedProduct?.barcode || 'No barcode'}</span>
+                                  {shopLoc && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-[var(--accent)] font-semibold">Shop {shopLoc}</span>
+                                    </>
+                                  )}
+                                  {mainLoc && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>Main {mainLoc}</span>
+                                    </>
+                                  )}
+                                  {!shopLoc && !mainLoc && allocLoc && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-[var(--accent)] font-semibold">{allocLoc}</span>
+                                    </>
+                                  )}
+                                  {matchedProduct?.is_bundle && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-[var(--status-amber)] font-semibold">
+                                        Combo ({matchedProduct.bundle_components?.length || 0})
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
                               </div>
+                            </button>
+
+                            {/* Right Side: Single-unit check OR Scan-Once + Per-Unit Stepper */}
+                            <div className="flex items-center justify-end gap-3 shrink-0">
+                              {isMultiQty ? (
+                                isIdentified ? (
+                                  <div className="flex items-center gap-3">
+                                    <div className="text-right">
+                                      <div
+                                        className={`text-[11px] font-num font-semibold ${
+                                          isComplete ? 'text-[var(--status-green)]' : 'text-[var(--status-amber)]'
+                                        }`}
+                                      >
+                                        {isComplete ? 'Verified' : `${remaining} left`}
+                                      </div>
+                                    </div>
+
+                                    <div className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] overflow-hidden">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDecrementLine(it, key)}
+                                        disabled={packedCount <= 0}
+                                        aria-label={`Decrease packed quantity for ${it.product_name}`}
+                                        className="w-9 h-9 flex items-center justify-center text-[var(--text)] hover:bg-[var(--surface-hover)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                                      >
+                                        <Minus className="w-4 h-4" />
+                                      </button>
+                                      <span className="min-w-[3.4rem] px-2 text-center font-num font-bold text-sm text-[var(--text)]">
+                                        {packedCount} / {it.quantity}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleIncrementLine(it, key)}
+                                        disabled={packedCount >= it.quantity}
+                                        aria-label={`Increase packed quantity for ${it.product_name}`}
+                                        className="w-9 h-9 flex items-center justify-center bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-opacity"
+                                      >
+                                        <Plus className="w-4 h-4" />
+                                      </button>
+                                    </div>
+
+                                    <div
+                                      className={`w-6 h-6 rounded-full flex items-center justify-center ${
+                                        isComplete
+                                          ? 'bg-[var(--status-green)] text-white'
+                                          : 'bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-muted)]'
+                                      }`}
+                                    >
+                                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-3">
+                                    <div className="text-right">
+                                      <div className="font-num font-bold text-sm text-[var(--text)]">
+                                        0 / {it.quantity}
+                                      </div>
+                                      <div className="text-[11px] text-[var(--text-muted)] font-medium">
+                                        Scan once
+                                      </div>
+                                    </div>
+                                    <div className="w-6 h-6 rounded-full flex items-center justify-center bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-muted)]">
+                                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                    </div>
+                                  </div>
+                                )
+                              ) : (
+                                <div className="flex items-center gap-3">
+                                  <span className="font-num font-bold text-sm text-[var(--text)]">
+                                    {packedCount} / {it.quantity}
+                                  </span>
+                                  <div
+                                    className={`w-6 h-6 rounded-full flex items-center justify-center ${
+                                      isComplete
+                                        ? 'bg-[var(--status-green)] text-white'
+                                        : 'bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -1089,149 +1577,162 @@ export const PackingView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Free Testers / Samples */}
+                  {/* Included Samples / Testers */}
                   {selectedOrder.testers && selectedOrder.testers.length > 0 && (
-                    <div className="p-3 bg-[color-mix(in_srgb,var(--status-green)_8%,var(--surface))] border border-[color-mix(in_srgb,var(--status-green)_30%,transparent)] rounded-lg space-y-2">
-                      <div className="flex items-center justify-between text-xs font-bold text-[var(--status-green)]">
-                        <div className="flex items-center gap-1.5">
-                          <Gift className="w-3.5 h-3.5" />
-                          <span>Include Samples ({selectedOrder.testers.length})</span>
-                        </div>
-                        <span className="text-[10px] font-semibold">No scan required</span>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--status-green)]">
+                        <Gift className="w-3.5 h-3.5" />
+                        <span>Samples ({selectedOrder.testers.length})</span>
                       </div>
-                      <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded bg-[var(--card)]">
-                        {selectedOrder.testers.map((t, idx) => (
-                          <div key={idx} className="px-2.5 py-2 flex items-center justify-between text-xs">
-                            <div>
-                              <div className="font-semibold text-[var(--text)]">{t.product_name}</div>
-                              <div className="text-[10px] font-num text-[var(--text-secondary)]">
-                                {t.sku ? `SKU: ${t.sku}` : 'Sample Vial'}
+                      <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--card)] overflow-hidden">
+                        {selectedOrder.testers.map((t, idx) => {
+                          const testerProd = resolveProduct({ product_id: t.product_id, sku: t.sku, barcode: t.barcode });
+                          const testerAsItem: OrderItem = {
+                            id: t.id || `sample-${idx}`,
+                            order_id: selectedOrder.id,
+                            product_id: t.product_id || testerProd?.id || `sample-${idx}`,
+                            product_name: testerProd?.display_name || t.product_name,
+                            sku: t.sku || testerProd?.sku || '',
+                            barcode: t.barcode || testerProd?.barcode || '',
+                            quantity: t.quantity,
+                            unit_price: 0,
+                            discount_amount: 0,
+                            total_price: 0,
+                            unit_cost_at_sale: 0,
+                          };
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => {
+                                setInspectedItem(testerAsItem);
+                                setInspectedLineKey(null);
+                              }}
+                              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--surface-sunken)]/60 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <ProductThumbnail
+                                  photoUrl={testerProd?.photo_url}
+                                  alt={t.product_name}
+                                  sizeClass="w-10 h-10"
+                                  iconClass="w-4 h-4"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-[var(--text)] leading-snug truncate">
+                                    {testerProd?.display_name || t.product_name}
+                                  </div>
+                                  <div className="text-xs font-num text-[var(--text-secondary)] flex flex-wrap items-center gap-x-2 mt-0.5">
+                                    <span>{t.sku || testerProd?.sku || 'Sample'}</span>
+                                    {testerProd?.location_shop && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="text-[var(--accent)] font-semibold">
+                                          Shop {testerProd.location_shop}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                            <span className="font-num font-bold text-xs px-2 py-0.5 rounded bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text)]">
-                              Qty: {t.quantity}
-                            </span>
-                          </div>
-                        ))}
+                              <span className="font-num font-bold text-xs text-[var(--text)] shrink-0">
+                                ×{t.quantity}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
-                  {/* Packaging QA Checklist & Parcel Specs */}
-                  <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <label className="flex items-center gap-2 bg-[var(--card)] px-2.5 py-2 border border-[var(--border)] rounded-md text-xs font-medium text-[var(--text)] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={bubbleWrapChecked}
-                          onChange={e => setBubbleWrapChecked(e.target.checked)}
-                          className="rounded text-[var(--accent)] focus:ring-0"
+                  {/* Optional Collapsed Parcel Specs + Primary Complete CTA */}
+                  <div className="pt-1 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => setShowParcelOptions(v => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        <Scale className="w-3.5 h-3.5" />
+                        <span className="font-num">
+                          Parcel options ({packageWeight}g · {boxSize})
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${showParcelOptions ? 'rotate-180' : ''}`}
                         />
-                        <span>Double Bubble Wrap</span>
-                      </label>
-
-                      <label className="flex items-center gap-2 bg-[var(--card)] px-2.5 py-2 border border-[var(--border)] rounded-md text-xs font-medium text-[var(--text)] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={fragileStickerChecked}
-                          onChange={e => setFragileStickerChecked(e.target.checked)}
-                          className="rounded text-[var(--accent)] focus:ring-0"
-                        />
-                        <span>Fragile Sticker</span>
-                      </label>
-
-                      <label className="flex items-center gap-2 bg-[var(--card)] px-2.5 py-2 border border-[var(--border)] rounded-md text-xs font-medium text-[var(--text)] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={freeGiftChecked}
-                          onChange={e => setFreeGiftChecked(e.target.checked)}
-                          className="rounded text-[var(--accent)] focus:ring-0"
-                        />
-                        <span>Sample Included</span>
-                      </label>
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-[var(--text-secondary)] mb-1">
-                          Weight (Grams)
-                        </label>
-                        <div className="relative">
-                          <Scale className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2" />
+                    {showParcelOptions && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                            Weight (g)
+                          </label>
                           <input
                             type="number"
                             value={packageWeight}
                             onChange={e => setPackageWeight(Number(e.target.value))}
-                            className="w-full pl-8 pr-2.5 py-1.5 text-xs font-num font-semibold bg-[var(--card)] border border-[var(--border)] rounded-md text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
+                            className="w-full px-3 py-1.5 text-xs font-num font-semibold bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
                           />
                         </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                            Box Size
+                          </label>
+                          <select
+                            value={boxSize}
+                            onChange={e => setBoxSize(e.target.value)}
+                            className="w-full px-3 py-1.5 text-xs font-medium bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
+                          >
+                            <option value="Small Box (100ml)">Small Box (1 Bottle)</option>
+                            <option value="Medium Box">Medium Box (2-3 Bottles)</option>
+                            <option value="Large Gift Box">Large Box / Combo</option>
+                          </select>
+                        </div>
                       </div>
+                    )}
 
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-[var(--text-secondary)] mb-1">
-                          Box Size
-                        </label>
-                        <select
-                          value={boxSize}
-                          onChange={e => setBoxSize(e.target.value)}
-                          className="w-full px-2.5 py-1.5 text-xs font-medium bg-[var(--card)] border border-[var(--border)] rounded-md text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
-                        >
-                          <option value="Small Box (100ml)">Small Box (1 Bottle)</option>
-                          <option value="Medium Box">Medium Box (2-3 Bottles)</option>
-                          <option value="Large Gift Box">Large Box / Combo</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-[var(--text-secondary)] mb-1">
-                          QA Note (Optional)
-                        </label>
-                        <input
-                          type="text"
-                          value={qaNotes}
-                          onChange={e => setQaNotes(e.target.value)}
-                          placeholder="Batch / seal notes"
-                          className="w-full px-2.5 py-1.5 text-xs bg-[var(--card)] border border-[var(--border)] rounded-md text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
-                        />
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCompletePacking}
+                      disabled={!isOrderFullyScanned || isSubmitting}
+                      className="w-full py-3 bg-[var(--accent)] text-[var(--accent-contrast)] text-sm font-bold rounded-lg hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2 transition-opacity"
+                    >
+                      {selectedOrder.fulfillment_method === 'steadfast' ? (
+                        <Printer className="w-4 h-4" />
+                      ) : (
+                        <ShieldCheck className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isSubmitting
+                          ? selectedOrder.fulfillment_method === 'steadfast'
+                            ? 'Packing, Booking & Preparing Label...'
+                            : 'Completing...'
+                          : isOrderFullyScanned
+                          ? selectedOrder.fulfillment_method === 'steadfast'
+                            ? 'Complete Packing, Book & Print Label'
+                            : selectedOrder.fulfillment_method === 'instant_delivery'
+                            ? 'Complete Packing & Print Sticker'
+                            : 'Complete Packing'
+                          : `Verify All Items (${selectedOrder.items.reduce(
+                              (s, it, idx) => s + (scannedItems[lineKeyOf(it, idx)] || 0),
+                              0
+                            )} / ${selectedOrder.items.reduce((s, i) => s + i.quantity, 0)})`}
+                      </span>
+                    </button>
                   </div>
-
-                  {/* Complete Packing CTA */}
-                  <button
-                    type="button"
-                    onClick={handleCompletePacking}
-                    disabled={!isOrderFullyScanned || isSubmitting}
-                    className="w-full py-3 bg-[var(--accent)] text-[var(--accent-contrast)] text-sm font-bold rounded-lg hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2 transition-opacity"
-                  >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>
-                      {isSubmitting
-                        ? 'Deducting Stock & Sealing Parcel...'
-                        : isOrderFullyScanned
-                        ? 'Complete Packing & Deduct Stock'
-                        : 'Scan All Items to Complete Packing'}
-                    </span>
-                  </button>
                 </div>
               ) : (
-                <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-12 text-center space-y-4">
-                  <div className="w-12 h-12 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-full flex items-center justify-center mx-auto text-[var(--accent)]">
-                    <Scan className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-[var(--text)]">Select or Scan Next Order</h4>
-                    <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto mt-1">
-                      Choose an order from the queue or scan an invoice barcode to load verification items.
-                    </p>
-                  </div>
+                <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-10 text-center space-y-3">
+                  <Scan className="w-8 h-8 text-[var(--accent)] mx-auto" />
+                  <div className="text-sm font-bold text-[var(--text)]">Select or scan an order</div>
                   {filteredPending.length > 0 && (
                     <button
                       type="button"
                       onClick={() => handleSelectOrder(filteredPending[0])}
                       className="px-4 py-2 bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold rounded-lg hover:opacity-90 cursor-pointer"
                     >
-                      Load Next Order ({filteredPending[0].invoice_number})
+                      Load {filteredPending[0].invoice_number}
                     </button>
                   )}
                 </div>
@@ -1301,15 +1802,15 @@ export const PackingView: React.FC = () => {
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               {/* Global Tracking Verification Gun */}
               <form onSubmit={handleGlobalVerifySubmit} className="flex-1 flex items-center gap-2">
-                <div className="relative flex-1">
-                  <Scan className="w-4 h-4 text-[var(--accent)] absolute left-3 top-2.5" />
+                <div className="flex-1 flex items-center gap-2 px-3 min-h-[36px] bg-[var(--surface-sunken)] border border-[var(--accent)] rounded-lg focus-within:bg-[var(--card)]">
+                  <Scan className="w-4 h-4 text-[var(--accent)] shrink-0" />
                   <input
                     ref={handoffScannerRef}
                     type="text"
                     value={globalVerifyInput}
                     onChange={e => setGlobalVerifyInput(e.target.value)}
                     placeholder="Global Handoff Scanner: scan Steadfast tracking barcode to verify label..."
-                    className="w-full pl-9 pr-3 py-2 text-xs font-num bg-[var(--surface-sunken)] border border-[var(--accent)] rounded-lg text-[var(--text)] focus:bg-[var(--card)] focus:outline-hidden"
+                    className="flex-1 min-w-0 bg-transparent py-1.5 text-xs leading-normal font-num text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-hidden"
                   />
                 </div>
                 <button
@@ -1388,20 +1889,20 @@ export const PackingView: React.FC = () => {
 
             {/* Search & Stage Filter Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-2.5" />
+              <div className="flex-1 flex items-center gap-2 px-2.5 min-h-[34px] bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg focus-within:border-[var(--accent)]">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 <input
                   type="text"
                   value={dispatchSearch}
                   onChange={e => setDispatchSearch(e.target.value)}
                   placeholder="Filter queue by invoice, customer, phone, or tracking code..."
-                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg text-[var(--text)] focus:border-[var(--accent)] focus:outline-hidden"
+                  className="flex-1 min-w-0 bg-transparent py-1.5 text-xs leading-normal text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-hidden"
                 />
                 {dispatchSearch && (
                   <button
                     type="button"
                     onClick={() => setDispatchSearch('')}
-                    className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                    className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
                     aria-label="Clear filter"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -1722,9 +2223,11 @@ export const PackingView: React.FC = () => {
         <ShippingLabelModal
           order={labelOrder}
           isOpen={showShippingLabelModal}
+          autoPrint={labelAutoPrint}
           onPrint={handleLabelPrinted}
           onClose={() => {
             setShowShippingLabelModal(false);
+            setLabelAutoPrint(false);
             setLabelOrder(null);
           }}
         />
@@ -1750,6 +2253,29 @@ export const PackingView: React.FC = () => {
             setShowAddressStickerModal(false);
             setAddressStickerOrder(null);
           }}
+        />
+      )}
+
+      {/* Packing Product Inspector Modal */}
+      {inspectedItem && (
+        <PackingProductModal
+          isOpen={Boolean(inspectedItem)}
+          onClose={() => {
+            setInspectedItem(null);
+            setInspectedLineKey(null);
+          }}
+          item={inspectedItem}
+          product={resolveProduct(inspectedItem)}
+          allProducts={products}
+          batches={batches}
+          warehouses={warehouses}
+          scannedQty={
+            inspectedLineKey
+              ? scannedItems[inspectedLineKey] || 0
+              : inspectedItem.quantity
+          }
+          packingNote={selectedOrder?.packing_note}
+          orderInvoiceNumber={selectedOrder?.invoice_number}
         />
       )}
     </div>

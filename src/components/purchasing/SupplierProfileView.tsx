@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Supplier, PurchaseOrder, SupplierPayment, PurchaseReturn } from '../../types';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { SupplierFormModal } from './SupplierFormModal';
@@ -38,7 +39,7 @@ export const SupplierProfileView: React.FC = () => {
       const headers: Record<string, string> = {};
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
-      const res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}/statement`, { headers });
+      const res = await apiFetch(`/api/suppliers/${encodeURIComponent(supplierId)}/statement`, { headers });
       if (!res.ok) {
         if (res.status === 404) throw new Error('Supplier not found');
         throw new Error('Failed to load supplier statement');

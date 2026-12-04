@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { PageHeader } from '../common/PageHeader';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Customer, Order } from '../../types';
 import { Search, Star, ChevronLeft, ChevronRight, RefreshCw, Filter, ArrowUpDown } from 'lucide-react';
 
@@ -36,7 +37,7 @@ export const CustomersView: React.FC = () => {
       const headers: Record<string, string> = {};
       if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
 
-      const res = await fetch(`/api/customers?${params.toString()}`, { headers });
+      const res = await apiFetch(`/api/customers?${params.toString()}`, { headers });
       if (!res.ok) throw new Error('Failed to load customers');
       const data = await res.json();
       const list: Customer[] = Array.isArray(data) ? data : (data.items || []);

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { CourierBookingsView } from '../courier/CourierBookingsView';
 import { CourierSettlementBatchesTab } from '../courier/CourierSettlementBatchesTab';
 import { PageHeader } from '../common/PageHeader';
@@ -89,7 +90,7 @@ export const ReconciliationView: React.FC = () => {
   const fetchReconciliationData = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/accounting/reconciliation', {
+      const res = await apiFetch('/api/accounting/reconciliation', {
         headers: getAuthHeaders(),
       });
       if (res.ok) {
@@ -111,7 +112,7 @@ export const ReconciliationView: React.FC = () => {
     e.preventDefault();
     try {
       setBankSubmitting(true);
-      const res = await fetch('/api/accounting/reconcile-bank', {
+      const res = await apiFetch('/api/accounting/reconcile-bank', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -147,7 +148,7 @@ export const ReconciliationView: React.FC = () => {
     e.preventDefault();
     try {
       setMfsSubmitting(true);
-      const res = await fetch('/api/accounting/reconcile-mfs', {
+      const res = await apiFetch('/api/accounting/reconcile-mfs', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

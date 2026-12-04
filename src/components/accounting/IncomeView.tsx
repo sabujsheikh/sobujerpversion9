@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { Order, JournalEntry } from '../../types';
 import {
   TrendingUp,
@@ -25,7 +26,7 @@ export const IncomeView: React.FC = () => {
     try {
       const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
       const headers = token ? { Authorization: `Bearer ${token}`, 'x-session-token': token } : {};
-      const res = await fetch('/api/orders', { headers });
+      const res = await apiFetch('/api/orders', { headers });
       if (res.ok) {
         const ordersData = await res.json();
         setOrders(Array.isArray(ordersData) ? ordersData : []);

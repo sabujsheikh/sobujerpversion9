@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ExpenseCategoryDefinition, Account, ExpenseType } from '../../../types';
+import { apiFetch } from '../../../lib/fetchAuth';
 
 interface CategoriesTabProps {
   categories: ExpenseCategoryDefinition[];
@@ -109,7 +110,7 @@ export const CategoriesTab: React.FC<CategoriesTabProps> = ({
       };
 
       if (editingCategory) {
-        const res = await fetch(`/api/accounting/expense-categories/${editingCategory.id}`, {
+        const res = await apiFetch(`/api/accounting/expense-categories/${editingCategory.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -119,7 +120,7 @@ export const CategoriesTab: React.FC<CategoriesTabProps> = ({
           throw new Error(err.error || 'Failed to update category');
         }
       } else {
-        const res = await fetch('/api/accounting/expense-categories', {
+        const res = await apiFetch('/api/accounting/expense-categories', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -142,7 +143,7 @@ export const CategoriesTab: React.FC<CategoriesTabProps> = ({
   const handleDelete = async (id: string, catName: string) => {
     if (!window.confirm(`Delete expense category "${catName}"?`)) return;
     try {
-      const res = await fetch(`/api/accounting/expense-categories/${id}`, {
+      const res = await apiFetch(`/api/accounting/expense-categories/${id}`, {
         method: 'DELETE',
       });
       if (!res.ok) {

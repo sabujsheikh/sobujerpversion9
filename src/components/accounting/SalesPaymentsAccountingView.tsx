@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { PageHeader } from '../common/PageHeader';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import Papa from 'papaparse';
 import {
   ResponsiveContainer,
@@ -141,7 +142,7 @@ export const SalesPaymentsAccountingView: React.FC = () => {
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
         const q = buildQueryParams();
-        const res = await fetch(`/api/accounting/financial-feed-aggregated?${q}`, { headers });
+        const res = await apiFetch(`/api/accounting/financial-feed-aggregated?${q}`, { headers });
         if (res.ok) {
           const json = await res.json();
           if (isMounted) setChartData(Array.isArray(json) ? json : []);
@@ -166,7 +167,7 @@ export const SalesPaymentsAccountingView: React.FC = () => {
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const q = buildQueryParams();
-      const res = await fetch(`/api/accounting/financial-transactions?${q}`, { headers });
+      const res = await apiFetch(`/api/accounting/financial-transactions?${q}`, { headers });
       if (!res.ok) throw new Error('Failed to fetch transactions for export');
       const data = await res.json();
       const txs = Array.isArray(data) ? data : (data.transactions || []);

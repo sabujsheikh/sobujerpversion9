@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import { hrApi } from './hrApi';
 import { HRDashboardTab } from './HRDashboardTab';
 import { EmployeesTab } from './EmployeesTab';
@@ -134,7 +135,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
         canViewFullHr ? safeHrCall(hrApi.getExits(), []) : Promise.resolve([]),
         canViewFullHr ? safeHrCall(hrApi.getSettings(), {}) : Promise.resolve({}),
         canViewSalary && canViewAccounts
-          ? fetch('/api/accounting/payment-accounts')
+          ? apiFetch('/api/accounting/payment-accounts')
               .then(res => (res.ok ? res.json() : []))
               .catch(() => [])
           : Promise.resolve([]),

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../lib/fetchAuth';
 import {
   Coins,
   DollarSign,
@@ -277,7 +278,7 @@ export const DailyCashView: React.FC = () => {
     setIsLoadingRecon(true);
     try {
       const headers = sessionToken ? { Authorization: `Bearer ${sessionToken}`, 'x-session-token': sessionToken } : {};
-      const res = await fetch('/api/accounting/reconciliation', { headers });
+      const res = await apiFetch('/api/accounting/reconciliation', { headers });
       if (res.ok) {
         const data = await res.json();
         setReconData(data);

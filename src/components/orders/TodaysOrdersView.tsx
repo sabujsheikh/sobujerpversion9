@@ -36,7 +36,7 @@ import { Modal } from '../common/Modal';
 import { generateShippingLabelPdf } from '../../lib/labelPdf';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { generateOrderSheetPdf } from '../../lib/orderSheetPdf';
-import { parseJsonResponse } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
   fulfillmentLabel,
@@ -63,7 +63,7 @@ export const TodaysOrdersView: React.FC = () => {
     settings,
     customerReturns,
   } = useApp();
-  const { can } = useAuth();
+  const { can, currentUser } = useAuth();
 
   const resolvedPath = resolveNavPath(activePath);
   const subSection: TodaySubSection = (() => {
@@ -164,6 +164,7 @@ export const TodaysOrdersView: React.FC = () => {
 
   // Fetch orders for Today's Work Queue from backend API
   useEffect(() => {
+    if (!currentUser?.id) return;
     const controller = new AbortController();
     const params = new URLSearchParams({
       page: String(currentPage),
@@ -189,7 +190,7 @@ export const TodaysOrdersView: React.FC = () => {
 
     setIsLoadingOrders(true);
     setFetchError(null);
-    fetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
+    apiFetch(`/api/orders?${params.toString()}`, { signal: controller.signal })
       .then((res) => parseJsonResponse(res, "Failed to load today's orders"))
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -200,8 +201,11 @@ export const TodaysOrdersView: React.FC = () => {
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          console.error('Failed to fetch today orders:', err);
-          setFetchError(err?.message || "Failed to load today's orders.");
+          const msg = err?.message || "Failed to load today's orders.";
+          if (!msg.includes('Authentication required')) {
+            console.error('Failed to fetch today orders:', err);
+          }
+          setFetchError(msg);
         }
       })
       .finally(() => {
@@ -209,7 +213,7 @@ export const TodaysOrdersView: React.FC = () => {
       });
 
     return () => controller.abort();
-  }, [activeTab, channelFilter, effectivePageSize, currentPage, searchQuery, pageRefreshKey, subSection, ordersSyncKey]);
+  }, [currentUser?.id, activeTab, channelFilter, effectivePageSize, currentPage, searchQuery, pageRefreshKey, subSection, ordersSyncKey]);
 
   const isOrderBooked = (order: Order) =>
     Boolean(

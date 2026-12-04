@@ -14,6 +14,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   // Health, Auth & Real-time SSE
   'GET /api/health': { kind: 'public', description: 'Public liveness health check' },
   'POST /api/auth/login': { kind: 'public', description: 'User credential sign-in' },
+  'POST /api/auth/firebase-login': { kind: 'public', description: 'Firebase Google ID token sign-in (cryptographically verified)' },
   'POST /api/auth/logout': { kind: 'authenticated', description: 'Revoke current session' },
   'GET /api/auth/me': { kind: 'authenticated', description: 'Read current authenticated user' },
   'POST /api/events/ticket': { kind: 'authenticated', description: 'Issue single-use SSE stream ticket' },
@@ -328,6 +329,8 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/backups/create': { kind: 'owner_only', description: 'Create backup snapshot (Owner only)' },
   'GET /api/backups/:id/download': { kind: 'owner_only', description: 'Download backup snapshot (Owner only)' },
   'POST /api/backups/restore': { kind: 'owner_only', description: 'Restore system from backup (Owner only)' },
+  'GET /api/cloud-sync/state': { kind: 'owner_only', description: 'Export sanitized ERP state for Firestore cloud sync (Owner only)' },
+  'POST /api/cloud-sync/state': { kind: 'owner_only', description: 'Restore ERP state from Firestore cloud sync (Owner only)' },
   'GET /api/system/health': { kind: 'owner_only', description: 'Read system health diagnostics (Owner only)' },
 
   // Packaging Materials & Operations

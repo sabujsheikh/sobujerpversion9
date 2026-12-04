@@ -1,4 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import { User, Capability, UserRoleTier, RoleKey, PermissionOverrideMap } from '../types';
 import {
   hasEffectiveCapability,
@@ -6,7 +12,9 @@ import {
   ROLE_KEY_TO_TIER,
   TIER_TO_ROLE_KEY,
 } from '../lib/permissions';
-import { setSessionTokenForFetch } from '../lib/fetchAuth';
+import { apiFetch, installFetchAuthInterceptor, setSessionTokenForFetch } from '../lib/fetchAuth';
+import { auth, googleAuthProvider } from '../lib/firebase';
+import { ensureFirebaseWorkspaceAndUser } from '../lib/firebaseSync';
 
 interface LoginResult {
   success: boolean;
@@ -35,6 +43,8 @@ export interface ActionResult<T = User> {
 
 interface AuthContextType {
   currentUser: User | null;
+  firebaseUser: FirebaseUser | null;
+  firebaseAuthReady: boolean;
   users: User[];
   allUsers: User[];
   tier: UserRoleTier;
@@ -42,6 +52,7 @@ interface AuthContextType {
   isLoading: boolean;
   sessionToken: string | null;
   login: (identifier: string, password: string) => Promise<LoginResult>;
+  loginWithGoogle: () => Promise<LoginResult>;
   logout: () => Promise<void>;
   switchUser: (userId: string) => void;
   can: (capability: Capability) => boolean;
@@ -71,8 +82,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   });
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const lastActiveRef = useRef<number>(Date.now());
+  const lastVerifiedTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    try {
+      unsub = onAuthStateChanged(auth, (fbUser) => {
+        setFirebaseUser(fbUser);
+        setFirebaseAuthReady(true);
+      });
+    } catch {
+      setFirebaseAuthReady(true);
+    }
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    installFetchAuthInterceptor();
+  }, []);
 
   useEffect(() => {
     setSessionTokenForFetch(sessionToken);
@@ -80,7 +113,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const fetchUsers = useCallback(async () => {
     try {
-      const res = await fetch('/api/users', {
+      const res = await apiFetch('/api/users', {
         headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {},
       });
       if (res.ok) {
@@ -94,7 +127,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const verifySession = useCallback(async (token: string) => {
     try {
-      const res = await fetch('/api/auth/me', {
+      const res = await apiFetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -113,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Listen for global 401 unauthorized events from central fetch interceptor
   useEffect(() => {
     const handleUnauthorized = () => {
+      lastVerifiedTokenRef.current = null;
       setSessionTokenForFetch(null);
       try {
         localStorage.removeItem(TOKEN_KEY);
@@ -134,11 +168,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let isMounted = true;
     const initAuth = async () => {
+      if (sessionToken && lastVerifiedTokenRef.current === sessionToken) {
+        if (isMounted) setIsLoading(false);
+        return;
+      }
       setIsLoading(true);
       let isValid = false;
       if (sessionToken) {
         isValid = await verifySession(sessionToken);
+        if (isValid) {
+          lastVerifiedTokenRef.current = sessionToken;
+        }
         if (!isValid && isMounted) {
+          lastVerifiedTokenRef.current = null;
           try {
             localStorage.removeItem(TOKEN_KEY);
           } catch {
@@ -149,6 +191,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUsers([]);
         }
       } else if (isMounted) {
+        lastVerifiedTokenRef.current = null;
         setCurrentUser(null);
         setUsers([]);
       }
@@ -198,7 +241,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier, password }),
@@ -214,6 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      lastVerifiedTokenRef.current = data.token;
       setSessionTokenForFetch(data.token);
       setSessionToken(data.token);
       setCurrentUser(data.user);
@@ -230,10 +274,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const loginWithGoogle = async (): Promise<LoginResult> => {
+    try {
+      const credential = await signInWithPopup(auth, googleAuthProvider);
+      const idToken = await credential.user.getIdToken();
+      await ensureFirebaseWorkspaceAndUser(credential.user);
+
+      const res = await apiFetch('/api/auth/firebase-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || 'Google sign-in is not authorized for this workspace.',
+        };
+      }
+
+      lastVerifiedTokenRef.current = data.token;
+      setSessionTokenForFetch(data.token);
+      setSessionToken(data.token);
+      setCurrentUser(data.user);
+      try {
+        localStorage.setItem(TOKEN_KEY, data.token);
+      } catch (e) {
+        console.warn('Could not persist session token to localStorage', e);
+      }
+      lastActiveRef.current = Date.now();
+      await fetchUsers();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Google sign-in failed' };
+    }
+  };
+
   const logout = async () => {
     if (sessionToken) {
       try {
-        await fetch('/api/auth/logout', {
+        await apiFetch('/api/auth/logout', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${sessionToken}`,
@@ -245,6 +326,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Logout error:', err);
       }
     }
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore signOut errors in test/offline environments
+    }
+    lastVerifiedTokenRef.current = null;
     setSessionTokenForFetch(null);
     setSessionToken(null);
     setCurrentUser(null);
@@ -273,7 +360,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextRoleLabel = ROLE_LABELS[nextRoleKey];
 
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/role`, {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(userId)}/role`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -307,7 +394,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextValue = !currentlyHas;
 
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/permissions`, {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(userId)}/permissions`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -335,7 +422,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const toggleUserActive = async (userId: string, active: boolean): Promise<ActionResult> => {
     try {
-      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/active`, {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(userId)}/active`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -356,7 +443,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateUserToggles = async (userId: string, toggles: Record<string, boolean>) => {
     try {
-      const res = await fetch(`/api/users/${userId}/toggles`, {
+      const res = await apiFetch(`/api/users/${userId}/toggles`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -382,7 +469,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateProfile = async (data: { name: string; email?: string; phone: string; profile_photo_url?: string; password?: string }) => {
     if (!currentUser) return { success: false, error: 'No active user found' };
     try {
-      const res = await fetch(`/api/users/${currentUser.id}/profile`, {
+      const res = await apiFetch(`/api/users/${currentUser.id}/profile`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -408,7 +495,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const createUser = async (data: CreateUserInput): Promise<ActionResult> => {
     try {
-      const res = await fetch('/api/users', {
+      const res = await apiFetch('/api/users', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -432,6 +519,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <AuthContext.Provider
       value={{
         currentUser,
+        firebaseUser,
+        firebaseAuthReady,
         users,
         allUsers: users,
         tier,
@@ -439,6 +528,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         sessionToken,
         login,
+        loginWithGoogle,
         logout,
         switchUser,
         can,
