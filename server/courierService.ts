@@ -37,6 +37,16 @@ export interface CourierStatusResult {
   updated_at?: string;
 }
 
+export class CourierApiUnavailableError extends Error {
+  public readonly retryable = true;
+  public readonly statusCode?: number;
+  constructor(message: string, statusCode?: number) {
+    super(message);
+    this.name = 'CourierApiUnavailableError';
+    this.statusCode = statusCode;
+  }
+}
+
 export class CourierService {
   /**
    * Get active courier credentials and base URL from database config or environment
@@ -154,38 +164,32 @@ export class CourierService {
         body: JSON.stringify(payload),
       });
     } catch (networkErr: any) {
-      console.info(`[Steadfast API] Live courier API offline or unreachable (${networkErr.message}). Safely generating offline consignment.`);
-      const mockConsignmentId = Math.floor(100000 + Math.random() * 900000);
-      const mockTracking = `ST${Date.now().toString().slice(-6)}${mockConsignmentId.toString().slice(-4)}`;
-      const calc = db.calculateSteadfastCharge(order.delivery_address_text || '', order.package_weight_grams);
-      return {
-        consignment_id: mockConsignmentId,
-        invoice: order.invoice_number,
-        tracking_code: mockTracking,
-        recipient_name: order.customer_name,
-        recipient_phone: order.customer_phone,
-        recipient_address: order.delivery_address_text,
-        cod_amount: payload.cod_amount,
-        delivery_charge: calc.actualFee,
-        actual_charge: calc.actualFee,
-        customer_delivery_charge: Math.round(order.delivery_charge),
-        merchant_payout: Math.max(0, payload.cod_amount - calc.actualFee),
-        status: 'in_review',
-        weight: weightKg,
-        note: payload.note,
-      };
+      console.error(`[Steadfast API] Live courier API unreachable (${networkErr.message}). Queuing for retry / manual backup.`);
+      throw new CourierApiUnavailableError(
+        `Steadfast API unreachable: ${networkErr?.message || 'Network timeout/failure'}`
+      );
     }
 
     let responseData: any;
     const responseText = await response.text();
     try {
       responseData = JSON.parse(responseText);
-    } catch (parseErr) {
+    } catch {
       console.error(`[Steadfast API] Non-JSON response received (HTTP ${response.status}):`, responseText);
-      throw new Error(`Courier API returned non-JSON response (HTTP ${response.status}): ${responseText.slice(0, 150)}`);
+      throw new CourierApiUnavailableError(
+        `Courier API unavailable or returned non-JSON response (HTTP ${response.status})`,
+        response.status
+      );
     }
 
     console.log(`[Steadfast API] Response (HTTP ${response.status}):`, JSON.stringify(responseData, null, 2));
+
+    if (response.status >= 500 || response.status === 429) {
+      throw new CourierApiUnavailableError(
+        `Steadfast API temporarily unavailable (HTTP ${response.status}): ${responseData?.message || 'Server error'}`,
+        response.status
+      );
+    }
 
     if (!response.ok || (responseData.status && responseData.status !== 200)) {
       const errorMessage =

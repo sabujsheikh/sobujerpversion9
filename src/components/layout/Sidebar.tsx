@@ -20,6 +20,7 @@ import {
   Menu,
   X,
   ChevronLeft,
+  Award,
 } from 'lucide-react';
 import { NAV_CONFIG, NavItem, resolveNavPath, findParentNavGroupId } from '../../lib/nav-config';
 import { Capability } from '../../types';
@@ -43,6 +44,7 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   ShieldCheck: <ShieldCheck className="w-5 h-5" />,
   History: <History className="w-5 h-5" />,
   Settings: <Settings className="w-5 h-5" />,
+  Award: <Award className="w-5 h-5" />,
 };
 
 export const Sidebar: React.FC = () => {

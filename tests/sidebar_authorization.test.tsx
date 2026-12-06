@@ -79,7 +79,7 @@ describe('Frontend AuthContext can() semantics & Sidebar capability filtering', 
 
     const labels = getVisibleButtonLabels();
     expect(labels).toContain('Dashboard');
-    expect(labels).toContain('Staff');
+    expect(labels).toContain('HR');
     expect(labels).not.toContain('Accounting');
     expect(labels).not.toContain('Users & Roles');
     expect(labels).not.toContain('Audit Log');

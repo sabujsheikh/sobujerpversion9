@@ -186,6 +186,10 @@ export const StockReportView: React.FC = () => {
       'Category',
       'Brand',
       'Location',
+      'Outlet On Hand',
+      'Outlet Available',
+      'Main Store On Hand',
+      'Main Store Available',
       'Unit Selling Price (BDT)',
       'Landed Avg Cost (BDT)',
       'Current Stock',
@@ -206,6 +210,10 @@ export const StockReportView: React.FC = () => {
       `"${(item.category_name || '').replace(/"/g, '""')}"`,
       `"${(item.brand || '').replace(/"/g, '""')}"`,
       `"${item.location.replace(/"/g, '""')}"`,
+      item.outlet_on_hand ?? '',
+      item.outlet_available ?? '',
+      item.store_on_hand ?? '',
+      item.store_available ?? '',
       item.selling_price,
       item.avg_cost,
       item.current_stock,
@@ -654,8 +662,23 @@ export const StockReportView: React.FC = () => {
                       </td>
 
                       {/* Location */}
-                      <td className="py-2.5 px-3 text-[11px] text-[var(--text-muted)] whitespace-nowrap font-mono">
-                        {item.location}
+                      <td className="py-2.5 px-3 text-[11px] text-[var(--text-muted)] whitespace-nowrap font-num">
+                        {locationFilter === 'all' &&
+                        item.outlet_on_hand !== undefined &&
+                        item.store_on_hand !== undefined ? (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-[var(--text)]">
+                              Outlet: <strong className="font-bold">{item.outlet_on_hand}</strong>
+                              {item.outlet_available !== item.outlet_on_hand ? ` (${item.outlet_available} avail)` : ''}
+                            </span>
+                            <span className="text-[var(--text-secondary)]">
+                              Store: <strong className="font-bold">{item.store_on_hand}</strong>
+                              {item.store_available !== item.store_on_hand ? ` (${item.store_available} avail)` : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          item.location
+                        )}
                       </td>
 
                       {/* Unit Price */}

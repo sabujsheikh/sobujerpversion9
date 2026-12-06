@@ -277,7 +277,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                 Edit Order: {order.invoice_number}
               </h2>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold pill-amber border uppercase">
-                Confirmed Order
+                {order.status === 'packed' ? 'Packed (Will Re-Open)' : 'Confirmed Order'}
               </span>
             </div>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
@@ -294,6 +294,25 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
         {/* Scrollable Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 text-xs">
+          {order.status === 'packed' && (
+            <div className="p-3.5 rounded-xl bg-[color-mix(in_srgb,var(--status-amber)_12%,transparent)] border border-[color-mix(in_srgb,var(--status-amber)_35%,transparent)] text-[var(--text)] flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-[var(--status-amber)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-[var(--status-amber)]">
+                  Editing Packed Order — Re-Packing Required
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                  Saving changes will restore previously packed items back into inventory, apply your updated quantities atomically, and re-open this order at the top of the Packing queue.
+                  {order.courier_booked && (
+                    <span className="block mt-1 font-semibold text-[var(--status-red)]">
+                      Steadfast consignment #{order.courier_consignment_id || 'Booked'} ({order.courier_tracking_code || 'N/A'}) will be flagged for re-booking — cancel or replace the old consignment in Steadfast after re-packing.
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+
           {errorMessage && (
             <div className="p-3 rounded-xl bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] text-[var(--status-red)] font-semibold flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />

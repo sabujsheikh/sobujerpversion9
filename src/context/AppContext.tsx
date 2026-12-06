@@ -50,6 +50,12 @@ import {
   WalkInDraft,
   WalkInDraftLineRemovalReason,
   MessengerOrderDraft,
+  DuplicateOrderMatch,
+  CourierRetryEntry,
+  StockCheckSession,
+  MembershipDashboardResponse,
+  MembershipPointTransaction,
+  MembershipSettings,
 } from '../types';
 import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
@@ -76,6 +82,7 @@ export interface AppContextType {
   createManualAdjustment: (data: any) => Promise<any>;
   voidManualAdjustment: (id: string, reason: string) => Promise<any>;
   courierBookings: CourierBooking[];
+  courierRetryQueue: CourierRetryEntry[];
   reconciliationSummary: ReconciliationSummary | null;
   courierWebhookLogs: CourierWebhookLog[];
   courierApiConfig: CourierApiConfig | null;
@@ -109,6 +116,8 @@ export interface AppContextType {
   notifications: NotificationItem[];
   users: User[];
   warehouses: Warehouse[];
+  stockChecks: StockCheckSession[];
+  membershipDashboard: MembershipDashboardResponse | null;
   packagingMaterials: PackagingMaterial[];
   packagingMovements: PackagingStockMovement[];
   cashierClosings: CashierDailyClosing[];
@@ -129,6 +138,14 @@ export interface AppContextType {
   walkInDrafts: WalkInDraft[];
   messengerDrafts: MessengerOrderDraft[];
   createOrder: (data: any) => Promise<Order>;
+  checkDuplicateOrders: (payload: {
+    customer_phone?: string;
+    items?: { product_id: string; quantity?: number }[];
+    parcel_id?: string;
+    exclude_order_id?: string;
+    window_hours?: number;
+  }) => Promise<DuplicateOrderMatch[]>;
+  acknowledgeInstantOrder: (orderId: string) => Promise<Order>;
   editOrder: (orderId: string, data: any) => Promise<Order>;
   movePreOrderToToday: (orderId: string) => Promise<Order>;
   bulkMovePreOrdersToToday: (orderIds: string[]) => Promise<{ moved_count: number; failed_count: number; errors: string[] }>;
@@ -156,9 +173,25 @@ export interface AppContextType {
   setOpeningStock: (data: any) => Promise<void>;
   setOpeningBalance: (data: any) => Promise<void>;
   transferStock: (data: any) => Promise<any>;
+  fetchStockChecks: () => Promise<StockCheckSession[]>;
+  createStockCheckSession: (data: { warehouse_id: 'wh_main' | 'wh_shop'; product_ids?: string[]; notes?: string }) => Promise<StockCheckSession>;
+  updateStockCheckSession: (id: string, data: { counts?: { product_id: string; counted_qty: number | null; reason?: string }[]; notes?: string }) => Promise<StockCheckSession>;
+  finalizeStockCheckSession: (id: string) => Promise<StockCheckSession>;
+  cancelStockCheckSession: (id: string) => Promise<StockCheckSession>;
   packOrder: (orderId: string, options?: { package_weight_grams?: number; box_size?: string; qa_notes?: string }) => Promise<Order>;
   // Packing \u2192 Steadfast booking \u2192 thermal label \u2192 verify \u2192 dispatch workflow
   bookCourier: (orderId: string, trackingCode?: string, actualCharge?: number) => Promise<Order>;
+  retryCourierBooking: (orderId: string) => Promise<Order>;
+  retryAllCourierBookings: () => Promise<{ succeeded: number; failed: number; errors: string[]; queue: CourierRetryEntry[] }>;
+  manualBookCourier: (
+    orderId: string,
+    payload: {
+      consignment_id: string;
+      tracking_code: string;
+      actual_charge?: number;
+      notes?: string;
+    }
+  ) => Promise<Order>;
   recordLabelPrinted: (orderId: string) => Promise<Order>;
   verifyTrackingBarcode: (orderId: string, scannedBarcode: string) => Promise<Order>;
   dispatchOrder: (orderId: string) => Promise<Order>;
@@ -223,6 +256,26 @@ export interface AppContextType {
   updatePurchaseOrderStatus: (id: string, status: string) => Promise<PurchaseOrder>;
   receivePurchaseOrderItems: (id: string, data: any) => Promise<PurchaseOrder>;
   createPurchaseReturn: (data: any) => Promise<PurchaseReturn>;
+  fetchMembershipDashboard: () => Promise<MembershipDashboardResponse | null>;
+  enrollCustomerMembership: (data: {
+    customer_id?: string;
+    name?: string;
+    phone?: string;
+    birthday_month?: number;
+    notes?: string;
+    welcome_bonus_points?: number;
+  }) => Promise<Customer>;
+  updateMemberProfile: (
+    customerId: string,
+    data: { birthday_month?: number | null; membership_notes?: string; membership_enrolled?: boolean }
+  ) => Promise<Customer>;
+  adjustMemberPoints: (data: {
+    customer_id: string;
+    points_delta: number;
+    type?: 'bonus' | 'adjust' | 'expire';
+    note: string;
+  }) => Promise<MembershipPointTransaction>;
+  updateMembershipSettings: (data: Partial<MembershipSettings>) => Promise<MembershipSettings>;
   updateSettings: (data: Partial<CompanySettings>) => Promise<void>;
   createPackagingMaterial: (data: any) => Promise<PackagingMaterial>;
   updatePackagingMaterial: (id: string, data: any, actor_id?: string, actor_name?: string) => Promise<void>;
@@ -271,6 +324,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [courierBookings, setCourierBookings] = useState<CourierBooking[]>([]);
+  const [courierRetryQueue, setCourierRetryQueue] = useState<CourierRetryEntry[]>([]);
   const [reconciliationSummary, setReconciliationSummary] = useState<ReconciliationSummary | null>(null);
   const [courierWebhookLogs, setCourierWebhookLogs] = useState<CourierWebhookLog[]>([]);
   const [courierApiConfig, setCourierApiConfig] = useState<CourierApiConfig | null>(null);
@@ -305,6 +359,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [stockChecks, setStockChecks] = useState<StockCheckSession[]>([]);
+  const [membershipDashboard, setMembershipDashboard] = useState<MembershipDashboardResponse | null>(null);
   const [packagingMaterials, setPackagingMaterials] = useState<PackagingMaterial[]>([]);
   const [packagingMovements, setPackagingMovements] = useState<PackagingStockMovement[]>([]);
   const [cashierClosings, setCashierClosings] = useState<CashierDailyClosing[]>([]);
@@ -385,6 +441,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
+  const prevActivePathRef = useRef<string>(activePath);
+  useEffect(() => {
+    const prev = prevActivePathRef.current;
+    prevActivePathRef.current = activePath;
+    if (activePath.startsWith('/packing') && !prev.startsWith('/packing')) {
+      setSidebarOpen(false);
+    }
+  }, [activePath, setSidebarOpen]);
+
   const getAuthHeaders = useCallback((): Record<string, string> => {
     const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
     const headers: Record<string, string> = {};
@@ -461,6 +526,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         manAdjRes,
         walkInDraftsRes,
         messengerDraftsRes,
+        retryQueueRes,
+        stockChecksRes,
+        membershipRes,
       ] = await Promise.all([
         safeFetch('/api/products'),
         safeFetch('/api/orders'),
@@ -506,6 +574,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         safeFetch('/api/accounting/manual-adjustments'),
         safeFetch('/api/pos/drafts'),
         safeFetch('/api/orders/messenger-drafts'),
+        safeFetch('/api/courier/retry-queue'),
+        safeFetch('/api/inventory/stock-checks'),
+        safeFetch('/api/membership'),
       ]);
 
       setProducts(Array.isArray(prodsRes) ? prodsRes : []);
@@ -560,6 +631,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setManualAdjustments(Array.isArray(manAdjRes) ? manAdjRes : []);
       setWalkInDrafts(Array.isArray(walkInDraftsRes) ? walkInDraftsRes : []);
       setMessengerDrafts(Array.isArray(messengerDraftsRes) ? messengerDraftsRes : []);
+      setCourierRetryQueue(Array.isArray(retryQueueRes) ? retryQueueRes : []);
+      setStockChecks(Array.isArray(stockChecksRes) ? stockChecksRes : []);
+      setMembershipDashboard(membershipRes && !membershipRes.error ? membershipRes : null);
     } catch (err) {
       console.error('Failed to fetch app data:', err);
     } finally {
@@ -684,7 +758,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const parsed = JSON.parse(event.data);
             if (parsed.type === 'order_created') {
-              sound.playNewOrderAlert();
+              if (parsed.data?.fulfillment_method === 'instant_delivery') {
+                sound.playInstantOrderAlert();
+              } else {
+                sound.playNewOrderAlert();
+              }
               fetchAllData();
             } else if (
               parsed.type === 'order_updated' ||
@@ -695,7 +773,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               parsed.type === 'order_dispatched' ||
               parsed.type === 'price_updated' ||
               parsed.type === 'walkin_draft_updated' ||
-              parsed.type === 'messenger_draft_updated'
+              parsed.type === 'messenger_draft_updated' ||
+              parsed.type === 'membership_updated'
             ) {
               // Refresh so orders, badges, holds, and verification state stay current without extra sound alerts.
               fetchAllData();
@@ -763,6 +842,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const created = await parseJsonResponse<Order>(res, 'Failed to create order');
     await fetchAllData();
     return created;
+  };
+
+  const checkDuplicateOrders = async (payload: {
+    customer_phone?: string;
+    items?: { product_id: string; quantity?: number }[];
+    parcel_id?: string;
+    exclude_order_id?: string;
+    window_hours?: number;
+  }): Promise<DuplicateOrderMatch[]> => {
+    const res = await authFetch('/api/orders/check-duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonResponse<{ matches: DuplicateOrderMatch[] }>(
+      res,
+      'Failed to check duplicate orders'
+    );
+    return Array.isArray(data?.matches) ? data.matches : [];
+  };
+
+  const acknowledgeInstantOrder = async (orderId: string): Promise<Order> => {
+    const res = await authFetch(`/api/orders/${orderId}/acknowledge-instant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const updated = await parseJsonResponse<Order>(res, 'Failed to acknowledge instant order');
+    await fetchAllData();
+    return updated;
   };
 
   const editOrder = async (orderId: string, data: any): Promise<Order> => {
@@ -1059,6 +1167,133 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return result;
   };
 
+  const fetchStockChecks = async (): Promise<StockCheckSession[]> => {
+    const res = await authFetch('/api/inventory/stock-checks');
+    const result = await parseJsonResponse(res, 'Failed to load stock checks');
+    const list = Array.isArray(result) ? result : [];
+    setStockChecks(list);
+    return list;
+  };
+
+  const createStockCheckSession = async (data: {
+    warehouse_id: 'wh_main' | 'wh_shop';
+    product_ids?: string[];
+    notes?: string;
+  }): Promise<StockCheckSession> => {
+    const res = await authFetch('/api/inventory/stock-checks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const created = await parseJsonResponse(res, 'Failed to create stock check session');
+    await fetchAllData();
+    return created;
+  };
+
+  const updateStockCheckSession = async (
+    id: string,
+    data: { counts?: { product_id: string; counted_qty: number | null; reason?: string }[]; notes?: string }
+  ): Promise<StockCheckSession> => {
+    const res = await authFetch(`/api/inventory/stock-checks/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const updated = await parseJsonResponse(res, 'Failed to save stock check progress');
+    await fetchAllData();
+    return updated;
+  };
+
+  const finalizeStockCheckSession = async (id: string): Promise<StockCheckSession> => {
+    const res = await authFetch(`/api/inventory/stock-checks/${id}/finalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const finalized = await parseJsonResponse(res, 'Failed to finalize stock check');
+    await fetchAllData();
+    return finalized;
+  };
+
+  const cancelStockCheckSession = async (id: string): Promise<StockCheckSession> => {
+    const res = await authFetch(`/api/inventory/stock-checks/${id}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const cancelled = await parseJsonResponse(res, 'Failed to cancel stock check');
+    await fetchAllData();
+    return cancelled;
+  };
+
+  const fetchMembershipDashboard = async (): Promise<MembershipDashboardResponse | null> => {
+    const res = await authFetch('/api/membership');
+    const data = await parseJsonResponse(res, 'Failed to load membership data');
+    setMembershipDashboard(data);
+    return data;
+  };
+
+  const enrollCustomerMembership = async (data: {
+    customer_id?: string;
+    name?: string;
+    phone?: string;
+    birthday_month?: number;
+    notes?: string;
+    welcome_bonus_points?: number;
+  }): Promise<Customer> => {
+    const res = await authFetch('/api/membership/enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const enrolled = await parseJsonResponse(res, 'Failed to enroll member');
+    await fetchAllData();
+    return enrolled;
+  };
+
+  const updateMemberProfile = async (
+    customerId: string,
+    data: { birthday_month?: number | null; membership_notes?: string; membership_enrolled?: boolean }
+  ): Promise<Customer> => {
+    const res = await authFetch(`/api/membership/members/${customerId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const updated = await parseJsonResponse(res, 'Failed to update member profile');
+    await fetchAllData();
+    return updated;
+  };
+
+  const adjustMemberPoints = async (data: {
+    customer_id: string;
+    points_delta: number;
+    type?: 'bonus' | 'adjust' | 'expire';
+    note: string;
+  }): Promise<MembershipPointTransaction> => {
+    const res = await authFetch('/api/membership/points/adjust', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const tx = await parseJsonResponse(res, 'Failed to adjust member points');
+    await fetchAllData();
+    return tx;
+  };
+
+  const updateMembershipSettings = async (
+    data: Partial<MembershipSettings>
+  ): Promise<MembershipSettings> => {
+    const res = await authFetch('/api/membership/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const updated = await parseJsonResponse(res, 'Failed to update membership settings');
+    await fetchAllData();
+    return updated;
+  };
+
   const packOrder = async (
     orderId: string,
     options?: { package_weight_grams?: number; box_size?: string; qa_notes?: string }
@@ -1097,8 +1332,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to book order with Steadfast');
+      const err = await res.json().catch(() => ({}));
+      if (err?.retry_queued) {
+        await fetchAllData();
+      }
+      throw new Error(err?.error || 'Failed to book order with Steadfast');
+    }
+    const result = await res.json();
+    await fetchAllData();
+    return result;
+  };
+
+  const retryCourierBooking = async (orderId: string): Promise<Order> => {
+    const res = await authFetch(`/api/orders/${orderId}/retry-courier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      await fetchAllData();
+      throw new Error(err?.error || 'Steadfast retry failed');
+    }
+    const result = await res.json();
+    await fetchAllData();
+    return result;
+  };
+
+  const retryAllCourierBookings = async (): Promise<{ succeeded: number; failed: number; errors: string[]; queue: CourierRetryEntry[] }> => {
+    const res = await authFetch('/api/courier/retry-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      await fetchAllData();
+      throw new Error(err?.error || 'Failed to retry queued bookings');
+    }
+    const result = await res.json();
+    await fetchAllData();
+    return result;
+  };
+
+  const manualBookCourier = async (
+    orderId: string,
+    payload: {
+      consignment_id: string;
+      tracking_code: string;
+      actual_charge?: number;
+      notes?: string;
+    }
+  ): Promise<Order> => {
+    const res = await authFetch(`/api/orders/${orderId}/manual-courier`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || 'Failed to save manual Steadfast tracking');
     }
     const result = await res.json();
     await fetchAllData();
@@ -2727,6 +3020,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditLogs,
         settings,
         warehouses,
+        stockChecks,
+        membershipDashboard,
         users,
         packagingMaterials,
         packagingMovements,
@@ -2743,6 +3038,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSidebarOpen,
         toggleSidebar,
         createOrder,
+        checkDuplicateOrders,
+        acknowledgeInstantOrder,
         editOrder,
         movePreOrderToToday,
         bulkMovePreOrdersToToday,
@@ -2764,8 +3061,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOpeningStock,
         setOpeningBalance,
         transferStock,
+        fetchStockChecks,
+        createStockCheckSession,
+        updateStockCheckSession,
+        finalizeStockCheckSession,
+        cancelStockCheckSession,
+        fetchMembershipDashboard,
+        enrollCustomerMembership,
+        updateMemberProfile,
+        adjustMemberPoints,
+        updateMembershipSettings,
         packOrder,
         bookCourier,
+        courierRetryQueue,
+        retryCourierBooking,
+        retryAllCourierBookings,
+        manualBookCourier,
         recordLabelPrinted,
         verifyTrackingBarcode,
         dispatchOrder,

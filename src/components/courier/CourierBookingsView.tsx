@@ -32,14 +32,16 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { useAuth } from "../../context/AuthContext";
-import { CourierBooking, CourierBookingStatus, CourierWebhookLog } from "../../types";
+import { CourierBooking, CourierBookingStatus, CourierWebhookLog, CourierRetryEntry } from "../../types";
 import { PageHeader } from "../common/PageHeader";
 import { Modal } from "../common/Modal";
 import { CourierSettlementBatchesTab } from "./CourierSettlementBatchesTab";
 
 export const CourierBookingsView: React.FC = () => {
   const {
+    orders,
     courierBookings,
+    courierRetryQueue,
     reconciliationSummary,
     courierWebhookLogs,
     courierApiConfig,
@@ -47,6 +49,9 @@ export const CourierBookingsView: React.FC = () => {
     reconcileCourierPayout,
     calculateCourierCharge,
     syncAllCourierBookings,
+    retryCourierBooking,
+    retryAllCourierBookings,
+    manualBookCourier,
     simulateCourierWebhook,
     updateCourierApiConfig,
     testCourierApiConnection,
@@ -75,6 +80,18 @@ export const CourierBookingsView: React.FC = () => {
   const [manualChargeNotes, setManualChargeNotes] = useState<string>("");
   const [isSavingManualCharge, setIsSavingManualCharge] = useState(false);
   const [isResolvingConflict, setIsResolvingConflict] = useState(false);
+
+  // Outage Retry Queue & Manual Portal Tracking Entry State
+  const [isRetryingAllQueue, setIsRetryingAllQueue] = useState(false);
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
+  const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
+  const [manualPortalEntry, setManualPortalEntry] = useState<CourierRetryEntry | null>(null);
+  const [portalCid, setPortalCid] = useState("");
+  const [portalTracking, setPortalTracking] = useState("");
+  const [portalCharge, setPortalCharge] = useState("");
+  const [portalNotes, setPortalNotes] = useState("");
+  const [isSavingPortal, setIsSavingPortal] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
 
   // Webhook Simulator State
   const [isSimulatorModalOpen, setIsSimulatorModalOpen] = useState(false);
@@ -509,35 +526,130 @@ Updated: ${res.updated_count} status changes`);
             </div>
           </div>
 
-          {/* Attention Banners: Conflicts or Pending Actual Charges */}
-          {(conflictCount > 0 || pendingActualCount > 0) && (
-            <div className="flex flex-col sm:flex-row gap-2">
-              {conflictCount > 0 && (
-                <div className="flex-1 p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>{conflictCount} Steadfast API Charge Conflict(s) require review.</span>
+          {/* Attention Banners: Conflicts, Pending Actual Charges, or Steadfast Outage Queue */}
+          {(conflictCount > 0 || pendingActualCount > 0 || courierRetryQueue.length > 0) && (
+            <div className="space-y-2">
+              {courierRetryQueue.length > 0 && (
+                <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_8%,var(--surface))] border border-[color-mix(in_srgb,var(--status-red)_32%,transparent)] rounded-xl space-y-2.5 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[var(--status-red)] font-bold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>Steadfast Outage / Failed Queue ({courierRetryQueue.length})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {retryFeedback && (
+                        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                          {retryFeedback}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isRetryingAllQueue}
+                        onClick={async () => {
+                          setIsRetryingAllQueue(true);
+                          setRetryFeedback(null);
+                          try {
+                            const res = await retryAllCourierBookings();
+                            setRetryFeedback(`Retried: ${res.succeeded} succeeded, ${res.failed} failed`);
+                          } catch (err: any) {
+                            setRetryFeedback(err.message || "Retry failed");
+                          } finally {
+                            setIsRetryingAllQueue(false);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[11px] font-bold hover:opacity-90 cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isRetryingAllQueue ? "animate-spin" : ""}`} />
+                        <span>{isRetryingAllQueue ? "Retrying..." : "Retry All"}</span>
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    onClick={() => setChargeFilter("conflict")}
-                    className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
-                  >
-                    View Conflicts
-                  </button>
+                  <div className="divide-y divide-[var(--border)] bg-[var(--surface)] rounded-lg border border-[var(--border)]">
+                    {courierRetryQueue.map((entry) => {
+                      const ord = orders.find((o) => o.id === entry.order_id);
+                      const busy = retryingOrderId === entry.order_id;
+                      return (
+                        <div key={entry.id} className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--text)] font-num">
+                              {entry.invoice_number} {ord ? `· ${ord.customer_name}` : ""}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              Attempts: {entry.attempt_count} · {entry.last_error}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setRetryingOrderId(entry.order_id);
+                                setRetryFeedback(null);
+                                try {
+                                  const updated = await retryCourierBooking(entry.order_id);
+                                  setRetryFeedback(`${entry.invoice_number} booked (${updated.courier_tracking_code}).`);
+                                } catch (err: any) {
+                                  setRetryFeedback(`${entry.invoice_number}: ${err.message || "Retry failed"}`);
+                                } finally {
+                                  setRetryingOrderId(null);
+                                }
+                              }}
+                              className="px-2 py-1 rounded bg-[var(--status-amber)] text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                            >
+                              {busy ? "Retrying..." : "Retry"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualPortalEntry(entry);
+                                setPortalCid("");
+                                setPortalTracking("");
+                                setPortalCharge(ord?.delivery_charge ? String(ord.delivery_charge) : "");
+                                setPortalNotes("");
+                                setPortalError(null);
+                              }}
+                              className="px-2 py-1 rounded bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text)] text-[11px] font-semibold hover:bg-[var(--surface-hover)] cursor-pointer"
+                            >
+                              Manual Entry
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
-              {pendingActualCount > 0 && (
-                <div className="flex-1 p-2.5 bg-blue-500/10 border border-blue-500/30 rounded-xl flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2 text-blue-700 dark:text-blue-400 font-semibold">
-                    <Clock className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span>{pendingActualCount} shipment(s) have pending actual charges (estimates not used for accounting).</span>
-                  </div>
-                  <button
-                    onClick={() => setChargeFilter("pending")}
-                    className="px-2 py-0.5 text-[10px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
-                  >
-                    View Pending
-                  </button>
+
+              {(conflictCount > 0 || pendingActualCount > 0) && (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  {conflictCount > 0 && (
+                    <div className="flex-1 p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>{conflictCount} Steadfast API Charge Conflict(s) require review.</span>
+                      </div>
+                      <button
+                        onClick={() => setChargeFilter("conflict")}
+                        className="px-2 py-0.5 text-[10px] font-bold rounded bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+                      >
+                        View Conflicts
+                      </button>
+                    </div>
+                  )}
+                  {pendingActualCount > 0 && (
+                    <div className="flex-1 p-2.5 bg-blue-500/10 border border-blue-500/30 rounded-xl flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2 text-blue-700 dark:text-blue-400 font-semibold">
+                        <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span>{pendingActualCount} shipment(s) have pending actual charges (estimates not used for accounting).</span>
+                      </div>
+                      <button
+                        onClick={() => setChargeFilter("pending")}
+                        className="px-2 py-0.5 text-[10px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                      >
+                        View Pending
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1640,6 +1752,119 @@ Updated: ${res.updated_count} status changes`);
                 <div className="text-[11px] text-[var(--text-secondary)]">Zone: <span className="font-semibold capitalize">{calcResult.zone.replace("_", " ")}</span></div>
               </div>
             )}
+          </form>
+        </Modal>
+      )}
+
+      {/* Manual Portal Tracking Entry Modal (Outage Fallback) */}
+      {manualPortalEntry && (
+        <Modal
+          open={Boolean(manualPortalEntry)}
+          onClose={() => setManualPortalEntry(null)}
+          size="md"
+          title={`Manual Steadfast Portal Tracking: ${manualPortalEntry.invoice_number}`}
+          subtitle="Record tracking booked manually on Steadfast portal during API downtime."
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!portalCid.trim() || !portalTracking.trim()) {
+                setPortalError("Both Consignment ID and Tracking Code are required.");
+                return;
+              }
+              setIsSavingPortal(true);
+              setPortalError(null);
+              try {
+                const updated = await manualBookCourier(manualPortalEntry.order_id, {
+                  consignment_id: portalCid.trim(),
+                  tracking_code: portalTracking.trim(),
+                  actual_charge: portalCharge.trim() ? Number(portalCharge) : undefined,
+                  notes: portalNotes.trim() || undefined,
+                });
+                setRetryFeedback(`Saved manual tracking (${updated.courier_tracking_code}) for ${manualPortalEntry.invoice_number}.`);
+                setManualPortalEntry(null);
+              } catch (err: any) {
+                setPortalError(err.message || "Failed to save manual portal booking");
+              } finally {
+                setIsSavingPortal(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            {portalError && (
+              <div className="p-2.5 rounded-lg bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] text-[var(--status-red)] font-semibold">
+                {portalError}
+              </div>
+            )}
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                Tracking Code *
+              </label>
+              <input
+                type="text"
+                value={portalTracking}
+                onChange={(e) => setPortalTracking(e.target.value)}
+                placeholder="e.g. SF-PORTAL-12345"
+                className="erp-input w-full font-num font-bold"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                  Consignment ID *
+                </label>
+                <input
+                  type="text"
+                  value={portalCid}
+                  onChange={(e) => setPortalCid(e.target.value)}
+                  placeholder="e.g. 10442290"
+                  className="erp-input w-full font-num"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                  Carrier Charge (BDT, optional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={portalCharge}
+                  onChange={(e) => setPortalCharge(e.target.value)}
+                  className="erp-input w-full font-num"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                Notes
+              </label>
+              <input
+                type="text"
+                value={portalNotes}
+                onChange={(e) => setPortalNotes(e.target.value)}
+                placeholder="Booked manually via portal"
+                className="erp-input w-full"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => setManualPortalEntry(null)}
+                className="erp-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingPortal}
+                className="erp-btn-primary"
+              >
+                {isSavingPortal ? "Saving..." : "Save Portal Tracking"}
+              </button>
+            </div>
           </form>
         </Modal>
       )}

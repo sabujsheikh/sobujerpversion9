@@ -331,6 +331,74 @@ export interface Customer {
   city?: string;
   last_order_date?: string;
   is_anonymous?: boolean;
+  // Outlet Membership (Mirage Scent Club)
+  membership_enrolled?: boolean;
+  membership_tier?: MembershipTierKey;
+  membership_number?: string;
+  membership_joined_at?: string;
+  membership_points?: number;
+  membership_lifetime_points?: number;
+  membership_qualifying_spend?: number;
+  membership_qualifying_orders?: number;
+  membership_birthday_month?: number;
+  membership_last_activity_at?: string;
+  membership_notes?: string;
+}
+
+export type MembershipTierKey = 'silver' | 'gold' | 'platinum';
+
+export interface MembershipSettings {
+  enabled: boolean;
+  gold_spend_threshold: number;
+  gold_orders_threshold: number;
+  platinum_spend_threshold: number;
+  silver_earn_rate: number; // points per ৳100
+  gold_earn_rate: number;
+  platinum_earn_rate: number;
+  gold_discount_percent: number;
+  platinum_discount_percent: number;
+  min_redeem_points: number;
+  max_redeem_bill_percent: number;
+  points_expiry_months: number;
+  silver_birthday_voucher: number;
+  gold_birthday_voucher: number;
+  platinum_birthday_voucher: number;
+}
+
+export type MembershipPointTransactionType = 'earn' | 'redeem' | 'bonus' | 'adjust' | 'reverse' | 'expire';
+
+export interface MembershipPointTransaction {
+  id: string;
+  customer_id: string;
+  customer_name: string;
+  customer_phone: string;
+  type: MembershipPointTransactionType;
+  points_delta: number;
+  balance_after: number;
+  order_id?: string;
+  invoice_number?: string;
+  note: string;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface MembershipDashboardSummary {
+  total_members: number;
+  silver_count: number;
+  gold_count: number;
+  platinum_count: number;
+  total_active_points: number;
+  total_points_value_bdt: number;
+  member_revenue_total: number;
+  repeat_members_count: number;
+}
+
+export interface MembershipDashboardResponse {
+  summary: MembershipDashboardSummary;
+  settings: MembershipSettings;
+  members: Customer[];
+  recent_transactions: MembershipPointTransaction[];
 }
 
 export type OrderType = 'direct_sale' | 'merchant_fulfillment';
@@ -482,6 +550,23 @@ export interface Order {
   accounts_note_by_id?: string;
   accounts_note_by_name?: string;
   accounts_note_at?: string;
+  instant_acknowledged_at?: string;
+  instant_acknowledged_by?: string;
+  instant_acknowledged_by_name?: string;
+  repack_required?: boolean;
+  repack_reason?: string;
+  repacked_at?: string;
+  membership_discount_amount?: number;
+  membership_points_earned?: number;
+  membership_points_redeemed?: number;
+  membership_tier_at_sale?: MembershipTierKey;
+  edit_diff_summary?: string[];
+  courier_rebook_required?: boolean;
+  previous_consignment_id?: string;
+  previous_tracking_code?: string;
+  courier_booking_state?: 'none' | 'booked' | 'retry_queued' | 'manual_booked' | 'rebook_required';
+  courier_last_error?: string;
+  fulfillment_warehouse_id?: 'wh_main' | 'wh_shop';
   transaction_date?: string;
   entry_timestamp?: string;
   delivery_date?: string;
@@ -489,6 +574,73 @@ export interface Order {
   created_by_name: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface DuplicateOrderMatch {
+  order_id: string;
+  invoice_number: string;
+  customer_name: string;
+  customer_phone: string;
+  delivery_address_text?: string;
+  parcel_id?: string;
+  status: OrderStatus;
+  channel: OrderChannel;
+  total: number;
+  created_at: string;
+  items_summary: string;
+  match_reasons: string[];
+  exact_item_overlap: boolean;
+}
+
+export interface CourierRetryEntry {
+  id: string;
+  order_id: string;
+  invoice_number: string;
+  customer_name: string;
+  customer_phone: string;
+  total: number;
+  attempt_count: number;
+  last_attempt_at: string;
+  last_error: string;
+  status: 'queued' | 'resolved' | 'manual';
+  created_by?: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at: string;
+  resolved_at?: string;
+  resolved_by?: string;
+}
+
+export interface StockCheckItem {
+  product_id: string;
+  sku: string;
+  barcode: string;
+  product_name: string;
+  system_on_hand: number;
+  system_reserved: number;
+  counted_qty: number | null;
+  variance: number;
+  unit_cost: number;
+  variance_value: number;
+  reason?: string;
+}
+
+export interface StockCheckSession {
+  id: string;
+  check_number: string;
+  warehouse_id: 'wh_main' | 'wh_shop';
+  warehouse_name: string;
+  status: 'draft' | 'completed' | 'cancelled';
+  notes?: string;
+  items: StockCheckItem[];
+  total_variance_units: number;
+  total_variance_value: number;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  completed_by?: string;
+  completed_by_name?: string;
+  completed_at?: string;
 }
 
 export type PaymentAccountType = 'cash' | 'petty_cash' | 'bank' | 'bkash' | 'nagad' | 'rocket' | 'upay' | 'other';
@@ -766,6 +918,7 @@ export interface CompanySettings {
   invoice_note_prepaid?: string; // Default Prepaid invoice note template
   max_testers_per_order?: number; // Default 5 free testers per order
   pos_draft_hold_minutes?: number; // Default 45 minutes draft stock hold timeout
+  duplicate_order_window_hours?: number; // Default 48 hours duplicate order warning window
   // How long a recently-changed selling price row stays highlighted, in hours.
   // Controls the Products-table row tint (Point 3.3). Default 48 (2 days).
   price_highlight_duration_hours?: number;
@@ -775,6 +928,7 @@ export interface CompanySettings {
   courier_base_url?: string;
   steadfast_api_key?: string;
   steadfast_secret_key?: string;
+  membership?: MembershipSettings;
 }
 
 export type WalkInDraftStatus = 'draft' | 'sent' | 'completed' | 'cancelled' | 'expired';
@@ -821,6 +975,8 @@ export interface WalkInDraft {
   bank_account?: 'acc_bank' | 'acc_bank_personal';
   split_rows?: { method: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card'; amount: number }[];
   transaction_ref?: string;
+  membership_apply_tier_discount?: boolean;
+  membership_points_to_redeem?: number;
   created_by: string;
   created_by_name: string;
   hold_minutes: number;
@@ -2808,6 +2964,10 @@ export interface StockReportItem {
   category_id?: string;
   category_name?: string;
   location: string;
+  store_on_hand?: number;
+  store_available?: number;
+  outlet_on_hand?: number;
+  outlet_available?: number;
   selling_price: number;
   avg_cost: number;
   current_stock: number;

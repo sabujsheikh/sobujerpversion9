@@ -2790,6 +2790,18 @@ complete:
   automatic default selection from payment state.
 - No Mirage customer invoice for Merchant Fulfillment; Merchant Sticker only.
 
+### 42.3b Implemented updates & active decision gate (2026-12-04)
+
+Verified complete in codebase and test suite (`npm run lint`, 24 test files / 103 tests):
+- **Duplicate Order Detection**: `/api/orders/check-duplicate` with configurable hour window in Settings, surfaced in Messenger Parser and Walk-in POS.
+- **Packing UX & Instant Delivery**: Automatic sidebar collapse on `/packing` until manual menu toggle; repeating audio alert + top-pinned highlight for unacknowledged instant delivery (Pathao 1-hr) orders.
+- **Post-Packing Edit & Steadfast Outage Backup**: `editOrder()` supports `'packed'` orders atomically (restoring packed `on_hand`, re-reserving updated items, setting `repack_required` and `courier_rebook_required`, cancelling stale `BK-*` consignment); live Steadfast API outages throw `CourierApiUnavailableError` without fabricating tracking IDs and enqueue into Retry Queue alongside Manual Portal Tracking Entry and Address Sticker fallback.
+- **Weekly Stock Check & Dual-Location Visibility**: `/inventory/stock-check` physical cycle count sessions (`wh_main` / `wh_shop`) with barcode `+1` counting, reserved-quantity guard, `'ADJUSTMENT'` stock movements, balanced GL variance journals, and explicit Main Store vs Outlet columns in Stock Report and Products list.
+
+Gated pending explicit owner confirmation before modification:
+1. Online order deduction warehouse switch (currently `wh_shop` Showroom vs `wh_main` Main Store) and primary stock holding location.
+2. Phase 5 website integration & HMAC webhook sync (deferred until server persistence strategy beyond in-memory + `data/mirage-erp-state.json` is approved).
+
 ### 42.4 Stabilization rule
 
 Future work should be incremental. A new task may be small, but a feature is not considered

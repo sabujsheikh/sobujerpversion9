@@ -1944,7 +1944,7 @@ export const OrdersList: React.FC<{
                   <span>Cancel Order</span>
                 </button>
               )}
-              {selectedOrder.status === 'confirmed' && can('create_edit_orders') && (
+              {(selectedOrder.status === 'confirmed' || selectedOrder.status === 'packed') && can('create_edit_orders') && (
                 <button
                   type="button"
                   onClick={() => {

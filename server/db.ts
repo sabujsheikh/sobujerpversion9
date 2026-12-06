@@ -128,7 +128,33 @@ import {
   MessengerOrderDraft,
   MessengerDraftItem,
   FulfillmentMethod,
+  DuplicateOrderMatch,
+  CourierRetryEntry,
+  StockCheckItem,
+  StockCheckSession,
+  MembershipTierKey,
+  MembershipSettings,
+  MembershipPointTransaction,
+  MembershipDashboardResponse,
 } from '../src/types';
+
+export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSettings = {
+  enabled: true,
+  gold_spend_threshold: 15000,
+  gold_orders_threshold: 3,
+  platinum_spend_threshold: 45000,
+  silver_earn_rate: 1,
+  gold_earn_rate: 1.5,
+  platinum_earn_rate: 2,
+  gold_discount_percent: 3,
+  platinum_discount_percent: 5,
+  min_redeem_points: 100,
+  max_redeem_bill_percent: 20,
+  points_expiry_months: 12,
+  silver_birthday_voucher: 250,
+  gold_birthday_voucher: 500,
+  platinum_birthday_voucher: 1000,
+};
 
 import * as packagingEngine from './packagingEngine';
 
@@ -333,6 +359,12 @@ export class MirageDB {
   public messengerDrafts: Map<string, MessengerOrderDraft> = new Map();
   private nextMessengerDraftSeq = 1;
   public courierBookings: Map<string, CourierBooking> = new Map(); // Key: booking id or order id
+  public courierRetryQueue: Map<string, CourierRetryEntry> = new Map();
+  public stockChecks: Map<string, StockCheckSession> = new Map();
+  private nextStockCheckSeq = 1001;
+  public membershipTransactions: MembershipPointTransaction[] = [];
+  private nextMemberSeq = 1003;
+  private nextMemberTxSeq = 101;
   public courierWebhookLogs: CourierWebhookLog[] = [];
   public courierApiConfig: CourierApiConfig = {
     provider: 'steadfast',
@@ -414,9 +446,11 @@ export class MirageDB {
     invoice_note_prepaid: 'Prepaid Order: Payment already verified in full. No payment required at delivery. Thank you for shopping with Mirage Perfume.',
     max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
     pos_draft_hold_minutes: DEFAULT_POS_DRAFT_HOLD_MINUTES,
+    duplicate_order_window_hours: 48,
     courier_api_key: '',
     courier_secret_key: '',
     courier_base_url: process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1',
+    membership: { ...DEFAULT_MEMBERSHIP_SETTINGS },
   };
 
   private nextInvoiceNumber = 1001;
@@ -494,6 +528,8 @@ export class MirageDB {
         walkInDrafts: Array.from(this.walkInDrafts.entries()),
         messengerDrafts: Array.from(this.messengerDrafts.entries()),
         courierBookings: Array.from(this.courierBookings.entries()),
+        courierRetryQueue: Array.from(this.courierRetryQueue.entries()),
+        stockChecks: Array.from(this.stockChecks.entries()),
         suppliers: Array.from(this.suppliers.entries()),
         purchaseOrders: Array.from(this.purchaseOrders.entries()),
         purchaseReturns: Array.from(this.purchaseReturns.entries()),
@@ -540,6 +576,7 @@ export class MirageDB {
         notifications: this.notifications,
         batches: this.batches,
         damagedStock: this.damagedStock,
+        membershipTransactions: this.membershipTransactions,
       },
       objects: {
         courierApiConfig: this.courierApiConfig,
@@ -567,6 +604,9 @@ export class MirageDB {
         nextMovementId: this.nextMovementId,
         nextAuditId: this.nextAuditId,
         nextJournalId: this.nextJournalId,
+        nextStockCheckSeq: this.nextStockCheckSeq,
+        nextMemberSeq: this.nextMemberSeq,
+        nextMemberTxSeq: this.nextMemberTxSeq,
       },
     };
   }
@@ -595,6 +635,8 @@ export class MirageDB {
     restoreMap(this.walkInDrafts, m.walkInDrafts);
     restoreMap(this.messengerDrafts, m.messengerDrafts);
     restoreMap(this.courierBookings, m.courierBookings);
+    restoreMap(this.courierRetryQueue, m.courierRetryQueue);
+    restoreMap(this.stockChecks, m.stockChecks);
     restoreMap(this.suppliers, m.suppliers);
     restoreMap(this.purchaseOrders, m.purchaseOrders);
     restoreMap(this.purchaseReturns, m.purchaseReturns);
@@ -641,6 +683,7 @@ export class MirageDB {
     if (Array.isArray(a.notifications)) this.notifications = a.notifications;
     if (Array.isArray(a.batches)) this.batches = a.batches;
     if (Array.isArray(a.damagedStock)) this.damagedStock = a.damagedStock;
+    if (Array.isArray(a.membershipTransactions)) this.membershipTransactions = a.membershipTransactions;
 
     const o = parsed.objects || {};
     if (o.courierApiConfig && typeof o.courierApiConfig === 'object') {
@@ -658,6 +701,11 @@ export class MirageDB {
         ...o.settings,
         max_testers_per_order: o.settings.max_testers_per_order ?? DEFAULT_MAX_TESTERS_PER_ORDER,
         pos_draft_hold_minutes: o.settings.pos_draft_hold_minutes ?? DEFAULT_POS_DRAFT_HOLD_MINUTES,
+        duplicate_order_window_hours: o.settings.duplicate_order_window_hours ?? 48,
+        membership: {
+          ...DEFAULT_MEMBERSHIP_SETTINGS,
+          ...(o.settings.membership || {}),
+        },
       };
     }
 
@@ -683,6 +731,9 @@ export class MirageDB {
     this.nextMovementId = numOr(c.nextMovementId, this.nextMovementId);
     this.nextAuditId = numOr(c.nextAuditId, this.nextAuditId);
     this.nextJournalId = numOr(c.nextJournalId, this.nextJournalId);
+    this.nextStockCheckSeq = numOr(c.nextStockCheckSeq, this.nextStockCheckSeq);
+    this.nextMemberSeq = numOr(c.nextMemberSeq, this.nextMemberSeq);
+    this.nextMemberTxSeq = numOr(c.nextMemberTxSeq, this.nextMemberTxSeq);
 
     // Ensure invoice number counter never collides with existing orders
     let maxInvoiceSeq = 0;
@@ -1577,6 +1628,10 @@ export class MirageDB {
     business_date?: string;
     notes?: string;
     is_manual_entry?: boolean;
+    enroll_membership?: boolean;
+    apply_member_discount?: boolean;
+    redeem_points?: number;
+    birthday_month?: number;
     actor_id: string;
     actor_name: string;
     payment_info?: {
@@ -1732,11 +1787,96 @@ export class MirageDB {
     const invoiceNum = this.allocateInvoiceNumber();
     const orderBarcode = `MP-ORD-${invoiceNum.replace('INV-', '')}`;
 
-    const orderDiscount = (params.discount_amount || 0) + totalItemDiscount;
+    const baseOrderDiscount = (params.discount_amount || 0) + totalItemDiscount;
     const isInstantDelivery = params.fulfillment_method === 'instant_delivery';
     const isWalkIn = params.channel === 'walk-in';
     const defaultDelivery = isWalkIn || isInstantDelivery ? 0 : 70;
     const deliveryCharge = params.delivery_charge !== undefined ? params.delivery_charge : defaultDelivery;
+
+    // 4b. Mirage Scent Club Membership Perks (Tier Discount + Points Redemption)
+    const mSettings = this.getMembershipSettings();
+    const isMemberEligibleOrder =
+      mSettings.enabled &&
+      !customer.is_anonymous &&
+      customer.id !== ANON_WALKIN_CUSTOMER_ID &&
+      (params.sale_type || 'retail') !== 'wholesale' &&
+      orderType !== 'merchant_fulfillment';
+
+    if (params.enroll_membership && isMemberEligibleOrder && !customer.membership_enrolled) {
+      this.enrollCustomerMembershipInternal(customer, {
+        birthday_month: params.birthday_month,
+        actor_id: params.actor_id,
+        actor_name: params.actor_name,
+        skipPersist: true,
+      });
+    } else if (
+      params.birthday_month !== undefined &&
+      customer.membership_enrolled &&
+      params.birthday_month >= 1 &&
+      params.birthday_month <= 12
+    ) {
+      customer.membership_birthday_month = Math.floor(params.birthday_month);
+    }
+
+    let memberDiscountAmount = 0;
+    let pointsRedeemed = 0;
+    let tierAtSale: MembershipTierKey | undefined;
+
+    if (isMemberEligibleOrder && customer.membership_enrolled) {
+      tierAtSale = this.computeMembershipTier(
+        customer.membership_qualifying_spend ?? customer.total_spent ?? 0,
+        customer.membership_qualifying_orders ?? customer.completed_count ?? 0
+      );
+      customer.membership_tier = tierAtSale;
+
+      const afterManualDisc = Math.max(0, subtotal - baseOrderDiscount);
+      if (params.apply_member_discount) {
+        const tierPct =
+          tierAtSale === 'platinum'
+            ? mSettings.platinum_discount_percent
+            : tierAtSale === 'gold'
+            ? mSettings.gold_discount_percent
+            : 0;
+        if (tierPct > 0 && afterManualDisc > 0) {
+          memberDiscountAmount = Math.min(
+            afterManualDisc,
+            Math.round((afterManualDisc * tierPct) / 100)
+          );
+        }
+      }
+
+      const afterMemberDisc = Math.max(0, afterManualDisc - memberDiscountAmount);
+      if (params.redeem_points !== undefined && params.redeem_points > 0) {
+        const pts = Number(params.redeem_points);
+        if (!Number.isInteger(pts) || pts <= 0) {
+          throw new Error('Redeem points must be a positive whole number.');
+        }
+        if (pts < mSettings.min_redeem_points) {
+          throw new Error(
+            `Minimum ${mSettings.min_redeem_points} points required to redeem at checkout.`
+          );
+        }
+        const availPts = customer.membership_points || 0;
+        if (pts > availPts) {
+          throw new Error(
+            `Insufficient member points: ${customer.name} has ${availPts} pts available.`
+          );
+        }
+        const maxRedeemByBill = Math.floor(
+          (afterMemberDisc * mSettings.max_redeem_bill_percent) / 100
+        );
+        if (pts > maxRedeemByBill) {
+          throw new Error(
+            `Points redemption cannot exceed ${mSettings.max_redeem_bill_percent}% of the net merchandise bill (max ${maxRedeemByBill} pts).`
+          );
+        }
+        pointsRedeemed = pts;
+      }
+    } else if (params.redeem_points && params.redeem_points > 0) {
+      throw new Error('Only enrolled retail Scent Club members can redeem points.');
+    }
+
+    const orderDiscount = baseOrderDiscount + memberDiscountAmount + pointsRedeemed;
     const finalTotal = Math.max(0, subtotal - orderDiscount + deliveryCharge + extraFeeTotal);
 
     if (params.payment_info && params.payment_info.length > 0) {
@@ -1978,6 +2118,9 @@ export class MirageDB {
       rider_delivery_charge: isInstantDelivery ? Math.max(0, Number(params.rider_delivery_charge ?? params.delivery_charge ?? 0)) : undefined,
       discount_amount: orderDiscount,
       total: finalTotal,
+      membership_discount_amount: memberDiscountAmount > 0 ? memberDiscountAmount : undefined,
+      membership_points_redeemed: pointsRedeemed > 0 ? pointsRedeemed : undefined,
+      membership_tier_at_sale: tierAtSale,
       order_barcode: orderBarcode,
       payments,
       order_timing: params.order_timing || 'today',
@@ -2003,6 +2146,27 @@ export class MirageDB {
       if (isWalkIn || isDelivered) {
         customer.completed_count = (customer.completed_count || 0) + 1;
         customer.total_spent += finalTotal;
+      }
+
+      if (pointsRedeemed > 0) {
+        this.recordMemberPointsTx(customer, {
+          type: 'redeem',
+          points_delta: -pointsRedeemed,
+          order_id: order.id,
+          invoice_number: order.invoice_number,
+          note: `Redeemed ${pointsRedeemed} pts on ${order.invoice_number} (-\u09F3${pointsRedeemed})`,
+          actor_id: params.actor_id,
+          actor_name: params.actor_name,
+        });
+      }
+
+      if ((isWalkIn || isDelivered) && isMemberEligibleOrder && customer.membership_enrolled) {
+        this.awardMembershipPointsForCompletedOrder(
+          order,
+          customer,
+          params.actor_id,
+          params.actor_name
+        );
       }
     }
 
@@ -2043,6 +2207,123 @@ export class MirageDB {
     return order;
   }
 
+  public findDuplicateOrders(params: {
+    customer_phone?: string;
+    items?: { product_id: string; quantity?: number }[];
+    parcel_id?: string;
+    exclude_order_id?: string;
+    window_hours?: number;
+  }): DuplicateOrderMatch[] {
+    const rawPhone = String(params.customer_phone || '').trim();
+    const normPhone = rawPhone ? (isValidBdPhone(rawPhone) ? normalizeBdPhone(rawPhone) : this.normalizePhone(rawPhone)) : '';
+    const normParcel = String(params.parcel_id || '').trim().toUpperCase();
+
+    if (!normPhone && !normParcel) {
+      return [];
+    }
+
+    const windowHoursRaw = Number(params.window_hours ?? this.settings.duplicate_order_window_hours ?? 48);
+    const windowHours = Number.isFinite(windowHoursRaw) && windowHoursRaw > 0 ? windowHoursRaw : 48;
+    const cutoffMs = Date.now() - windowHours * 60 * 60 * 1000;
+
+    const candidateProductIds = new Set(
+      (params.items || [])
+        .map(it => it.product_id)
+        .filter((id): id is string => Boolean(id))
+    );
+
+    const matches: DuplicateOrderMatch[] = [];
+    for (const order of this.orders.values()) {
+      if (params.exclude_order_id && order.id === params.exclude_order_id) continue;
+      if (order.status === 'cancelled') continue;
+
+      const reasons: string[] = [];
+      let matchedParcel = false;
+      let matchedPhone = false;
+
+      if (normParcel && order.parcel_id && order.parcel_id.trim().toUpperCase() === normParcel) {
+        matchedParcel = true;
+        reasons.push(`Matching Merchant Parcel ID (${order.parcel_id})`);
+      }
+
+      if (normPhone && order.customer_phone) {
+        const orderNormPhone = isValidBdPhone(order.customer_phone)
+          ? normalizeBdPhone(order.customer_phone)
+          : this.normalizePhone(order.customer_phone);
+        if (orderNormPhone === normPhone) {
+          const createdMs = new Date(order.created_at).getTime();
+          if (Number.isFinite(createdMs) && createdMs >= cutoffMs) {
+            matchedPhone = true;
+            reasons.push(`Same phone within ${windowHours}h`);
+          }
+        }
+      }
+
+      if (!matchedParcel && !matchedPhone) continue;
+
+      const orderProductIds = new Set(order.items.map(i => i.product_id));
+      let exactItemOverlap = false;
+      if (candidateProductIds.size > 0 && orderProductIds.size > 0) {
+        for (const pid of candidateProductIds) {
+          if (orderProductIds.has(pid)) {
+            exactItemOverlap = true;
+            break;
+          }
+        }
+      }
+      if (exactItemOverlap) {
+        reasons.push('Overlapping product SKU(s)');
+      }
+
+      const itemsSummary = order.items
+        .map(it => `${it.product_name} × ${it.quantity}`)
+        .join(', ');
+
+      matches.push({
+        order_id: order.id,
+        invoice_number: order.invoice_number,
+        customer_name: order.customer_name,
+        customer_phone: order.customer_phone,
+        delivery_address_text: order.delivery_address_text,
+        channel: order.channel,
+        parcel_id: order.parcel_id,
+        status: order.status,
+        total: order.total,
+        created_at: order.created_at,
+        items_summary: itemsSummary,
+        match_reasons: reasons,
+        exact_item_overlap: exactItemOverlap,
+      });
+    }
+
+    matches.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return matches.slice(0, 10);
+  }
+
+  public acknowledgeInstantOrder(orderId: string, actorId: string, actorName: string): Order {
+    const order = this.orders.get(orderId);
+    if (!order) throw new Error('Order not found');
+    if (order.fulfillment_method !== 'instant_delivery') {
+      throw new Error('Only Instant Delivery orders require instant acknowledgment.');
+    }
+    if (!order.instant_acknowledged_at) {
+      order.instant_acknowledged_at = new Date().toISOString();
+      order.instant_acknowledged_by = actorId;
+      order.instant_acknowledged_by_name = actorName;
+      order.updated_at = new Date().toISOString();
+      this.logAudit(
+        actorId,
+        actorName,
+        'instant_order_acknowledged',
+        'order',
+        order.id,
+        `Instant Delivery order ${order.invoice_number} acknowledged by ${actorName}`
+      );
+      this.persistToDisk();
+    }
+    return order;
+  }
+
   // Atomic Order Editing (Section 35.1c)
   public editOrder(params: {
     order_id: string;
@@ -2071,9 +2352,14 @@ export class MirageDB {
     const order = this.orders.get(params.order_id);
     if (!order) throw new Error('Order not found');
 
-    if (order.status !== 'confirmed') {
-      throw new Error(`Order can no longer be edited \u2014 current status is "${order.status}". Editing is only permitted while status is CONFIRMED.`);
+    if (order.status !== 'confirmed' && order.status !== 'packed') {
+      throw new Error(`Order can no longer be edited \u2014 current status is "${order.status}". Editing is only permitted while status is CONFIRMED or PACKED.`);
     }
+
+    const wasPacked = order.status === 'packed';
+    const wasBooked = Boolean(order.courier_booked);
+    const oldConsignmentId = order.courier_consignment_id;
+    const oldTrackingCode = order.courier_tracking_code;
 
     const nextOrderType = params.order_type || order.order_type || 'direct_sale';
     const nextFulfillment = params.fulfillment_method || order.fulfillment_method;
@@ -2123,10 +2409,97 @@ export class MirageDB {
       : undefined;
 
     const shopFloorWh = 'wh_shop';
-    const oldOrderSnapshot = JSON.parse(JSON.stringify(order));
+    const oldOrderSnapshot: Order = JSON.parse(JSON.stringify(order));
 
-    // 1. If line items are being edited, apply Section 35.1c atomic reservation adjustments
-    if (params.items && params.items.length > 0) {
+    // 1. Atomic Inventory & Reservation handling:
+    //    - If order was PACKED, packed stock was already deducted from on_hand and its reservation was released.
+    //      Re-opening restores previously packed qty to on_hand and reserves the new item quantities atomically.
+    //    - If order was CONFIRMED, apply the net reservation delta directly.
+    if (wasPacked) {
+      const oldItemsSimple = order.items.map(i => ({ product_id: i.product_id, quantity: i.quantity }));
+      const newItemsSimple = (params.items && params.items.length > 0)
+        ? params.items.map(i => ({ product_id: i.product_id, quantity: i.quantity }))
+        : oldItemsSimple;
+      const oldExpanded = this.expandBundles(oldItemsSimple);
+      const newExpanded = this.expandBundles(newItemsSimple);
+
+      const oldQtyMap = new Map<string, number>();
+      for (const it of oldExpanded) {
+        oldQtyMap.set(it.product_id, (oldQtyMap.get(it.product_id) || 0) + it.quantity);
+      }
+
+      const newQtyMap = new Map<string, number>();
+      for (const it of newExpanded) {
+        newQtyMap.set(it.product_id, (newQtyMap.get(it.product_id) || 0) + it.quantity);
+      }
+
+      const allProductIds = Array.from(new Set([...oldQtyMap.keys(), ...newQtyMap.keys()])).sort();
+
+      // Atomic validation before mutating any inventory record
+      for (const prodId of allProductIds) {
+        const oldQty = oldQtyMap.get(prodId) || 0;
+        const newQty = newQtyMap.get(prodId) || 0;
+        const inv = this.inventory.get(this.invKey(prodId, shopFloorWh));
+        const currentOnHand = inv ? inv.on_hand : 0;
+        const currentReserved = inv ? inv.reserved : 0;
+        const postRestoreAvailable = (currentOnHand + oldQty) - currentReserved;
+        const prod = this.products.get(prodId);
+        const name = prod ? prod.display_name : prodId;
+        if (newQty > postRestoreAvailable) {
+          throw new Error(`Only ${Math.max(0, postRestoreAvailable)} unit(s) available for "${name}". Requested: ${newQty}`);
+        }
+      }
+
+      // Restore packed physical stock to on_hand and create fresh reservations for the re-opened order
+      for (const prodId of allProductIds) {
+        const oldQty = oldQtyMap.get(prodId) || 0;
+        const newQty = newQtyMap.get(prodId) || 0;
+        const invK = this.invKey(prodId, shopFloorWh);
+        let inv = this.inventory.get(invK);
+        if (!inv) {
+          inv = { product_id: prodId, warehouse_id: shopFloorWh, on_hand: 0, reserved: 0, avg_cost: 0 };
+          this.inventory.set(invK, inv);
+        }
+        const prod = this.products.get(prodId);
+
+        if (oldQty > 0) {
+          inv.on_hand += oldQty;
+          this.stockMovements.unshift({
+            id: `MOV-${Date.now()}-${this.nextMovementId++}`,
+            product_id: prodId,
+            product_name: prod?.display_name || 'Perfume SKU',
+            sku: prod?.sku || 'SKU',
+            warehouse_id: shopFloorWh,
+            warehouse_name: 'Shop Floor (Showroom)',
+            quantity_delta: oldQty,
+            movement_reason: 'ADJUSTMENT',
+            unit_cost: inv.avg_cost,
+            total_cost: oldQty * inv.avg_cost,
+            reference_id: order.invoice_number,
+            notes: `Restored packed stock when re-opening ${order.invoice_number} for edit`,
+            created_by: params.actor_id,
+            created_by_name: params.actor_name,
+            created_at: new Date().toISOString(),
+          });
+        }
+
+        if (newQty > 0) {
+          inv.reserved += newQty;
+          this.reservationEvents.push({
+            id: `RES-${Date.now()}-${this.reservationEvents.length + 1}`,
+            order_id: order.id,
+            product_id: prodId,
+            warehouse_id: shopFloorWh,
+            quantity: newQty,
+            type: 'RESERVE',
+            created_by: params.actor_id,
+            created_by_name: params.actor_name,
+            created_at: new Date().toISOString(),
+            notes: `Re-reserved stock on post-pack edit of ${order.invoice_number}`,
+          });
+        }
+      }
+    } else if (params.items && params.items.length > 0) {
       const oldItemsSimple = order.items.map(i => ({ product_id: i.product_id, quantity: i.quantity }));
       const oldExpanded = this.expandBundles(oldItemsSimple);
       const newExpanded = this.expandBundles(params.items);
@@ -2161,7 +2534,7 @@ export class MirageDB {
         }
       }
 
-      // All availability checks passed \u2014 apply delta to inventory reservations
+      // All availability checks passed — apply delta to inventory reservations
       for (const prodId of allProductIds) {
         const oldQty = oldQtyMap.get(prodId) || 0;
         const newQty = newQtyMap.get(prodId) || 0;
@@ -2175,7 +2548,7 @@ export class MirageDB {
             this.inventory.set(invK, inv);
           }
           inv.reserved = Math.max(0, inv.reserved + delta);
-          // Section 32.4/41 reservation ledger \u2014 record the net delta
+          // Section 32.4/41 reservation ledger — record the net delta
           this.reservationEvents.push({
             id: `RES-${Date.now()}-${this.reservationEvents.length + 1}`,
             order_id: order.id,
@@ -2190,6 +2563,9 @@ export class MirageDB {
           });
         }
       }
+    }
+
+    if (params.items && params.items.length > 0) {
 
       // Rebuild order items
       let subtotal = 0;
@@ -2292,16 +2668,92 @@ export class MirageDB {
       }
     }
 
+    const completedDirect = (order.payments || [])
+      .filter(p => p.status === 'completed' && p.method !== 'cod_pending')
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    order.paid_amount = completedDirect;
+    order.due_amount = Math.max(0, finalTotal - completedDirect);
+    if (order.courier_cod_amount !== undefined || order.fulfillment_method === 'steadfast') {
+      order.courier_cod_amount = order.due_amount;
+    }
+
+    if (wasPacked) {
+      const diffParts: string[] = [];
+      const oldById = new Map<string, OrderItem>();
+      oldOrderSnapshot.items.forEach(it => oldById.set(it.product_id, it));
+      const newById = new Map<string, OrderItem>();
+      order.items.forEach(it => newById.set(it.product_id, it));
+
+      for (const [pid, nIt] of newById.entries()) {
+        const oIt = oldById.get(pid);
+        if (!oIt) {
+          diffParts.push(`Added ${nIt.product_name} × ${nIt.quantity}`);
+        } else if (oIt.quantity !== nIt.quantity) {
+          diffParts.push(`${nIt.product_name}: qty ${oIt.quantity} → ${nIt.quantity}`);
+        }
+      }
+      for (const [pid, oIt] of oldById.entries()) {
+        if (!newById.has(pid)) {
+          diffParts.push(`Removed ${oIt.product_name} × ${oIt.quantity}`);
+        }
+      }
+      if (oldOrderSnapshot.total !== order.total) {
+        diffParts.push(`Total updated: ৳${oldOrderSnapshot.total.toLocaleString()} → ৳${order.total.toLocaleString()}`);
+      }
+      if (oldOrderSnapshot.delivery_address_text !== order.delivery_address_text) {
+        diffParts.push('Delivery address updated');
+      }
+      if (diffParts.length === 0) {
+        diffParts.push('Order details edited after packing');
+      }
+
+      order.status = 'confirmed';
+      order.repack_required = true;
+      order.edit_diff_summary = diffParts;
+      order.repack_reason = diffParts.join('; ');
+      order.packed_by = undefined;
+      order.packed_by_name = undefined;
+      order.packed_at = undefined;
+      order.label_printed = false;
+      order.label_printed_at = undefined;
+      order.tracking_verified = false;
+      order.tracking_verified_at = undefined;
+      order.tracking_verified_by = undefined;
+
+      if (wasBooked) {
+        order.courier_rebook_required = true;
+        order.previous_consignment_id = oldConsignmentId;
+        order.previous_tracking_code = oldTrackingCode;
+        order.courier_booked = false;
+        order.courier_consignment_id = undefined;
+        order.courier_tracking_code = undefined;
+        order.courier_booking_at = undefined;
+        order.courier_estimated_charge = undefined;
+        order.actual_courier_charge = undefined;
+        order.courier_charge_source = undefined;
+        order.courier_booking_state = 'rebook_required';
+
+        const prevBooking = this.courierBookings.get(`BK-${order.id}`);
+        if (prevBooking) {
+          prevBooking.status = 'cancelled';
+          prevBooking.notes = `Superseded by post-pack edit (${diffParts.join('; ')}); Steadfast re-booking required.`;
+          prevBooking.updated_at = new Date().toISOString();
+        }
+      }
+    }
+
     order.updated_at = new Date().toISOString();
 
     // 4. Audit Log & Notifications (Section 35.1c)
     this.logAudit(
       params.actor_id,
       params.actor_name,
-      'order_items_edited',
+      wasPacked ? 'packed_order_reopened_by_edit' : 'order_items_edited',
       'order',
       order.id,
-      `Order ${order.invoice_number} edited by ${params.actor_name}. New total: ৳${order.total}`,
+      wasPacked
+        ? `Packed order ${order.invoice_number} edited by ${params.actor_name} & re-opened for re-packing${wasBooked ? ` (Steadfast re-booking required; prev CID ${oldConsignmentId || 'n/a'})` : ''}. New total: ৳${order.total}`
+        : `Order ${order.invoice_number} edited by ${params.actor_name}. New total: ৳${order.total}`,
       oldOrderSnapshot,
       order
     );
@@ -2309,7 +2761,9 @@ export class MirageDB {
     this.notifications.unshift({
       id: `NOTIF-${Date.now()}`,
       type: 'system',
-      message: `Order ${order.invoice_number} was edited by ${params.actor_name} (Total: ৳${order.total})`,
+      message: wasPacked
+        ? `Order ${order.invoice_number} edited after packing — returned to Packing queue for re-verification`
+        : `Order ${order.invoice_number} was edited by ${params.actor_name} (Total: ৳${order.total})`,
       ref_type: 'order',
       ref_id: order.id,
       read: false,
@@ -2606,10 +3060,15 @@ export class MirageDB {
     }
 
     // Update order status
+    const wasRepack = Boolean(order.repack_required);
     order.status = 'packed';
     order.packed_by = params.actor_id;
     order.packed_by_name = params.actor_name;
     order.packed_at = new Date().toISOString();
+    order.repack_required = false;
+    if (wasRepack) {
+      order.repacked_at = order.packed_at;
+    }
     order.package_weight_grams = params.package_weight_grams;
     order.package_box_size = params.box_size;
     order.qa_notes = params.qa_notes;
@@ -2705,6 +3164,8 @@ export class MirageDB {
     customer_delivery_charge?: number;
     merchant_payout?: number;
     carrier_status?: string;
+    manual?: boolean;
+    notes?: string;
     actor_id: string;
     actor_name: string;
   }): Order {
@@ -2736,18 +3197,28 @@ export class MirageDB {
     const customerCharge = params.customer_delivery_charge !== undefined ? params.customer_delivery_charge : order.delivery_charge;
     const variance = actualCharge !== null ? (customerCharge - actualCharge) : null;
 
-    // Booking recorded \u2014 status intentionally stays 'packed'.
+    // Booking recorded — status intentionally stays 'packed' / 'confirmed'.
     order.courier_booked = true;
     order.courier_booking_at = new Date().toISOString();
     order.courier_consignment_id = consignmentIdStr;
     order.courier_tracking_code = tracking;
     order.courier_estimated_charge = estimatedCharge;
     order.actual_courier_charge = actualCharge;
-    order.courier_charge_source = hasActual ? 'steadfast_api' : undefined;
+    order.courier_charge_source = hasActual ? (params.manual ? 'manual' : 'steadfast_api') : undefined;
+    order.courier_rebook_required = false;
+    order.courier_booking_state = params.manual ? 'manual_booked' : 'booked';
+    order.courier_last_error = undefined;
     // Reset downstream physical-dispatch markers when re-booking
     order.label_printed = false;
     order.tracking_verified = false;
     order.updated_at = new Date().toISOString();
+
+    const retryEntry = this.courierRetryQueue.get(order.id);
+    if (retryEntry && retryEntry.status === 'queued') {
+      retryEntry.status = params.manual ? 'manual' : 'resolved';
+      retryEntry.resolved_at = new Date().toISOString();
+      retryEntry.updated_at = retryEntry.resolved_at;
+    }
 
     let bookingStatus: CourierBookingStatus = 'in_transit';
     const rawStatus = (params.carrier_status || '').toLowerCase();
@@ -2822,6 +3293,102 @@ export class MirageDB {
       created_at: new Date().toISOString(),
     });
 
+    return order;
+  }
+
+  public enqueueCourierRetry(
+    orderId: string,
+    errorMessage: string,
+    actorId: string,
+    actorName: string
+  ): CourierRetryEntry {
+    const order = this.orders.get(orderId);
+    if (!order) throw new Error('Order not found');
+
+    const now = new Date().toISOString();
+    order.courier_booking_state = 'retry_queued';
+    order.courier_last_error = errorMessage;
+    order.updated_at = now;
+
+    const existing = this.courierRetryQueue.get(order.id);
+    const entry: CourierRetryEntry = existing
+      ? {
+          ...existing,
+          status: 'queued',
+          attempt_count: existing.attempt_count + 1,
+          last_error: errorMessage,
+          last_attempt_at: now,
+          updated_at: now,
+        }
+      : {
+          id: `CRQ-${order.id}`,
+          order_id: order.id,
+          invoice_number: order.invoice_number,
+          customer_name: order.customer_name,
+          customer_phone: order.customer_phone,
+          total: order.total,
+          status: 'queued',
+          attempt_count: 1,
+          last_error: errorMessage,
+          last_attempt_at: now,
+          created_by: actorId,
+          created_by_name: actorName,
+          created_at: now,
+          updated_at: now,
+        };
+
+    this.courierRetryQueue.set(order.id, entry);
+    this.logAudit(
+      actorId,
+      actorName,
+      'courier_booking_retry_queued',
+      'order',
+      order.id,
+      `Steadfast API failed for ${order.invoice_number} (attempt #${entry.attempt_count}): ${errorMessage}`
+    );
+    this.persistToDisk();
+    return entry;
+  }
+
+  public listCourierRetryQueue(): CourierRetryEntry[] {
+    return Array.from(this.courierRetryQueue.values())
+      .filter(e => e.status === 'queued')
+      .sort((a, b) => b.last_attempt_at.localeCompare(a.last_attempt_at));
+  }
+
+  public recordManualCourierBooking(params: {
+    order_id: string;
+    consignment_id: string;
+    tracking_code: string;
+    actual_charge?: number;
+    notes?: string;
+    actor_id: string;
+    actor_name: string;
+  }): Order {
+    const cid = String(params.consignment_id || '').trim();
+    const tracking = String(params.tracking_code || '').trim();
+    if (!cid || !tracking) {
+      throw new Error('Both Steadfast Portal Consignment ID and Tracking Code are required for manual entry.');
+    }
+    const order = this.recordCourierBooking({
+      order_id: params.order_id,
+      consignment_id: cid,
+      tracking_code: tracking,
+      actual_charge: params.actual_charge,
+      manual: true,
+      notes: params.notes,
+      actor_id: params.actor_id,
+      actor_name: params.actor_name,
+    });
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'courier_manual_booking_recorded',
+      'order',
+      order.id,
+      `Manual Steadfast portal booking recorded for ${order.invoice_number} (CID: ${cid}, Tracking: ${tracking})${params.notes ? ` — ${params.notes}` : ''}`
+    );
+    this.persistToDisk();
     return order;
   }
 
@@ -3126,6 +3693,16 @@ export class MirageDB {
           order.id,
           `Order ${order.invoice_number} marked Delivered by Steadfast. Revenue \u09F3${netProductRevenue} & COGS \u09F3${totalCOGS} recognized.`
         );
+
+        const custForLoyalty = this.customers.get(order.customer_id);
+        if (custForLoyalty && custForLoyalty.membership_enrolled) {
+          this.awardMembershipPointsForCompletedOrder(
+            order,
+            custForLoyalty,
+            params.actor_id,
+            params.actor_name
+          );
+        }
       }
     } else if (params.new_status === 'rto') {
       order.status = 'returned';
@@ -4217,6 +4794,7 @@ export class MirageDB {
     }
     if (params.auto_sync_enabled !== undefined) this.courierApiConfig.auto_sync_enabled = params.auto_sync_enabled;
     if (params.auto_sync_interval_minutes !== undefined) this.courierApiConfig.auto_sync_interval_minutes = params.auto_sync_interval_minutes;
+    if (params.is_live !== undefined) this.courierApiConfig.is_live = Boolean(params.is_live);
     if (params.status !== undefined) this.courierApiConfig.status = params.status;
 
     this.logAudit(
@@ -4541,6 +5119,777 @@ export class MirageDB {
       prod.id,
       `Set opening balance: ${params.quantity} units @ \u09F3${params.unit_cost} in ${wh.name}`
     );
+  }
+
+  // --- WEEKLY STOCK CHECK & PHYSICAL ADJUSTMENT ENGINE ---
+
+  public listStockChecks(): StockCheckSession[] {
+    return Array.from(this.stockChecks.values()).sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+  }
+
+  public createStockCheckSession(params: {
+    warehouse_id: 'wh_main' | 'wh_shop';
+    product_ids?: string[];
+    notes?: string;
+    actor_id: string;
+    actor_name: string;
+  }): StockCheckSession {
+    const wh = this.warehouses.get(params.warehouse_id);
+    if (!wh || (params.warehouse_id !== 'wh_main' && params.warehouse_id !== 'wh_shop')) {
+      throw new Error('Valid warehouse (wh_main or wh_shop) is required.');
+    }
+
+    const filterIds =
+      Array.isArray(params.product_ids) && params.product_ids.length > 0
+        ? new Set(params.product_ids)
+        : null;
+
+    const targetProducts = Array.from(this.products.values())
+      .filter((p) => p.active && !p.is_bundle && (!filterIds || filterIds.has(p.id)))
+      .sort((a, b) => a.sku.localeCompare(b.sku));
+
+    if (targetProducts.length === 0) {
+      throw new Error('No active inventory SKUs matched for stock check.');
+    }
+
+    const seq = this.nextStockCheckSeq++;
+    const checkNumber = `CHK-2026-${String(seq).padStart(4, '0')}`;
+    const now = new Date().toISOString();
+
+    const items: StockCheckItem[] = targetProducts.map((p) => {
+      const inv = this.inventory.get(this.invKey(p.id, params.warehouse_id));
+      const systemOnHand = inv ? inv.on_hand : 0;
+      const systemReserved = inv ? inv.reserved : 0;
+      const unitCost = inv && inv.avg_cost > 0 ? inv.avg_cost : Number(p.avg_cost || 0);
+      return {
+        product_id: p.id,
+        sku: p.sku,
+        barcode: p.barcode || '',
+        product_name: p.display_name,
+        system_on_hand: systemOnHand,
+        system_reserved: systemReserved,
+        counted_qty: null,
+        variance: 0,
+        unit_cost: unitCost,
+        variance_value: 0,
+      };
+    });
+
+    const session: StockCheckSession = {
+      id: `CHK-${Date.now()}-${seq}`,
+      check_number: checkNumber,
+      warehouse_id: params.warehouse_id,
+      warehouse_name: wh.name,
+      status: 'draft',
+      notes: params.notes?.trim() || undefined,
+      items,
+      total_variance_units: 0,
+      total_variance_value: 0,
+      created_by: params.actor_id,
+      created_by_name: params.actor_name,
+      created_at: now,
+    };
+
+    this.stockChecks.set(session.id, session);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'stock_check_created',
+      'inventory',
+      session.id,
+      `Started weekly stock check ${checkNumber} for ${wh.name} (${items.length} SKUs)`
+    );
+    this.persistToDisk();
+    return session;
+  }
+
+  public updateStockCheckSession(
+    id: string,
+    params: {
+      counts?: { product_id: string; counted_qty: number | null; reason?: string }[];
+      notes?: string;
+    }
+  ): StockCheckSession {
+    const session = this.stockChecks.get(id);
+    if (!session) throw new Error('Stock check session not found.');
+    if (session.status !== 'draft') {
+      throw new Error(`Stock check ${session.check_number} is ${session.status} and cannot be modified.`);
+    }
+
+    if (params.notes !== undefined) {
+      session.notes = params.notes.trim() || undefined;
+    }
+
+    if (Array.isArray(params.counts)) {
+      const updateMap = new Map(params.counts.map((c) => [c.product_id, c]));
+      for (const item of session.items) {
+        const upd = updateMap.get(item.product_id);
+        if (!upd) continue;
+        if (upd.counted_qty !== null && upd.counted_qty !== undefined) {
+          const parsed = Number(upd.counted_qty);
+          if (!Number.isInteger(parsed) || parsed < 0) {
+            throw new Error(`Counted quantity for "${item.product_name}" must be a non-negative whole number.`);
+          }
+          item.counted_qty = parsed;
+          item.variance = parsed - item.system_on_hand;
+          item.variance_value = Math.round(item.variance * item.unit_cost * 100) / 100;
+        } else {
+          item.counted_qty = null;
+          item.variance = 0;
+          item.variance_value = 0;
+        }
+        if (upd.reason !== undefined) {
+          item.reason = upd.reason.trim() || undefined;
+        }
+      }
+    }
+
+    session.total_variance_units = session.items.reduce((s, it) => s + (it.counted_qty !== null ? it.variance : 0), 0);
+    session.total_variance_value = Math.round(
+      session.items.reduce((s, it) => s + (it.counted_qty !== null ? it.variance_value : 0), 0) * 100
+    ) / 100;
+
+    this.persistToDisk();
+    return session;
+  }
+
+  public finalizeStockCheckSession(id: string, actorId: string, actorName: string): StockCheckSession {
+    const session = this.stockChecks.get(id);
+    if (!session) throw new Error('Stock check session not found.');
+    if (session.status !== 'draft') {
+      throw new Error(`Stock check ${session.check_number} is already ${session.status}.`);
+    }
+
+    // 1. Atomic validation before mutating any inventory or accounting balances
+    for (const item of session.items) {
+      if (item.counted_qty === null || item.counted_qty === undefined || !Number.isInteger(item.counted_qty) || item.counted_qty < 0) {
+        throw new Error(`Enter a valid whole number physical count for "${item.product_name}" before finalizing.`);
+      }
+      const inv = this.inventory.get(this.invKey(item.product_id, session.warehouse_id));
+      const reserved = inv ? inv.reserved : 0;
+      if (item.counted_qty < reserved) {
+        throw new Error(
+          `Cannot adjust "${item.product_name}" (${session.warehouse_name}) to ${item.counted_qty}: ${reserved} unit(s) are currently reserved for active orders.`
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const todayDate = nowIso.slice(0, 10);
+    let shortageValue = 0;
+    let overageValue = 0;
+    let adjustedSkuCount = 0;
+
+    // 2. Apply physical count variances to warehouse inventory & ledger
+    for (const item of session.items) {
+      const invK = this.invKey(item.product_id, session.warehouse_id);
+      let inv = this.inventory.get(invK);
+      if (!inv) {
+        inv = {
+          product_id: item.product_id,
+          warehouse_id: session.warehouse_id,
+          on_hand: 0,
+          reserved: 0,
+          avg_cost: item.unit_cost,
+        };
+        this.inventory.set(invK, inv);
+      }
+
+      const liveOnHand = inv.on_hand;
+      const liveReserved = inv.reserved;
+      const counted = item.counted_qty!;
+      const delta = counted - liveOnHand;
+      const costPerUnit = inv.avg_cost > 0 ? inv.avg_cost : item.unit_cost;
+
+      item.system_on_hand = liveOnHand;
+      item.system_reserved = liveReserved;
+      item.unit_cost = costPerUnit;
+      item.variance = delta;
+      item.variance_value = Math.round(delta * costPerUnit * 100) / 100;
+
+      if (delta !== 0) {
+        adjustedSkuCount += 1;
+        inv.on_hand = counted;
+
+        if (delta < 0) {
+          shortageValue += Math.abs(item.variance_value);
+        } else {
+          overageValue += item.variance_value;
+        }
+
+        const prod = this.products.get(item.product_id);
+        this.stockMovements.unshift({
+          id: `MOV-${Date.now()}-${this.nextMovementId++}`,
+          product_id: item.product_id,
+          product_name: prod?.display_name || item.product_name,
+          sku: prod?.sku || item.sku,
+          warehouse_id: session.warehouse_id,
+          warehouse_name: session.warehouse_name,
+          quantity_delta: delta,
+          movement_reason: 'ADJUSTMENT',
+          unit_cost: costPerUnit,
+          total_cost: Math.abs(item.variance_value),
+          reference_id: session.check_number,
+          notes: item.reason
+            ? `Weekly Stock Check ${session.check_number}: ${item.reason}`
+            : `Weekly Stock Check ${session.check_number} variance (${delta > 0 ? '+' : ''}${delta})`,
+          created_by: actorId,
+          created_by_name: actorName,
+          created_at: nowIso,
+        });
+      }
+    }
+
+    shortageValue = Math.round(shortageValue * 100) / 100;
+    overageValue = Math.round(overageValue * 100) / 100;
+
+    if (shortageValue > 0) {
+      this.postJournal(
+        todayDate,
+        'stock_check_shortage',
+        session.check_number,
+        `Stock Check Shrinkage / Shortage (${session.check_number} — ${session.warehouse_name})`,
+        [
+          { account_id: 'acc_damaged_exp', debit: shortageValue, credit: 0 },
+          { account_id: 'acc_inventory', debit: 0, credit: shortageValue },
+        ],
+        actorId,
+        actorName,
+        'general_journal',
+        'stock_check',
+        session.id,
+        'stock_check_shortage'
+      );
+    }
+
+    if (overageValue > 0) {
+      this.postJournal(
+        todayDate,
+        'stock_check_overage',
+        session.check_number,
+        `Stock Check Overage Gain (${session.check_number} — ${session.warehouse_name})`,
+        [
+          { account_id: 'acc_inventory', debit: overageValue, credit: 0 },
+          { account_id: 'acc_other_inc', debit: 0, credit: overageValue },
+        ],
+        actorId,
+        actorName,
+        'general_journal',
+        'stock_check',
+        session.id,
+        'stock_check_overage'
+      );
+    }
+
+    session.total_variance_units = session.items.reduce((s, it) => s + it.variance, 0);
+    session.total_variance_value = Math.round(
+      session.items.reduce((s, it) => s + it.variance_value, 0) * 100
+    ) / 100;
+    session.status = 'completed';
+    session.completed_by = actorId;
+    session.completed_by_name = actorName;
+    session.completed_at = nowIso;
+
+    this.logAudit(
+      actorId,
+      actorName,
+      'stock_check_finalized',
+      'inventory',
+      session.id,
+      `Finalized ${session.check_number} (${session.warehouse_name}): ${adjustedSkuCount} SKU(s) adjusted, net variance ${session.total_variance_units} units (\u09F3${session.total_variance_value})`
+    );
+    this.persistToDisk();
+    return session;
+  }
+
+  public cancelStockCheckSession(id: string, actorId: string, actorName: string): StockCheckSession {
+    const session = this.stockChecks.get(id);
+    if (!session) throw new Error('Stock check session not found.');
+    if (session.status !== 'draft') {
+      throw new Error(`Only draft stock checks can be cancelled (current status: ${session.status}).`);
+    }
+    session.status = 'cancelled';
+    session.completed_by = actorId;
+    session.completed_by_name = actorName;
+    session.completed_at = new Date().toISOString();
+    this.logAudit(
+      actorId,
+      actorName,
+      'stock_check_cancelled',
+      'inventory',
+      session.id,
+      `Cancelled draft stock check ${session.check_number}`
+    );
+    this.persistToDisk();
+    return session;
+  }
+
+  // --- OUTLET MEMBERSHIP ENGINE (MIRAGE SCENT CLUB) ---
+
+  public getMembershipSettings(): MembershipSettings {
+    return {
+      ...DEFAULT_MEMBERSHIP_SETTINGS,
+      ...(this.settings.membership || {}),
+    };
+  }
+
+  public updateMembershipSettings(
+    partial: Partial<MembershipSettings>,
+    actorId: string,
+    actorName: string
+  ): MembershipSettings {
+    const current = this.getMembershipSettings();
+    const numPos = (val: unknown, fallback: number, min = 0) => {
+      if (val === undefined) return fallback;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < min) throw new Error('Membership numeric rules must be valid non-negative numbers.');
+      return n;
+    };
+
+    const next: MembershipSettings = {
+      enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : current.enabled,
+      gold_spend_threshold: numPos(partial.gold_spend_threshold, current.gold_spend_threshold, 0),
+      gold_orders_threshold: Math.floor(numPos(partial.gold_orders_threshold, current.gold_orders_threshold, 1)),
+      platinum_spend_threshold: numPos(partial.platinum_spend_threshold, current.platinum_spend_threshold, 0),
+      silver_earn_rate: numPos(partial.silver_earn_rate, current.silver_earn_rate, 0),
+      gold_earn_rate: numPos(partial.gold_earn_rate, current.gold_earn_rate, 0),
+      platinum_earn_rate: numPos(partial.platinum_earn_rate, current.platinum_earn_rate, 0),
+      gold_discount_percent: Math.min(20, numPos(partial.gold_discount_percent, current.gold_discount_percent, 0)),
+      platinum_discount_percent: Math.min(25, numPos(partial.platinum_discount_percent, current.platinum_discount_percent, 0)),
+      min_redeem_points: Math.floor(numPos(partial.min_redeem_points, current.min_redeem_points, 1)),
+      max_redeem_bill_percent: Math.min(50, Math.max(1, numPos(partial.max_redeem_bill_percent, current.max_redeem_bill_percent, 1))),
+      points_expiry_months: Math.max(1, Math.floor(numPos(partial.points_expiry_months, current.points_expiry_months, 1))),
+      silver_birthday_voucher: numPos(partial.silver_birthday_voucher, current.silver_birthday_voucher, 0),
+      gold_birthday_voucher: numPos(partial.gold_birthday_voucher, current.gold_birthday_voucher, 0),
+      platinum_birthday_voucher: numPos(partial.platinum_birthday_voucher, current.platinum_birthday_voucher, 0),
+    };
+
+    if (next.platinum_spend_threshold < next.gold_spend_threshold) {
+      throw new Error('Platinum spend threshold must be greater than or equal to Gold threshold.');
+    }
+
+    this.settings.membership = next;
+
+    // Re-evaluate enrolled customers' tiers against updated thresholds
+    for (const c of this.customers.values()) {
+      if (c.membership_enrolled) {
+        c.membership_tier = this.computeMembershipTier(
+          c.membership_qualifying_spend ?? c.total_spent ?? 0,
+          c.membership_qualifying_orders ?? c.completed_count ?? 0
+        );
+      }
+    }
+
+    this.logAudit(
+      actorId,
+      actorName,
+      'membership_settings_updated',
+      'settings',
+      'membership',
+      `Updated Mirage Scent Club rules (Gold >= \u09F3${next.gold_spend_threshold}, Platinum >= \u09F3${next.platinum_spend_threshold})`
+    );
+    this.persistToDisk();
+    return next;
+  }
+
+  public computeMembershipTier(qualifyingSpend: number, qualifyingOrders: number): MembershipTierKey {
+    const s = this.getMembershipSettings();
+    if (qualifyingSpend >= s.platinum_spend_threshold) return 'platinum';
+    if (qualifyingSpend >= s.gold_spend_threshold || qualifyingOrders >= s.gold_orders_threshold) {
+      return 'gold';
+    }
+    return 'silver';
+  }
+
+  private recordMemberPointsTx(
+    customer: Customer,
+    params: {
+      type: MembershipPointTransaction['type'];
+      points_delta: number;
+      order_id?: string;
+      invoice_number?: string;
+      note: string;
+      actor_id: string;
+      actor_name: string;
+    }
+  ): MembershipPointTransaction {
+    const cur = customer.membership_points || 0;
+    const nextBal = cur + params.points_delta;
+    if (nextBal < 0) {
+      throw new Error(`Member points balance for ${customer.name} cannot drop below 0.`);
+    }
+    customer.membership_points = nextBal;
+    if (params.points_delta > 0 && (params.type === 'earn' || params.type === 'bonus')) {
+      customer.membership_lifetime_points = (customer.membership_lifetime_points || 0) + params.points_delta;
+    }
+    const nowIso = new Date().toISOString();
+    customer.membership_last_activity_at = nowIso;
+
+    const tx: MembershipPointTransaction = {
+      id: `MPT-${Date.now()}-${this.nextMemberTxSeq++}`,
+      customer_id: customer.id,
+      customer_name: customer.name,
+      customer_phone: customer.phone,
+      type: params.type,
+      points_delta: params.points_delta,
+      balance_after: nextBal,
+      order_id: params.order_id,
+      invoice_number: params.invoice_number,
+      note: params.note,
+      created_by: params.actor_id,
+      created_by_name: params.actor_name,
+      created_at: nowIso,
+    };
+    this.membershipTransactions.unshift(tx);
+    return tx;
+  }
+
+  private enrollCustomerMembershipInternal(
+    customer: Customer,
+    params: {
+      birthday_month?: number;
+      notes?: string;
+      welcome_bonus_points?: number;
+      actor_id: string;
+      actor_name: string;
+      skipPersist?: boolean;
+    }
+  ): Customer {
+    if (customer.is_anonymous || customer.id === ANON_WALKIN_CUSTOMER_ID) {
+      throw new Error('Anonymous walk-in sales cannot enroll. Enter customer name and phone first.');
+    }
+    if (!customer.phone || !isValidBdPhone(customer.phone)) {
+      throw new Error('A valid 11-digit mobile number (01XXXXXXXXX) is required for membership.');
+    }
+    if (customer.customer_type === 'wholesale') {
+      throw new Error('Wholesale accounts are excluded from the retail Scent Club membership.');
+    }
+    if (customer.membership_enrolled) {
+      throw new Error(`${customer.name} is already enrolled (${customer.membership_number}).`);
+    }
+
+    const qualSpend = Math.max(0, Number(customer.total_spent || 0));
+    const qualOrders = Math.max(0, Number(customer.completed_count || 0));
+    const seq = this.nextMemberSeq++;
+
+    customer.membership_enrolled = true;
+    customer.membership_number = customer.membership_number || `MSC-${seq}`;
+    customer.membership_joined_at = customer.membership_joined_at || new Date().toISOString();
+    customer.membership_qualifying_spend = qualSpend;
+    customer.membership_qualifying_orders = qualOrders;
+    customer.membership_tier = this.computeMembershipTier(qualSpend, qualOrders);
+    customer.membership_points = customer.membership_points || 0;
+    customer.membership_lifetime_points = customer.membership_lifetime_points || 0;
+    customer.membership_last_activity_at = new Date().toISOString();
+    if (
+      params.birthday_month !== undefined &&
+      Number.isInteger(params.birthday_month) &&
+      params.birthday_month >= 1 &&
+      params.birthday_month <= 12
+    ) {
+      customer.membership_birthday_month = params.birthday_month;
+    }
+    if (params.notes?.trim()) {
+      customer.membership_notes = params.notes.trim();
+    }
+
+    if (params.welcome_bonus_points && params.welcome_bonus_points > 0) {
+      this.recordMemberPointsTx(customer, {
+        type: 'bonus',
+        points_delta: Math.floor(params.welcome_bonus_points),
+        note: `Welcome bonus on enrollment (${customer.membership_number})`,
+        actor_id: params.actor_id,
+        actor_name: params.actor_name,
+      });
+    }
+
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'membership_enrolled',
+      'customer',
+      customer.id,
+      `Enrolled ${customer.name} (${customer.phone}) into Mirage Scent Club as ${customer.membership_number} (${customer.membership_tier})`
+    );
+    if (!params.skipPersist) {
+      this.persistToDisk();
+    }
+    return customer;
+  }
+
+  public enrollCustomerMembership(params: {
+    customer_id?: string;
+    name?: string;
+    phone?: string;
+    birthday_month?: number;
+    notes?: string;
+    welcome_bonus_points?: number;
+    actor_id: string;
+    actor_name: string;
+  }): Customer {
+    let customer: Customer | undefined;
+    if (params.customer_id) {
+      customer = this.customers.get(params.customer_id);
+      if (!customer) throw new Error('Customer not found.');
+    } else {
+      const cleanName = (params.name || '').trim();
+      const cleanPhone = (params.phone || '').trim();
+      if (!cleanName) throw new Error('Customer name is required to enroll.');
+      if (!cleanPhone || !isValidBdPhone(cleanPhone)) {
+        throw new Error('A valid 11-digit Bangladeshi mobile number (01XXXXXXXXX) is required.');
+      }
+      customer = this.getOrCreateCustomer(cleanName, cleanPhone);
+    }
+
+    return this.enrollCustomerMembershipInternal(customer, {
+      birthday_month: params.birthday_month,
+      notes: params.notes,
+      welcome_bonus_points: params.welcome_bonus_points,
+      actor_id: params.actor_id,
+      actor_name: params.actor_name,
+    });
+  }
+
+  public updateMemberProfile(params: {
+    customer_id: string;
+    birthday_month?: number | null;
+    membership_notes?: string;
+    membership_enrolled?: boolean;
+    actor_id: string;
+    actor_name: string;
+  }): Customer {
+    const customer = this.customers.get(params.customer_id);
+    if (!customer || customer.is_anonymous || customer.id === ANON_WALKIN_CUSTOMER_ID) {
+      throw new Error('Customer not found.');
+    }
+    if (params.birthday_month === null) {
+      customer.membership_birthday_month = undefined;
+    } else if (params.birthday_month !== undefined) {
+      const bm = Number(params.birthday_month);
+      if (!Number.isInteger(bm) || bm < 1 || bm > 12) {
+        throw new Error('Birthday month must be between 1 and 12.');
+      }
+      customer.membership_birthday_month = bm;
+    }
+    if (params.membership_notes !== undefined) {
+      customer.membership_notes = params.membership_notes.trim() || undefined;
+    }
+    if (params.membership_enrolled !== undefined) {
+      customer.membership_enrolled = Boolean(params.membership_enrolled);
+    }
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'membership_profile_updated',
+      'customer',
+      customer.id,
+      `Updated membership profile for ${customer.name} (${customer.membership_number || customer.id})`
+    );
+    this.persistToDisk();
+    return customer;
+  }
+
+  public adjustMemberPoints(params: {
+    customer_id: string;
+    points_delta: number;
+    type?: 'bonus' | 'adjust' | 'expire';
+    note: string;
+    actor_id: string;
+    actor_name: string;
+  }): MembershipPointTransaction {
+    const customer = this.customers.get(params.customer_id);
+    if (!customer || customer.is_anonymous || customer.id === ANON_WALKIN_CUSTOMER_ID) {
+      throw new Error('Member customer not found.');
+    }
+    if (!customer.membership_enrolled) {
+      throw new Error(`${customer.name} is not enrolled in Mirage Scent Club yet.`);
+    }
+    const delta = Math.trunc(Number(params.points_delta));
+    if (!Number.isFinite(delta) || delta === 0) {
+      throw new Error('Point adjustment must be a non-zero whole number.');
+    }
+    const note = (params.note || '').trim();
+    if (!note) {
+      throw new Error('A reason or note is required when adjusting member points.');
+    }
+    const txType = params.type || (delta > 0 ? 'bonus' : 'adjust');
+    const tx = this.recordMemberPointsTx(customer, {
+      type: txType,
+      points_delta: delta,
+      note,
+      actor_id: params.actor_id,
+      actor_name: params.actor_name,
+    });
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'membership_points_adjusted',
+      'customer',
+      customer.id,
+      `${delta > 0 ? '+' : ''}${delta} pts for ${customer.name} (${note}) — new balance: ${tx.balance_after} pts`
+    );
+    this.persistToDisk();
+    return tx;
+  }
+
+  public awardMembershipPointsForCompletedOrder(
+    order: Order,
+    customer: Customer,
+    actorId: string,
+    actorName: string
+  ): number {
+    const s = this.getMembershipSettings();
+    if (!s.enabled) return 0;
+    if (!customer.membership_enrolled || customer.is_anonymous || customer.id === ANON_WALKIN_CUSTOMER_ID) {
+      return 0;
+    }
+    if (order.sale_type === 'wholesale' || order.order_type === 'merchant_fulfillment') {
+      return 0;
+    }
+    if (order.membership_points_earned !== undefined && order.membership_points_earned > 0) {
+      return 0;
+    }
+
+    const qualifyingNetMerchandise = Math.max(0, order.subtotal - order.discount_amount);
+    const tierBefore = this.computeMembershipTier(
+      customer.membership_qualifying_spend ?? 0,
+      customer.membership_qualifying_orders ?? 0
+    );
+    const earnRate =
+      tierBefore === 'platinum'
+        ? s.platinum_earn_rate
+        : tierBefore === 'gold'
+        ? s.gold_earn_rate
+        : s.silver_earn_rate;
+
+    customer.membership_qualifying_spend = Math.round(
+      ((customer.membership_qualifying_spend || 0) + qualifyingNetMerchandise) * 100
+    ) / 100;
+    customer.membership_qualifying_orders = (customer.membership_qualifying_orders || 0) + 1;
+    customer.membership_tier = this.computeMembershipTier(
+      customer.membership_qualifying_spend,
+      customer.membership_qualifying_orders
+    );
+
+    const earned = Math.floor((qualifyingNetMerchandise / 100) * earnRate);
+    order.membership_points_earned = earned;
+    order.membership_tier_at_sale = order.membership_tier_at_sale || tierBefore;
+
+    if (earned > 0) {
+      this.recordMemberPointsTx(customer, {
+        type: 'earn',
+        points_delta: earned,
+        order_id: order.id,
+        invoice_number: order.invoice_number,
+        note: `Earned ${earned} pts from ${order.invoice_number} (${tierBefore.toUpperCase()} @ ${earnRate}x)`,
+        actor_id: actorId,
+        actor_name: actorName,
+      });
+    }
+    return earned;
+  }
+
+  public reverseOrderMembershipPoints(
+    order: Order,
+    actorId: string,
+    actorName: string,
+    reasonPrefix: string
+  ): void {
+    const customer = this.customers.get(order.customer_id);
+    if (!customer || customer.is_anonymous || customer.id === ANON_WALKIN_CUSTOMER_ID) return;
+
+    const alreadyReversed = this.membershipTransactions.some(
+      (tx) => tx.order_id === order.id && tx.type === 'reverse'
+    );
+    if (alreadyReversed) return;
+
+    // 1. Refund redeemed points back to member
+    const redeemed = Number(order.membership_points_redeemed || 0);
+    if (redeemed > 0 && customer.membership_enrolled) {
+      this.recordMemberPointsTx(customer, {
+        type: 'reverse',
+        points_delta: redeemed,
+        order_id: order.id,
+        invoice_number: order.invoice_number,
+        note: `${reasonPrefix}: refunded ${redeemed} redeemed pts`,
+        actor_id: actorId,
+        actor_name: actorName,
+      });
+    }
+
+    // 2. Claw back earned points and qualifying spend (clamped safely at 0)
+    const earned = Number(order.membership_points_earned || 0);
+    if (earned > 0 && customer.membership_enrolled) {
+      const clawback = Math.min(customer.membership_points || 0, earned);
+      if (clawback > 0) {
+        this.recordMemberPointsTx(customer, {
+          type: 'reverse',
+          points_delta: -clawback,
+          order_id: order.id,
+          invoice_number: order.invoice_number,
+          note: `${reasonPrefix}: reversed ${clawback} earned pts`,
+          actor_id: actorId,
+          actor_name: actorName,
+        });
+      }
+      const qualifyingMerch = Math.max(0, order.subtotal - order.discount_amount);
+      customer.membership_qualifying_spend = Math.max(
+        0,
+        Math.round(((customer.membership_qualifying_spend || 0) - qualifyingMerch) * 100) / 100
+      );
+      customer.membership_qualifying_orders = Math.max(
+        0,
+        (customer.membership_qualifying_orders || 0) - 1
+      );
+      customer.membership_tier = this.computeMembershipTier(
+        customer.membership_qualifying_spend,
+        customer.membership_qualifying_orders
+      );
+    }
+  }
+
+  public getMembershipDashboard(): MembershipDashboardResponse {
+    const members = Array.from(this.customers.values())
+      .filter((c) => !c.is_anonymous && c.id !== ANON_WALKIN_CUSTOMER_ID && c.membership_enrolled)
+      .sort((a, b) => (b.membership_qualifying_spend || 0) - (a.membership_qualifying_spend || 0));
+
+    let silverCount = 0;
+    let goldCount = 0;
+    let platinumCount = 0;
+    let totalActivePoints = 0;
+    let memberRevenueTotal = 0;
+    let repeatMembersCount = 0;
+
+    for (const m of members) {
+      const tier = m.membership_tier || 'silver';
+      if (tier === 'platinum') platinumCount += 1;
+      else if (tier === 'gold') goldCount += 1;
+      else silverCount += 1;
+
+      totalActivePoints += m.membership_points || 0;
+      memberRevenueTotal += m.membership_qualifying_spend ?? m.total_spent ?? 0;
+      if ((m.membership_qualifying_orders ?? m.completed_count ?? m.order_count ?? 0) >= 2) {
+        repeatMembersCount += 1;
+      }
+    }
+
+    return {
+      summary: {
+        total_members: members.length,
+        silver_count: silverCount,
+        gold_count: goldCount,
+        platinum_count: platinumCount,
+        total_active_points: totalActivePoints,
+        total_points_value_bdt: totalActivePoints,
+        member_revenue_total: Math.round(memberRevenueTotal * 100) / 100,
+        repeat_members_count: repeatMembersCount,
+      },
+      settings: this.getMembershipSettings(),
+      members,
+      recent_transactions: this.membershipTransactions.slice(0, 150),
+    };
   }
 
   // --- PHASE 3: SUPPLIERS, PURCHASE ORDERS & PURCHASE RETURNS ---
@@ -5528,6 +6877,12 @@ export class MirageDB {
     // Update order status
     order.status = 'returned';
     order.updated_at = new Date().toISOString();
+    this.reverseOrderMembershipPoints(
+      order,
+      params.actor_id,
+      params.actor_name,
+      `Returned ${returnNumber} (${order.invoice_number})`
+    );
 
     // If courier booking exists, update booking to rto
     const booking = Array.from(this.courierBookings.values()).find(
@@ -9065,6 +10420,12 @@ export class MirageDB {
       }
     }
     order.refunded_amount = refundedAmount;
+    this.reverseOrderMembershipPoints(
+      order,
+      whoId,
+      whoName,
+      `Cancelled ${order.invoice_number}`
+    );
 
     order.updated_at = new Date().toISOString();
 
@@ -9686,6 +11047,7 @@ export class MirageDB {
       this.settings = {
         max_testers_per_order: DEFAULT_MAX_TESTERS_PER_ORDER,
         pos_draft_hold_minutes: DEFAULT_POS_DRAFT_HOLD_MINUTES,
+        membership: { ...DEFAULT_MEMBERSHIP_SETTINGS },
         ...d.settings,
       };
     }
@@ -10012,6 +11374,15 @@ export class MirageDB {
 
     // 3. Transform to StockReportItem using existing stock_on_hand / avg_cost / selling_price
     let items: StockReportItem[] = matchedProducts.map(p => {
+      const shopInv = this.inventory.get(this.invKey(p.id, 'wh_shop'));
+      const mainInv = this.inventory.get(this.invKey(p.id, 'wh_main'));
+      const outletOnHand = shopInv && Number.isFinite(shopInv.on_hand) ? shopInv.on_hand : 0;
+      const outletReserved = shopInv && Number.isFinite(shopInv.reserved) ? shopInv.reserved : 0;
+      const outletAvailable = Math.max(0, outletOnHand - outletReserved);
+      const storeOnHand = mainInv && Number.isFinite(mainInv.on_hand) ? mainInv.on_hand : 0;
+      const storeReserved = mainInv && Number.isFinite(mainInv.reserved) ? mainInv.reserved : 0;
+      const storeAvailable = Math.max(0, storeOnHand - storeReserved);
+
       let currentStock = 0;
       let availableStock = 0;
       let locDisplay = 'All Locations';
@@ -10027,11 +11398,7 @@ export class MirageDB {
         const stockSummary = this.getProductStockSummary(p.id);
         currentStock = stockSummary.on_hand;
         availableStock = stockSummary.available;
-        const shopInv = this.inventory.get(this.invKey(p.id, 'wh_shop'));
-        const mainInv = this.inventory.get(this.invKey(p.id, 'wh_main'));
-        const shopQty = shopInv ? shopInv.on_hand : 0;
-        const mainQty = mainInv ? mainInv.on_hand : 0;
-        locDisplay = `Shop: ${shopQty} | Main: ${mainQty}`;
+        locDisplay = `Outlet: ${outletOnHand} | Store: ${storeOnHand}`;
       }
 
       const avgCost = Number(p.avg_cost || 0);
@@ -10054,6 +11421,10 @@ export class MirageDB {
         category_id: p.category_id,
         category_name: p.category_name,
         location: locDisplay,
+        store_on_hand: storeOnHand,
+        store_available: storeAvailable,
+        outlet_on_hand: outletOnHand,
+        outlet_available: outletAvailable,
         selling_price: sellingPrice,
         avg_cost: avgCost,
         current_stock: currentStock,
@@ -10613,6 +11984,61 @@ export class MirageDB {
       },
     ];
     sampleCusts.forEach(c => this.customers.set(c.id, c));
+    const c101 = this.customers.get('CUST-101');
+    if (c101 && !c101.membership_enrolled) {
+      c101.membership_enrolled = true;
+      c101.membership_number = 'MSC-1001';
+      c101.membership_tier = 'gold';
+      c101.membership_joined_at = '2026-01-10T10:00:00Z';
+      c101.membership_points = 320;
+      c101.membership_lifetime_points = 420;
+      c101.membership_qualifying_spend = 28500;
+      c101.membership_qualifying_orders = 5;
+      c101.membership_birthday_month = 12;
+      c101.membership_last_activity_at = '2026-03-14T10:00:00Z';
+    }
+    const c102 = this.customers.get('CUST-102');
+    if (c102 && !c102.membership_enrolled) {
+      c102.membership_enrolled = true;
+      c102.membership_number = 'MSC-1002';
+      c102.membership_tier = 'gold';
+      c102.membership_joined_at = '2026-01-15T11:30:00Z';
+      c102.membership_points = 165;
+      c102.membership_lifetime_points = 165;
+      c102.membership_qualifying_spend = 14200;
+      c102.membership_qualifying_orders = 3;
+      c102.membership_last_activity_at = '2026-03-10T11:30:00Z';
+    }
+    if (this.membershipTransactions.length === 0) {
+      this.membershipTransactions.push(
+        {
+          id: 'MPT-SEED-1001',
+          customer_id: 'CUST-101',
+          customer_name: 'Arif Islam',
+          customer_phone: '01999033027',
+          type: 'earn',
+          points_delta: 320,
+          balance_after: 320,
+          note: 'Accumulated retail fragrance purchases (MSC-1001)',
+          created_by: 'usr_owner',
+          created_by_name: 'System',
+          created_at: '2026-03-14T10:00:00Z',
+        },
+        {
+          id: 'MPT-SEED-1002',
+          customer_id: 'CUST-102',
+          customer_name: 'Mahmudul Hasan',
+          customer_phone: '01712345678',
+          type: 'earn',
+          points_delta: 165,
+          balance_after: 165,
+          note: 'Accumulated retail fragrance purchases (MSC-1002)',
+          created_by: 'usr_owner',
+          created_by_name: 'System',
+          created_at: '2026-03-10T11:30:00Z',
+        }
+      );
+    }
     this.getAnonymousWalkInCustomer();
 
     // 5. Seed Real Perfume Catalog into Inventory (130 SKUs)
@@ -12738,6 +14164,8 @@ export class MirageDB {
       bank_account: params.bank_account,
       split_rows: Array.isArray(params.split_rows) ? params.split_rows : undefined,
       transaction_ref: params.transaction_ref?.trim() || undefined,
+      membership_apply_tier_discount: Boolean((params as any).membership_apply_tier_discount),
+      membership_points_to_redeem: Math.max(0, Math.trunc(Number((params as any).membership_points_to_redeem || 0))) || undefined,
       created_by: params.actor_id,
       created_by_name: params.actor_name,
       hold_minutes: holdMinutes,
@@ -13112,6 +14540,12 @@ export class MirageDB {
         testers: draft.testers,
         delivery_charge: 0,
         discount_amount: finalOrderDiscount,
+        apply_member_discount: Boolean(
+          (params as any).membership_apply_tier_discount ?? draft.membership_apply_tier_discount
+        ),
+        redeem_points: Number(
+          (params as any).membership_points_to_redeem ?? draft.membership_points_to_redeem ?? 0
+        ) || undefined,
         payment_info: params.payment_info,
         actor_id: params.actor_id,
         actor_name: params.actor_name,

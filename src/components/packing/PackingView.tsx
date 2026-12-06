@@ -25,9 +25,15 @@ import {
   Plus,
   ChevronDown,
   Usb,
+  BellRing,
+  Volume2,
+  VolumeX,
+  RefreshCw,
+  KeyRound,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Order, OrderItem, Product } from '../../types';
+import { Modal } from '../common/Modal';
 import { InvoiceModal } from '../orders/InvoiceModal';
 import { ShippingLabelModal } from './ShippingLabelModal';
 import { MerchantStickerModal } from './MerchantStickerModal';
@@ -51,9 +57,14 @@ export const PackingView: React.FC = () => {
     warehouses,
     packOrder,
     bookCourier,
+    courierRetryQueue,
+    retryCourierBooking,
+    retryAllCourierBookings,
+    manualBookCourier,
     recordLabelPrinted,
     verifyTrackingBarcode,
     dispatchOrder,
+    acknowledgeInstantOrder,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'station' | 'handoff'>('station');
@@ -67,6 +78,7 @@ export const PackingView: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [instantMuted, setInstantMuted] = useState<boolean>(false);
 
   // Barcode scanner connection status & test mode
   const [scannerConnected, setScannerConnected] = useState<boolean>(false);
@@ -111,6 +123,14 @@ export const PackingView: React.FC = () => {
   const [flowMsg, setFlowMsg] = useState<string | null>(null);
   const [trackErrorMsg, setTrackErrorMsg] = useState<string | null>(null);
   const [trackScanInputs, setTrackScanInputs] = useState<Record<string, string>>({});
+  const [isRetryingAll, setIsRetryingAll] = useState<boolean>(false);
+  const [manualBookOrder, setManualBookOrder] = useState<Order | null>(null);
+  const [manualCid, setManualCid] = useState<string>('');
+  const [manualTracking, setManualTracking] = useState<string>('');
+  const [manualCharge, setManualCharge] = useState<string>('');
+  const [manualNotes, setManualNotes] = useState<string>('');
+  const [manualBusy, setManualBusy] = useState<boolean>(false);
+  const [manualError, setManualError] = useState<string | null>(null);
 
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const handoffScannerRef = useRef<HTMLInputElement | null>(null);
@@ -142,8 +162,27 @@ export const PackingView: React.FC = () => {
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const unacknowledgedInstantOrders = useMemo(
+    () =>
+      pendingOrders.filter(
+        o => o.fulfillment_method === 'instant_delivery' && !o.instant_acknowledged_at
+      ),
+    [pendingOrders]
+  );
+
+  useEffect(() => {
+    if (unacknowledgedInstantOrders.length > 0 && !instantMuted) {
+      sound.startInstantOrderLoop(4500);
+    } else {
+      sound.stopInstantOrderLoop();
+    }
+    return () => {
+      sound.stopInstantOrderLoop();
+    };
+  }, [unacknowledgedInstantOrders.length, instantMuted]);
+
   const filteredPending = useMemo(() => {
-    return pendingOrders.filter(o => {
+    const list = pendingOrders.filter(o => {
       if (timingFilter === 'today' && o.created_at.slice(0, 10) !== todayIso) return false;
       if (channelFilter === 'steadfast' && o.fulfillment_method !== 'steadfast') return false;
       if (channelFilter === 'instant_delivery' && o.fulfillment_method !== 'instant_delivery') return false;
@@ -158,6 +197,18 @@ export const PackingView: React.FC = () => {
         (o.parcel_id && o.parcel_id.toLowerCase().includes(q)) ||
         (o.merchant_name && o.merchant_name.toLowerCase().includes(q))
       );
+    });
+    const priorityOf = (o: Order) => {
+      if (o.fulfillment_method === 'instant_delivery' && !o.instant_acknowledged_at) return 0;
+      if (o.repack_required) return 1;
+      if (o.fulfillment_method === 'instant_delivery') return 2;
+      return 3;
+    };
+    return [...list].sort((a, b) => {
+      const pa = priorityOf(a);
+      const pb = priorityOf(b);
+      if (pa !== pb) return pa - pb;
+      return a.created_at.localeCompare(b.created_at);
     });
   }, [pendingOrders, timingFilter, channelFilter, searchQuery, todayIso]);
 
@@ -354,9 +405,52 @@ export const PackingView: React.FC = () => {
     setShowAddressStickerModal(true);
   };
 
+  const handleOpenManualBookModal = (order: Order) => {
+    setManualBookOrder(order);
+    setManualCid('');
+    setManualTracking(order.courier_tracking_code || '');
+    setManualCharge(order.delivery_charge ? String(order.delivery_charge) : '');
+    setManualNotes('');
+    setManualError(null);
+  };
+
+  const handleSubmitManualBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualBookOrder) return;
+    if (!manualCid.trim() || !manualTracking.trim()) {
+      setManualError('Both Steadfast Portal Consignment ID and Tracking Code are required.');
+      return;
+    }
+    setManualBusy(true);
+    setManualError(null);
+    try {
+      const updated = await manualBookCourier(manualBookOrder.id, {
+        consignment_id: manualCid.trim(),
+        tracking_code: manualTracking.trim(),
+        actual_charge: manualCharge.trim() ? Number(manualCharge) : undefined,
+        notes: manualNotes.trim() || undefined,
+      });
+      sound.playSuccessBeep();
+      setManualBookOrder(null);
+      if (lastPackedOrder?.id === updated.id) {
+        setLastPackedOrder(updated);
+      }
+      setFlowMsg(`Manual Steadfast tracking (${updated.courier_tracking_code}) saved for ${updated.invoice_number}.`);
+      setSuccessMsg(`Manual tracking (${updated.courier_tracking_code}) saved for ${updated.invoice_number}.`);
+    } catch (err: any) {
+      setManualError(err.message || 'Failed to save manual tracking');
+      sound.playErrorBuzzer();
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const handleSelectOrder = (order: Order) => {
     setSelectedOrder(order);
     setSuccessMsg(null);
+    if (order.fulfillment_method === 'instant_delivery' && !order.instant_acknowledged_at) {
+      void acknowledgeInstantOrder(order.id).catch(() => {});
+    }
   };
 
   const checkAllCompleted = (order: Order, nextCounts: Record<string, number>) =>
@@ -406,6 +500,9 @@ export const PackingView: React.FC = () => {
     );
     if (matchedOrder) {
       setSelectedOrder(matchedOrder);
+      if (matchedOrder.fulfillment_method === 'instant_delivery' && !matchedOrder.instant_acknowledged_at) {
+        void acknowledgeInstantOrder(matchedOrder.id).catch(() => {});
+      }
       sound.playSuccessBeep();
       setSuccessMsg(`Loaded ${matchedOrder.invoice_number}`);
       setScanInput('');
@@ -772,6 +869,52 @@ export const PackingView: React.FC = () => {
     }
   };
 
+  const handleRetrySingleCourier = async (order: Order) => {
+    setDispatchingId(order.id);
+    setQuickActionBusy(true);
+    setTrackErrorMsg(null);
+    setErrorMsg(null);
+    try {
+      const updated = await retryCourierBooking(order.id);
+      sound.playSuccessBeep();
+      if (lastPackedOrder?.id === updated.id) {
+        setLastPackedOrder(updated);
+      }
+      setFlowMsg(
+        `${order.invoice_number} retried & booked (${updated.courier_tracking_code}). Print thermal label next.`
+      );
+      setSuccessMsg(`${order.invoice_number} retried & booked (${updated.courier_tracking_code}).`);
+    } catch (err: any) {
+      const msg = err.message || 'Steadfast retry failed';
+      setTrackErrorMsg(msg);
+      setErrorMsg(msg);
+      sound.playErrorBuzzer();
+    } finally {
+      setDispatchingId(null);
+      setQuickActionBusy(false);
+    }
+  };
+
+  const handleRetryAllCourier = async () => {
+    setIsRetryingAll(true);
+    setTrackErrorMsg(null);
+    try {
+      const result = await retryAllCourierBookings();
+      if (result.succeeded > 0) {
+        sound.playSuccessBeep();
+        setFlowMsg(`Retried queue: ${result.succeeded} booked${result.failed > 0 ? `, ${result.failed} still pending` : ''}.`);
+      } else if (result.failed > 0) {
+        sound.playErrorBuzzer();
+        setTrackErrorMsg(`Steadfast API still unreachable (${result.failed} queued). Use Enter Portal Tracking or Address Sticker as fallback.`);
+      }
+    } catch (err: any) {
+      sound.playErrorBuzzer();
+      setTrackErrorMsg(err.message || 'Retry failed');
+    } finally {
+      setIsRetryingAll(false);
+    }
+  };
+
   const handleBookAllUnbooked = async () => {
     const unbooked = filteredPacked.filter(o => stageOf(o) === 'packed' && o.fulfillment_method === 'steadfast');
     if (unbooked.length === 0) return;
@@ -992,6 +1135,62 @@ export const PackingView: React.FC = () => {
         </div>
       </div>
 
+      {unacknowledgedInstantOrders.length > 0 && (
+        <div
+          role="alert"
+          className="bg-[color-mix(in_srgb,var(--status-red)_10%,var(--card))] border border-[var(--status-red)] rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <BellRing className="w-4 h-4 text-[var(--status-red)] shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <div className="font-bold text-[var(--status-red)]">
+                {unacknowledgedInstantOrders.length} Urgent 1-Hour Instant Delivery Order
+                {unacknowledgedInstantOrders.length > 1 ? 's' : ''} Waiting
+              </div>
+              <div className="text-[var(--text-secondary)] mt-0.5 font-num">
+                {unacknowledgedInstantOrders
+                  .slice(0, 3)
+                  .map(o => `${o.invoice_number} (${o.customer_name})`)
+                  .join(' · ')}
+                {unacknowledgedInstantOrders.length > 3
+                  ? ` +${unacknowledgedInstantOrders.length - 3} more`
+                  : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('station');
+                handleSelectOrder(unacknowledgedInstantOrders[0]);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[var(--status-red)] text-white text-xs font-semibold hover:opacity-90 cursor-pointer"
+            >
+              Open Order
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void acknowledgeInstantOrder(unacknowledgedInstantOrders[0].id).catch(() => {});
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              Acknowledge
+            </button>
+            <button
+              type="button"
+              onClick={() => setInstantMuted(m => !m)}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer flex items-center gap-1"
+            >
+              {instantMuted ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span>{instantMuted ? 'Unmute Alert' : 'Mute Alert'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeTab === 'station' ? (
         <div className="space-y-4">
           {/* Post-Pack Instant Action Strip — avoids switching tabs after every order */}
@@ -1010,24 +1209,71 @@ export const PackingView: React.FC = () => {
 
               <div className="flex items-center flex-wrap gap-2">
                 {liveLastPackedOrder.fulfillment_method === 'steadfast' && (
-                  <button
-                    type="button"
-                    disabled={quickActionBusy}
-                    onClick={() => handleQuickBookAndPrint(liveLastPackedOrder)}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold hover:opacity-90 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {liveLastPackedOrder.courier_booked ? (
+                  <>
+                    {!liveLastPackedOrder.courier_booked && liveLastPackedOrder.courier_booking_state === 'retry_queued' ? (
                       <>
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Print 4x6 Label</span>
+                        <span className="px-2 py-1 rounded bg-[color-mix(in_srgb,var(--status-red)_12%,transparent)] text-[var(--status-red)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] text-[11px] font-bold">
+                          Steadfast Offline · Queued
+                        </span>
+                        <button
+                          type="button"
+                          disabled={quickActionBusy}
+                          onClick={() => handleRetrySingleCourier(liveLastPackedOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold hover:opacity-90 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${quickActionBusy ? 'animate-spin' : ''}`} />
+                          <span>Retry Steadfast</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenManualBookModal(liveLastPackedOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer flex items-center gap-1.5"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Enter Portal Tracking</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAddressSticker(liveLastPackedOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer flex items-center gap-1.5"
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>Address Sticker</span>
+                        </button>
                       </>
                     ) : (
                       <>
-                        <Zap className="w-3.5 h-3.5" />
-                        <span>{quickActionBusy ? 'Booking...' : 'Book Steadfast & Print Label'}</span>
+                        <button
+                          type="button"
+                          disabled={quickActionBusy}
+                          onClick={() => handleQuickBookAndPrint(liveLastPackedOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold hover:opacity-90 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {liveLastPackedOrder.courier_booked ? (
+                            <>
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Print 4x6 Label</span>
+                            </>
+                          ) : (
+                            <>
+                              <Zap className="w-3.5 h-3.5" />
+                              <span>{quickActionBusy ? 'Booking...' : 'Book Steadfast & Print Label'}</span>
+                            </>
+                          )}
+                        </button>
+                        {!liveLastPackedOrder.courier_booked && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenManualBookModal(liveLastPackedOrder)}
+                            className="px-3 py-1.5 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer flex items-center gap-1.5"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Enter Portal Tracking</span>
+                          </button>
+                        )}
                       </>
                     )}
-                  </button>
+                  </>
                 )}
 
                 {liveLastPackedOrder.fulfillment_method === 'instant_delivery' && (
@@ -1178,6 +1424,8 @@ export const PackingView: React.FC = () => {
                 ) : (
                   filteredPending.map(order => {
                     const isSelected = selectedOrder?.id === order.id;
+                    const isInstant = order.fulfillment_method === 'instant_delivery';
+                    const isUnackInstant = isInstant && !order.instant_acknowledged_at;
                     const totalBottles = order.items.reduce((s, i) => s + i.quantity, 0);
 
                     return (
@@ -1185,17 +1433,46 @@ export const PackingView: React.FC = () => {
                         key={order.id}
                         type="button"
                         onClick={() => handleSelectOrder(order)}
-                        className={`w-full px-3.5 py-3 text-left cursor-pointer transition-colors flex flex-col gap-1 ${
-                          isSelected
-                            ? 'bg-[color-mix(in_srgb,var(--accent)_8%,var(--card))]'
-                            : 'bg-[var(--card)] hover:bg-[var(--surface-sunken)]'
+                        className={`w-full px-3.5 py-3 text-left cursor-pointer transition-colors flex flex-col gap-1 border-l-2 ${
+                          isUnackInstant
+                            ? 'border-l-[var(--status-red)] bg-[color-mix(in_srgb,var(--status-red)_7%,var(--card))] hover:bg-[color-mix(in_srgb,var(--status-red)_11%,var(--card))]'
+                            : order.repack_required
+                            ? 'border-l-[var(--status-amber)] bg-[color-mix(in_srgb,var(--status-amber)_7%,var(--card))] hover:bg-[color-mix(in_srgb,var(--status-amber)_11%,var(--card))]'
+                            : isInstant
+                            ? 'border-l-[var(--status-amber)] bg-[color-mix(in_srgb,var(--status-amber)_5%,var(--card))] hover:bg-[var(--surface-sunken)]'
+                            : isSelected
+                            ? 'border-l-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_8%,var(--card))]'
+                            : 'border-l-transparent bg-[var(--card)] hover:bg-[var(--surface-sunken)]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-num font-bold text-xs text-[var(--accent)]">
-                            {order.invoice_number}
-                          </span>
-                          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span className="font-num font-bold text-xs text-[var(--accent)]">
+                              {order.invoice_number}
+                            </span>
+                            {order.repack_required && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-[var(--status-amber)] text-white">
+                                RE-PACK
+                              </span>
+                            )}
+                            {order.courier_rebook_required && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-[color-mix(in_srgb,var(--status-red)_14%,transparent)] text-[var(--status-red)] border border-[color-mix(in_srgb,var(--status-red)_32%,transparent)]">
+                                RE-BOOK
+                              </span>
+                            )}
+                            {isInstant && (
+                              <span
+                                className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                                  isUnackInstant
+                                    ? 'bg-[var(--status-red)] text-white'
+                                    : 'bg-[color-mix(in_srgb,var(--status-amber)_16%,transparent)] text-[var(--status-amber)] border border-[color-mix(in_srgb,var(--status-amber)_35%,transparent)]'
+                                }`}
+                              >
+                                {isUnackInstant ? 'URGENT 1-HR' : '1-HR INSTANT'}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-medium text-[var(--text-secondary)] shrink-0">
                             {formatFulfillmentLabel(order)}
                           </span>
                         </div>
@@ -1249,6 +1526,16 @@ export const PackingView: React.FC = () => {
                         <h3 className="text-base font-bold text-[var(--text)] truncate">
                           {selectedOrder.customer_name}
                         </h3>
+                        {selectedOrder.repack_required && (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-[var(--status-amber)] text-white uppercase">
+                            Re-Pack Required
+                          </span>
+                        )}
+                        {selectedOrder.courier_rebook_required && (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-[var(--status-red)] text-white uppercase">
+                            Re-Book Steadfast
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-[var(--text-secondary)] font-num mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span>{selectedOrder.customer_phone}</span>
@@ -1296,6 +1583,28 @@ export const PackingView: React.FC = () => {
                       )}
                     </div>
                   </div>
+
+                  {/* Modified-After-Packing Alert Banner */}
+                  {(selectedOrder.repack_required || selectedOrder.courier_rebook_required) && (
+                    <div className="px-3.5 py-2.5 bg-[color-mix(in_srgb,var(--status-amber)_12%,var(--surface))] border border-[color-mix(in_srgb,var(--status-amber)_40%,transparent)] rounded-lg text-xs space-y-1">
+                      <div className="font-bold text-[var(--status-amber)] flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Order Edited After Packing — Re-Verify All Bottles</span>
+                      </div>
+                      {selectedOrder.edit_diff_summary && selectedOrder.edit_diff_summary.length > 0 && (
+                        <ul className="list-disc pl-5 text-[11px] text-[var(--text-secondary)] space-y-0.5 font-num">
+                          {selectedOrder.edit_diff_summary.map((line, i) => (
+                            <li key={i}>{line}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {selectedOrder.courier_rebook_required && (
+                        <div className="text-[11px] font-semibold text-[var(--status-red)] pt-0.5">
+                          Previous Steadfast consignment #{selectedOrder.previous_consignment_id || 'N/A'} ({selectedOrder.previous_tracking_code || 'N/A'}) is invalidated — re-book Steadfast after re-packing.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Packing Note (only when present) */}
                   {selectedOrder.packing_note && (
@@ -1797,6 +2106,31 @@ export const PackingView: React.FC = () => {
             </div>
           )}
 
+          {courierRetryQueue.length > 0 && (
+            <div className="p-3 bg-[color-mix(in_srgb,var(--status-amber)_10%,var(--card))] border border-[var(--status-amber)] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--status-amber)] shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-[var(--status-amber)]">
+                    Steadfast API Outage Queue: {courierRetryQueue.length} order{courierRetryQueue.length > 1 ? 's' : ''} awaiting booking
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Retry API booking when Steadfast recovers, or enter tracking manually from Steadfast Web Portal / print an Address Sticker.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isRetryingAll}
+                onClick={handleRetryAllCourier}
+                className="px-3 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-semibold rounded-lg hover:opacity-90 cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRetryingAll ? 'animate-spin' : ''}`} />
+                <span>{isRetryingAll ? 'Retrying...' : `Retry All Failed (${courierRetryQueue.length})`}</span>
+              </button>
+            </div>
+          )}
+
           {/* Operations & Scanner Bar */}
           <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2089,15 +2423,59 @@ export const PackingView: React.FC = () => {
                             <td>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {stage === 'packed' && order.fulfillment_method === 'steadfast' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleBook(order)}
-                                    disabled={busy}
-                                    className="px-2.5 py-1 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-contrast)] text-[11px] font-semibold rounded cursor-pointer flex items-center gap-1 disabled:opacity-50"
-                                  >
-                                    <Send className="w-3 h-3" />
-                                    <span>{busy ? 'Booking...' : 'Book Steadfast'}</span>
-                                  </button>
+                                  <>
+                                    {order.courier_booking_state === 'retry_queued' ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRetrySingleCourier(order)}
+                                          disabled={busy}
+                                          title={order.courier_last_error || 'Retry Steadfast API booking'}
+                                          className="px-2.5 py-1 bg-[var(--status-amber)] hover:opacity-90 text-white text-[11px] font-semibold rounded cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                                        >
+                                          <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+                                          <span>{busy ? 'Retrying...' : 'Retry Steadfast'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenManualBookModal(order)}
+                                          className="px-2.5 py-1 bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] text-[11px] font-semibold rounded cursor-pointer border border-[var(--border)] flex items-center gap-1"
+                                        >
+                                          <KeyRound className="w-3 h-3" />
+                                          <span>Portal Tracking</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenAddressSticker(order)}
+                                          className="px-2.5 py-1 bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] text-[11px] font-semibold rounded cursor-pointer border border-[var(--border)] flex items-center gap-1"
+                                        >
+                                          <MapPin className="w-3 h-3" />
+                                          <span>Address Sticker</span>
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleBook(order)}
+                                          disabled={busy}
+                                          className="px-2.5 py-1 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-contrast)] text-[11px] font-semibold rounded cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                                        >
+                                          <Send className="w-3 h-3" />
+                                          <span>{busy ? 'Booking...' : 'Book Steadfast'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenManualBookModal(order)}
+                                          className="px-2 py-1 bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] text-[11px] font-semibold rounded cursor-pointer border border-[var(--border)] flex items-center gap-1"
+                                          title="Enter tracking number manually from Steadfast Web Portal"
+                                        >
+                                          <KeyRound className="w-3 h-3" />
+                                          <span>Portal Entry</span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </>
                                 )}
 
                                 {stage === 'instant_ready' && (
@@ -2277,6 +2655,98 @@ export const PackingView: React.FC = () => {
           packingNote={selectedOrder?.packing_note}
           orderInvoiceNumber={selectedOrder?.invoice_number}
         />
+      )}
+      {/* Manual Steadfast Portal Tracking Entry Modal */}
+      {manualBookOrder && (
+        <Modal
+          open={Boolean(manualBookOrder)}
+          onClose={() => setManualBookOrder(null)}
+          size="md"
+          title={`Manual Steadfast Tracking: ${manualBookOrder.invoice_number}`}
+          subtitle="Fallback when Steadfast API is unreachable — enter tracking details booked via Steadfast Web Portal."
+        >
+          <form onSubmit={handleSubmitManualBooking} className="space-y-3 text-xs">
+            {manualError && (
+              <div className="p-2.5 rounded-lg bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] text-[var(--status-red)] border border-[color-mix(in_srgb,var(--status-red)_28%,transparent)] font-semibold">
+                {manualError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                Steadfast Tracking Code *
+              </label>
+              <input
+                type="text"
+                value={manualTracking}
+                onChange={e => setManualTracking(e.target.value)}
+                placeholder="e.g. SF-PORTAL-99812"
+                className="erp-input w-full font-num font-bold"
+                required
+                autoFocus
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                  Consignment ID *
+                </label>
+                <input
+                  type="text"
+                  value={manualCid}
+                  onChange={e => setManualCid(e.target.value)}
+                  placeholder="e.g. 10442290"
+                  className="erp-input w-full font-num"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                  Carrier Charge (BDT, optional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={manualCharge}
+                  onChange={e => setManualCharge(e.target.value)}
+                  className="erp-input w-full font-num"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                Notes (optional)
+              </label>
+              <input
+                type="text"
+                value={manualNotes}
+                onChange={e => setManualNotes(e.target.value)}
+                placeholder="Booked via Steadfast web portal during API outage"
+                className="erp-input w-full"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => setManualBookOrder(null)}
+                className="erp-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={manualBusy}
+                className="erp-btn-primary"
+              >
+                {manualBusy ? 'Saving...' : 'Save Portal Tracking'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );

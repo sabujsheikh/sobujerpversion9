@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Printer, Receipt, CheckCircle2, Camera, Download, Image as ImageIcon, Check } from 'lucide-react';
+import { Printer, Receipt, CheckCircle2, Camera, Download, Image as ImageIcon, Check, AlertTriangle, Award } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { Product, Order, WalkInDraft, WalkInDraftLineRemovalReason } from '../../types';
+import { Product, Order, WalkInDraft, WalkInDraftLineRemovalReason, DuplicateOrderMatch, MembershipSettings, MembershipTierKey } from '../../types';
 import { InvoiceModal } from './InvoiceModal';
 import { Modal } from '../common/Modal';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
@@ -106,6 +106,7 @@ export const WalkInPOS: React.FC = () => {
   const counterAddWalkInDraftMismatch = appCtx?.counterAddWalkInDraftMismatch;
   const counterDismissWalkInDraftMismatch = appCtx?.counterDismissWalkInDraftMismatch;
   const completeWalkInDraft = appCtx?.completeWalkInDraft;
+  const checkDuplicateOrders = appCtx?.checkDuplicateOrders;
 
   const { currentUser } = useAuth();
 
@@ -194,6 +195,13 @@ export const WalkInPOS: React.FC = () => {
   const [counterDiscountMode, setCounterDiscountMode] = useState<OrderDiscountMode>('fixed');
   const [counterDiscountValue, setCounterDiscountValue] = useState<number>(0);
 
+  const [enrollMembership, setEnrollMembership] = useState<boolean>(false);
+  const [memberBirthdayMonth, setMemberBirthdayMonth] = useState<string>('');
+  const [applyMemberDiscount, setApplyMemberDiscount] = useState<boolean>(false);
+  const [redeemPointsInput, setRedeemPointsInput] = useState<number>(0);
+  const [counterApplyMemberDiscount, setCounterApplyMemberDiscount] = useState<boolean>(false);
+  const [counterRedeemPoints, setCounterRedeemPoints] = useState<number>(0);
+
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('cash');
   const [bankAccount, setBankAccount] = useState<'acc_bank' | 'acc_bank_personal'>('acc_bank');
   const [splitRows, setSplitRows] = useState<SplitRow[]>(initialSplitRows);
@@ -201,6 +209,8 @@ export const WalkInPOS: React.FC = () => {
 
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateOrderMatch[]>([]);
+  const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -260,6 +270,32 @@ export const WalkInPOS: React.FC = () => {
       // ignore storage quota errors
     }
   }, [cart, customerName, customerPhone, deliveryAddress, wholesaleMode, selectedTesters, orderDiscountMode, orderDiscountValue]);
+
+  useEffect(() => {
+    setDuplicateAcknowledged(false);
+    if (!checkDuplicateOrders || !isValidBdPhone(customerPhone)) {
+      setDuplicateMatches([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const matches = await checkDuplicateOrders({
+          customer_phone: normalizeBdPhone(customerPhone),
+          items: cart.map(it => ({ product_id: it.product.id, quantity: it.quantity })),
+        });
+        if (!cancelled) {
+          setDuplicateMatches(Array.isArray(matches) ? matches : []);
+        }
+      } catch {
+        if (!cancelled) setDuplicateMatches([]);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [customerPhone, cart, checkDuplicateOrders]);
 
   useEffect(() => {
     const handleFocus = () => setScannerListening(document.visibilityState === 'visible');
@@ -362,6 +398,11 @@ export const WalkInPOS: React.FC = () => {
   const setSaleMode = useCallback(
     (wholesale: boolean) => {
       setWholesaleMode(wholesale);
+      if (wholesale) {
+        setEnrollMembership(false);
+        setApplyMemberDiscount(false);
+        setRedeemPointsInput(0);
+      }
       setCart(prev =>
         prev.map(it => ({
           ...it,
@@ -453,66 +494,84 @@ export const WalkInPOS: React.FC = () => {
   const handleScanRef = useRef(handleScanCode);
   handleScanRef.current = handleScanCode;
 
+  // Always-ready Global USB Barcode Scanner (Keyboard Wedge) Listener
   useEffect(() => {
     let buffer = '';
-    let lastTime = 0;
-    let gaps: number[] = [];
-    let beforeFocus: { el: HTMLInputElement | HTMLTextAreaElement; value: string } | null = null;
+    let lastKeyTime = 0;
+    let keystrokeGaps: number[] = [];
 
-    const resetBurst = () => {
-      buffer = '';
-      lastTime = 0;
-      gaps = [];
-      beforeFocus = null;
-    };
-
-    const handleCaptureKeyDown = (e: KeyboardEvent) => {
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      // Ignore modifier combinations like Ctrl+C, Ctrl+F, Alt+Tab, etc.
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isInput =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.isContentEditable);
+
+      const tagName = activeEl?.tagName;
+      const inputType = (activeEl as HTMLInputElement)?.type;
+      const isBarcodeSpecificInput =
+        isInput &&
+        (activeEl?.getAttribute('placeholder')?.toLowerCase().includes('barcode') ||
+          activeEl?.classList?.contains('barcode-input'));
+
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       if (e.key === 'Enter') {
-        if (buffer.length >= 6 && gaps.every(g => g <= 50)) {
+        // If user pressed Enter inside search box or regular input, let normal handlers run
+        if (isInput && !isBarcodeSpecificInput) {
+          buffer = '';
+          lastKeyTime = 0;
+          keystrokeGaps = [];
+          return;
+        }
+
+        // If buffer has valid scanner burst length (>= 3 chars with tight inter-key timing or direct wedge)
+        const isFastBurst = buffer.length >= 3 && keystrokeGaps.every(g => g <= 80);
+        if (buffer.trim().length >= 3 && (isFastBurst || isBarcodeSpecificInput || !isInput)) {
           e.preventDefault();
           e.stopPropagation();
-          const active = document.activeElement;
-          if (beforeFocus && beforeFocus.el === active) {
-            const proto =
-              beforeFocus.el instanceof HTMLTextAreaElement
-                ? window.HTMLTextAreaElement.prototype
-                : window.HTMLInputElement.prototype;
-            const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            nativeSetter?.call(beforeFocus.el, beforeFocus.value);
-            beforeFocus.el.dispatchEvent(new Event('input', { bubbles: true }));
+          const code = buffer.trim();
+          buffer = '';
+          lastKeyTime = 0;
+          keystrokeGaps = [];
+          if (activeEl && activeEl instanceof HTMLInputElement && isBarcodeSpecificInput) {
+            activeEl.value = '';
           }
-          const code = buffer;
-          resetBurst();
           handleScanRef.current(code);
-        } else {
-          resetBurst();
+          return;
         }
+        buffer = '';
+        lastKeyTime = 0;
+        keystrokeGaps = [];
         return;
       }
 
       if (e.key.length !== 1) return;
-      if (lastTime > 0 && now - lastTime > 50) {
-        resetBurst();
-      }
-      if (buffer === '') {
-        const active = document.activeElement;
-        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-          beforeFocus = { el: active, value: active.value };
-        } else {
-          beforeFocus = null;
+
+      // If typing normally in a search box or text input at human speed (> 100ms between chars), do not intercept
+      if (isInput && !isBarcodeSpecificInput) {
+        if (lastKeyTime > 0 && now - lastKeyTime > 120) {
+          buffer = '';
+          keystrokeGaps = [];
         }
-      } else {
-        gaps.push(now - lastTime);
       }
+
+      if (lastKeyTime > 0) {
+        keystrokeGaps.push(now - lastKeyTime);
+        if (keystrokeGaps.length > 20) keystrokeGaps.shift();
+      }
+
       buffer += e.key;
-      lastTime = now;
+      lastKeyTime = now;
     };
 
-    document.addEventListener('keydown', handleCaptureKeyDown, true);
-    return () => document.removeEventListener('keydown', handleCaptureKeyDown, true);
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
   }, []);
 
   const handleBarcodeSubmit = (e: React.FormEvent) => {
@@ -625,6 +684,78 @@ export const WalkInPOS: React.FC = () => {
     return counterDraft.items.every(isCounterLineOk);
   }, [counterDraft, counterActiveLines.length, isCounterLineOk]);
 
+  const membershipSettings: MembershipSettings | null =
+    appCtx?.membershipDashboard?.settings || settings?.membership || null;
+  const membershipEnabled = Boolean(membershipSettings?.enabled);
+
+  const counterMatchedCustomer = useMemo(() => {
+    const raw = counterDraft?.customer_phone || '';
+    if (!isValidBdPhone(raw)) return null;
+    const norm = normalizeBdPhone(raw);
+    return (
+      nonAnonCustomers.find((c: any) => {
+        const cNorm = normalizeBdPhone(c.phone || '');
+        return cNorm && cNorm === norm;
+      }) || null
+    );
+  }, [nonAnonCustomers, counterDraft?.customer_phone]);
+
+  const activeMemberCustomer =
+    view === 'counter' ? counterMatchedCustomer : matchedCustomerByPhone;
+  const activeIsWholesale =
+    view === 'counter' ? counterDraft?.sale_type === 'wholesale' : wholesaleMode;
+  const isActiveEnrolledMember = Boolean(
+    membershipEnabled &&
+      !activeIsWholesale &&
+      activeMemberCustomer &&
+      activeMemberCustomer.membership_enrolled &&
+      activeMemberCustomer.customer_type !== 'wholesale'
+  );
+  const canEnrollInPos = Boolean(
+    membershipEnabled &&
+      view === 'new' &&
+      !wholesaleMode &&
+      isValidBdPhone(customerPhone) &&
+      customerName.trim().length > 0 &&
+      (!matchedCustomerByPhone ||
+        (!matchedCustomerByPhone.membership_enrolled &&
+          matchedCustomerByPhone.customer_type !== 'wholesale'))
+  );
+
+  const computeEffectiveTier = useCallback(
+    (cust: any): MembershipTierKey => {
+      if (!cust || !membershipSettings) return 'silver';
+      const spend = Number(cust.membership_qualifying_spend ?? cust.total_spent ?? 0);
+      const orders = Number(cust.membership_qualifying_orders ?? cust.completed_count ?? 0);
+      if (spend >= membershipSettings.platinum_spend_threshold) return 'platinum';
+      if (
+        spend >= membershipSettings.gold_spend_threshold ||
+        orders >= membershipSettings.gold_orders_threshold
+      ) {
+        return 'gold';
+      }
+      return (cust.membership_tier as MembershipTierKey) || 'silver';
+    },
+    [membershipSettings]
+  );
+
+  const effectiveMemberTier: MembershipTierKey = useMemo(() => {
+    if (isActiveEnrolledMember && activeMemberCustomer) {
+      return computeEffectiveTier(activeMemberCustomer);
+    }
+    if (canEnrollInPos && enrollMembership && matchedCustomerByPhone) {
+      return computeEffectiveTier(matchedCustomerByPhone);
+    }
+    return 'silver';
+  }, [
+    isActiveEnrolledMember,
+    activeMemberCustomer,
+    canEnrollInPos,
+    enrollMembership,
+    matchedCustomerByPhone,
+    computeEffectiveTier,
+  ]);
+
   const activeTotals = useMemo(() => {
     const gross =
       view === 'counter' && counterDraft
@@ -642,10 +773,114 @@ export const WalkInPOS: React.FC = () => {
       dMode === 'percent'
         ? Math.min(afterItemDisc, Math.round(afterItemDisc * (Math.min(100, cleanVal) / 100)))
         : Math.min(afterItemDisc, Math.round(cleanVal));
-    const disc = itemDisc + orderDisc;
-    const totalDue = Math.max(0, afterItemDisc - orderDisc);
-    return { gross, itemDisc, orderDisc, disc, totalDue };
-  }, [view, counterDraft, cart, orderDiscountMode, orderDiscountValue, counterDiscountMode, counterDiscountValue]);
+    const afterManualDisc = Math.max(0, afterItemDisc - orderDisc);
+
+    const wantsMemberDiscount =
+      view === 'counter' ? counterApplyMemberDiscount : applyMemberDiscount;
+    const canApplyTierDiscount =
+      membershipEnabled &&
+      !activeIsWholesale &&
+      wantsMemberDiscount &&
+      (isActiveEnrolledMember || (canEnrollInPos && enrollMembership));
+    const tierDiscountPercent =
+      canApplyTierDiscount && membershipSettings
+        ? effectiveMemberTier === 'platinum'
+          ? membershipSettings.platinum_discount_percent
+          : effectiveMemberTier === 'gold'
+          ? membershipSettings.gold_discount_percent
+          : 0
+        : 0;
+    const memberDisc =
+      tierDiscountPercent > 0 && afterManualDisc > 0
+        ? Math.min(afterManualDisc, Math.round((afterManualDisc * tierDiscountPercent) / 100))
+        : 0;
+    const afterMemberDisc = Math.max(0, afterManualDisc - memberDisc);
+
+    const maxRedeemByBill =
+      membershipSettings && afterMemberDisc > 0
+        ? Math.floor((afterMemberDisc * membershipSettings.max_redeem_bill_percent) / 100)
+        : 0;
+    const availableMemberPoints = isActiveEnrolledMember
+      ? Math.max(0, Math.floor(activeMemberCustomer?.membership_points || 0))
+      : 0;
+    const maxRedeemablePoints = Math.min(availableMemberPoints, maxRedeemByBill);
+
+    const rawRequestedPts =
+      view === 'counter' ? counterRedeemPoints : redeemPointsInput;
+    const requestedPts = isActiveEnrolledMember
+      ? Math.max(0, Math.trunc(Number(rawRequestedPts) || 0))
+      : 0;
+
+    let redeemValidationError = '';
+    if (requestedPts > 0 && membershipSettings) {
+      if (requestedPts < membershipSettings.min_redeem_points) {
+        redeemValidationError = `Minimum ${membershipSettings.min_redeem_points} pts required to redeem.`;
+      } else if (requestedPts > availableMemberPoints) {
+        redeemValidationError = `Only ${availableMemberPoints} pts available.`;
+      } else if (requestedPts > maxRedeemByBill) {
+        redeemValidationError = `Max ${membershipSettings.max_redeem_bill_percent}% of net bill (${maxRedeemByBill} pts).`;
+      }
+    }
+
+    const pointsRedeemDisc =
+      requestedPts > 0 && !redeemValidationError
+        ? Math.min(afterMemberDisc, requestedPts)
+        : 0;
+
+    const disc = itemDisc + orderDisc + memberDisc + pointsRedeemDisc;
+    const totalDue = Math.max(0, afterMemberDisc - pointsRedeemDisc);
+
+    const earnsMembership =
+      membershipEnabled &&
+      !activeIsWholesale &&
+      (isActiveEnrolledMember || (canEnrollInPos && enrollMembership));
+    const earnRate =
+      earnsMembership && membershipSettings
+        ? effectiveMemberTier === 'platinum'
+          ? membershipSettings.platinum_earn_rate
+          : effectiveMemberTier === 'gold'
+          ? membershipSettings.gold_earn_rate
+          : membershipSettings.silver_earn_rate
+        : 0;
+    const estimatedEarnPoints =
+      earnsMembership && earnRate > 0 ? Math.floor((totalDue / 100) * earnRate) : 0;
+
+    return {
+      gross,
+      itemDisc,
+      orderDisc,
+      memberDisc,
+      tierDiscountPercent,
+      pointsRedeemDisc,
+      disc,
+      totalDue,
+      maxRedeemByBill,
+      availableMemberPoints,
+      maxRedeemablePoints,
+      redeemValidationError,
+      estimatedEarnPoints,
+    };
+  }, [
+    view,
+    counterDraft,
+    cart,
+    orderDiscountMode,
+    orderDiscountValue,
+    counterDiscountMode,
+    counterDiscountValue,
+    counterApplyMemberDiscount,
+    applyMemberDiscount,
+    counterRedeemPoints,
+    redeemPointsInput,
+    membershipEnabled,
+    membershipSettings,
+    activeIsWholesale,
+    isActiveEnrolledMember,
+    activeMemberCustomer,
+    canEnrollInPos,
+    enrollMembership,
+    effectiveMemberTier,
+  ]);
 
   const roundedTotalDue = Math.round(activeTotals.totalDue);
   const splitSum = useMemo(
@@ -722,6 +957,10 @@ export const WalkInPOS: React.FC = () => {
     setWholesaleMode(false);
     setOrderDiscountMode('fixed');
     setOrderDiscountValue(0);
+    setEnrollMembership(false);
+    setMemberBirthdayMonth('');
+    setApplyMemberDiscount(false);
+    setRedeemPointsInput(0);
     setPaymentMethod('cash');
     setBankAccount('acc_bank');
     setSplitRows(initialSplitRows());
@@ -806,6 +1045,11 @@ export const WalkInPOS: React.FC = () => {
             ? splitRows.map(r => ({ method: r.method, amount: Math.max(0, Math.round(Number(r.amount) || 0)) }))
             : undefined,
         transaction_ref: transactionRef.trim() || undefined,
+        membership_apply_tier_discount: isActiveEnrolledMember && applyMemberDiscount,
+        membership_points_to_redeem:
+          isActiveEnrolledMember && redeemPointsInput > 0
+            ? Math.trunc(redeemPointsInput)
+            : undefined,
         testers: selectedTesters.length > 0 ? selectedTesters : undefined,
         items: cart.map(it => ({
           product_id: it.product.id,
@@ -868,6 +1112,10 @@ export const WalkInPOS: React.FC = () => {
         setSplitRows(initialSplitRows());
       }
       setTransactionRef(snap.transaction_ref || '');
+      setEnrollMembership(false);
+      setMemberBirthdayMonth('');
+      setApplyMemberDiscount(Boolean(snap.membership_apply_tier_discount));
+      setRedeemPointsInput(snap.membership_points_to_redeem || 0);
       setSelectedTesters(
         (snap.testers || []).map(t => ({
           product_id: t.product_id,
@@ -891,6 +1139,8 @@ export const WalkInPOS: React.FC = () => {
     setCounterDraftId(draft.id);
     setCounterDiscountMode(draft.order_discount_mode === 'percent' ? 'percent' : 'fixed');
     setCounterDiscountValue(draft.order_discount_value ?? draft.discount_amount ?? 0);
+    setCounterApplyMemberDiscount(Boolean(draft.membership_apply_tier_discount));
+    setCounterRedeemPoints(draft.membership_points_to_redeem || 0);
     setPaymentMethod(draft.payment_method || 'cash');
     if (draft.bank_account) setBankAccount(draft.bank_account);
     if (draft.split_rows && draft.split_rows.length >= 2) {
@@ -922,6 +1172,14 @@ export const WalkInPOS: React.FC = () => {
         setErrorMsg('Split amounts must add up to the total due.');
         return;
       }
+      if (activeTotals.redeemValidationError) {
+        setErrorMsg(activeTotals.redeemValidationError);
+        return;
+      }
+      if (duplicateMatches.length > 0 && !duplicateAcknowledged) {
+        setErrorMsg('Recent matching order found for this phone. Confirm below to proceed.');
+        return;
+      }
       if (!createOrder) return;
       setIsSubmitting(true);
       try {
@@ -942,6 +1200,19 @@ export const WalkInPOS: React.FC = () => {
           testers: selectedTesters.length > 0 ? selectedTesters : undefined,
           delivery_charge: 0,
           discount_amount: activeTotals.orderDisc,
+          enroll_membership: canEnrollInPos && enrollMembership ? true : undefined,
+          birthday_month:
+            canEnrollInPos && enrollMembership && memberBirthdayMonth
+              ? Number(memberBirthdayMonth)
+              : undefined,
+          apply_member_discount:
+            (isActiveEnrolledMember || (canEnrollInPos && enrollMembership)) && applyMemberDiscount
+              ? true
+              : undefined,
+          redeem_points:
+            isActiveEnrolledMember && activeTotals.pointsRedeemDisc > 0
+              ? activeTotals.pointsRedeemDisc
+              : undefined,
           payment_info: buildPaymentInfoPayload(roundedTotalDue),
         });
         clearNewSaleSession();
@@ -955,6 +1226,10 @@ export const WalkInPOS: React.FC = () => {
       }
     } else if (view === 'counter' && counterDraft) {
       if (!allCounterOk) return;
+      if (activeTotals.redeemValidationError) {
+        setErrorMsg(activeTotals.redeemValidationError);
+        return;
+      }
       if (paymentMethod === 'split' && splitSum !== roundedTotalDue) {
         setErrorMsg('Split amounts must add up to the total due.');
         return;
@@ -967,10 +1242,17 @@ export const WalkInPOS: React.FC = () => {
           order_discount_mode: counterDiscountMode,
           order_discount_value: counterDiscountValue,
           discount_amount: activeTotals.orderDisc,
+          membership_apply_tier_discount: Boolean(counterApplyMemberDiscount),
+          membership_points_to_redeem:
+            isActiveEnrolledMember && activeTotals.pointsRedeemDisc > 0
+              ? activeTotals.pointsRedeemDisc
+              : 0,
         });
         setCounterDraftId(null);
         setCounterDiscountMode('fixed');
         setCounterDiscountValue(0);
+        setCounterApplyMemberDiscount(false);
+        setCounterRedeemPoints(0);
         setView('drafts');
         setSplitRows(initialSplitRows());
         setPaymentMethod('cash');
@@ -1006,8 +1288,9 @@ export const WalkInPOS: React.FC = () => {
 
   const completeDisabled =
     isSubmitting ||
+    Boolean(activeTotals.redeemValidationError) ||
     (view === 'new'
-      ? cart.length === 0 || isSplitMismatch
+      ? cart.length === 0 || isSplitMismatch || (duplicateMatches.length > 0 && !duplicateAcknowledged)
       : view === 'counter'
       ? !allCounterOk || isSplitMismatch
       : true);
@@ -1138,6 +1421,9 @@ export const WalkInPOS: React.FC = () => {
               if (!nextVal.trim() || isValidBdPhone(nextVal)) {
                 setPhoneTouched(false);
               }
+              setApplyMemberDiscount(false);
+              setRedeemPointsInput(0);
+              setEnrollMembership(false);
               if (errorMsg) setErrorMsg('');
             }}
             onBlur={() => {
@@ -1164,6 +1450,169 @@ export const WalkInPOS: React.FC = () => {
             </div>
           )}
         </div>
+
+        {membershipEnabled && !activeIsWholesale && (isActiveEnrolledMember || canEnrollInPos) && (
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Award className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="text-[12px] font-semibold text-[var(--text)] truncate">
+                  Mirage Scent Club
+                </span>
+              </div>
+              {isActiveEnrolledMember && activeMemberCustomer && (
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 tabular-nums shrink-0">
+                  {effectiveMemberTier} · {activeMemberCustomer.membership_number}
+                </span>
+              )}
+            </div>
+
+            {isActiveEnrolledMember && activeMemberCustomer ? (
+              <>
+                <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)] tabular-nums">
+                  <span>Available points</span>
+                  <span className="font-semibold text-[var(--text)]">
+                    {(activeMemberCustomer.membership_points || 0).toLocaleString()} pts ({formatCurrency(activeMemberCustomer.membership_points || 0)})
+                  </span>
+                </div>
+
+                {activeMemberCustomer.membership_birthday_month === new Date().getMonth() + 1 && membershipSettings && (
+                  <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1">
+                    Birthday month perk eligible: up to {formatCurrency(
+                      effectiveMemberTier === 'platinum'
+                        ? membershipSettings.platinum_birthday_voucher
+                        : effectiveMemberTier === 'gold'
+                        ? membershipSettings.gold_birthday_voucher
+                        : membershipSettings.silver_birthday_voucher
+                    )} gift voucher.
+                  </div>
+                )}
+
+                {membershipSettings &&
+                  (effectiveMemberTier === 'gold' || effectiveMemberTier === 'platinum') && (
+                    <label className="flex items-center justify-between gap-2 text-[12px] text-[var(--text)] cursor-pointer select-none pt-0.5">
+                      <span className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={isReadOnly ? counterApplyMemberDiscount : applyMemberDiscount}
+                          onChange={e => {
+                            setErrorMsg('');
+                            if (isReadOnly) setCounterApplyMemberDiscount(e.target.checked);
+                            else setApplyMemberDiscount(e.target.checked);
+                          }}
+                          className="rounded border-[var(--border)] accent-[var(--accent)]"
+                        />
+                        <span>
+                          Apply {effectiveMemberTier === 'platinum' ? `Platinum ${membershipSettings.platinum_discount_percent}%` : `Gold ${membershipSettings.gold_discount_percent}%`} discount
+                        </span>
+                      </span>
+                      {activeTotals.memberDisc > 0 && (
+                        <span className="font-semibold text-emerald-600 tabular-nums">
+                          −{formatCurrency(activeTotals.memberDisc)}
+                        </span>
+                      )}
+                    </label>
+                  )}
+
+                {membershipSettings && activeTotals.availableMemberPoints >= membershipSettings.min_redeem_points && (
+                  <div className="pt-1 border-t border-[var(--border)] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        Redeem pts (1 pt = ৳1)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          const maxPts = activeTotals.maxRedeemablePoints;
+                          if (isReadOnly) setCounterRedeemPoints(maxPts);
+                          else setRedeemPointsInput(maxPts);
+                        }}
+                        disabled={activeTotals.maxRedeemablePoints < membershipSettings.min_redeem_points}
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline disabled:opacity-40 cursor-pointer"
+                      >
+                        Use max ({activeTotals.maxRedeemablePoints})
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={activeTotals.maxRedeemablePoints}
+                      aria-label="Redeem membership points"
+                      value={(isReadOnly ? counterRedeemPoints : redeemPointsInput) || ''}
+                      placeholder={`Min ${membershipSettings.min_redeem_points} pts`}
+                      onChange={e => {
+                        setErrorMsg('');
+                        const val = Math.max(0, Math.trunc(Number(e.target.value) || 0));
+                        if (isReadOnly) setCounterRedeemPoints(val);
+                        else setRedeemPointsInput(val);
+                      }}
+                      className="h-[36px] w-full border border-[var(--border)] rounded-lg px-2.5 text-[13px] bg-[var(--surface)] text-[var(--text)] tabular-nums"
+                    />
+                    {activeTotals.redeemValidationError && (
+                      <div className="text-[11px] text-[var(--status-red)]">
+                        {activeTotals.redeemValidationError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTotals.estimatedEarnPoints > 0 && (
+                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                    Estimated earn: +{activeTotals.estimatedEarnPoints} pts
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-[12px] text-[var(--text)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={enrollMembership}
+                    onChange={e => setEnrollMembership(e.target.checked)}
+                    className="rounded border-[var(--border)] accent-[var(--accent)]"
+                  />
+                  <span>Enroll in Mirage Scent Club (Free)</span>
+                </label>
+                {enrollMembership && (
+                  <div className="space-y-1.5 pl-5">
+                    <select
+                      aria-label="Member birthday month"
+                      value={memberBirthdayMonth}
+                      onChange={e => setMemberBirthdayMonth(e.target.value)}
+                      className="h-[34px] w-full border border-[var(--border)] rounded-lg px-2 text-[12px] bg-[var(--surface)] text-[var(--text)]"
+                    >
+                      <option value="">Birthday month (optional)</option>
+                      {[
+                        'January',
+                        'February',
+                        'March',
+                        'April',
+                        'May',
+                        'June',
+                        'July',
+                        'August',
+                        'September',
+                        'October',
+                        'November',
+                        'December',
+                      ].map((m, idx) => (
+                        <option key={m} value={String(idx + 1)}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    {activeTotals.estimatedEarnPoints > 0 && (
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                        First-sale earn: +{activeTotals.estimatedEarnPoints} pts ({effectiveMemberTier})
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <details open={Boolean(railAddress)}>
           <summary className="min-h-[44px] flex items-center cursor-pointer text-[var(--text-secondary)] text-[13px] select-none">
@@ -1374,6 +1823,18 @@ export const WalkInPOS: React.FC = () => {
             <span>Subtotal</span>
             <span className="tabular-nums">{formatCurrency(activeTotals.gross)}</span>
           </div>
+          {activeTotals.memberDisc > 0 && (
+            <div className="flex justify-between py-[3px] text-[13px] text-emerald-700 dark:text-emerald-400">
+              <span>Member discount ({activeTotals.tierDiscountPercent}%)</span>
+              <span className="tabular-nums">−{formatCurrency(activeTotals.memberDisc)}</span>
+            </div>
+          )}
+          {activeTotals.pointsRedeemDisc > 0 && (
+            <div className="flex justify-between py-[3px] text-[13px] text-emerald-700 dark:text-emerald-400">
+              <span>Points redeemed ({activeTotals.pointsRedeemDisc} pts)</span>
+              <span className="tabular-nums">−{formatCurrency(activeTotals.pointsRedeemDisc)}</span>
+            </div>
+          )}
           <div className="flex justify-between py-[3px] text-[14px] text-[var(--text)]">
             <span>Discount</span>
             <span className="tabular-nums">−{formatCurrency(activeTotals.disc)}</span>
@@ -1383,6 +1844,27 @@ export const WalkInPOS: React.FC = () => {
             <span className="tabular-nums">{formatCurrency(activeTotals.totalDue)}</span>
           </div>
         </div>
+
+        {!isReadOnly && duplicateMatches.length > 0 && (
+          <div className="p-2.5 rounded-lg border border-[color-mix(in_srgb,var(--status-amber)_45%,transparent)] bg-[color-mix(in_srgb,var(--status-amber)_10%,var(--surface))] space-y-1.5 text-[11px]">
+            <div className="flex items-start gap-1.5 font-semibold text-[var(--status-amber)]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                {duplicateMatches.length} recent order{duplicateMatches.length > 1 ? 's' : ''} for this phone (
+                {duplicateMatches[0].invoice_number} · {formatCurrency(duplicateMatches[0].total)})
+              </span>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--text)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={duplicateAcknowledged}
+                onChange={e => setDuplicateAcknowledged(e.target.checked)}
+                className="rounded border-[var(--border)] accent-[var(--accent)]"
+              />
+              <span>Proceed anyway — create separate sale</span>
+            </label>
+          </div>
+        )}
 
         <div className="text-[12px] min-h-[16px] text-[var(--status-red)]" role={errorMsg || isSplitMismatch ? 'alert' : undefined}>
           {isSplitMismatch ? 'Split amounts must add up to the total due.' : errorMsg}
@@ -2519,6 +3001,13 @@ export const WalkInPOS: React.FC = () => {
             <p className="text-sm font-semibold text-[var(--text)]">
               Order #{completedOrder.invoice_number} created successfully!
             </p>
+            {(completedOrder.membership_points_earned || completedOrder.membership_points_redeemed || completedOrder.membership_discount_amount) ? (
+              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-1.5 tabular-nums">
+                Scent Club: {completedOrder.membership_points_earned ? `+${completedOrder.membership_points_earned} pts earned` : ''}
+                {completedOrder.membership_points_redeemed ? `${completedOrder.membership_points_earned ? ' · ' : ''}${completedOrder.membership_points_redeemed} pts redeemed` : ''}
+                {completedOrder.membership_discount_amount ? ` · Tier saved ${formatCurrency(completedOrder.membership_discount_amount)}` : ''}
+              </div>
+            ) : null}
             <p className="text-xs text-[var(--text-secondary)]">
               Choose how you want to print this order:
             </p>

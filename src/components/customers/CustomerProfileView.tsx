@@ -209,6 +209,18 @@ export const CustomerProfileView: React.FC = () => {
               {effectiveType}
             </span>
           </div>
+          {customer.membership_enrolled && (
+            <div>
+              <span className="text-[var(--text-muted)] text-[11px] font-sans">Scent Club:</span>{' '}
+              <button
+                type="button"
+                onClick={() => setActivePath('/membership')}
+                className="font-bold uppercase text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                {customer.membership_tier || 'silver'} · {customer.membership_number} · {(customer.membership_points || 0).toLocaleString()} pts
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-4">

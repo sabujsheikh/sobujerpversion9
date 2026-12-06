@@ -116,25 +116,25 @@ describe('Sidebar single-active-accordion behavior', () => {
     expect(getExpandedGroupLabels()).toEqual(['Orders']);
     expect(findButton('Scheduled Orders').getAttribute('aria-current')).toBe('page');
 
-    // 4. Click Inventory -> Orders collapses, Inventory expands
-    clickButton('Inventory');
-    expect(getExpandedGroupLabels()).toEqual(['Inventory']);
+    // 4. Click Products & Inventory -> Orders collapses, Products & Inventory expands
+    clickButton('Products & Inventory');
+    expect(getExpandedGroupLabels()).toEqual(['Products & Inventory']);
     expect(findButton('Orders').getAttribute('aria-expanded')).toBe('false');
     expect(findButton('Stock Report')).toBeTruthy();
 
-    // 5. Go to Stock Report -> Inventory remains expanded & highlighted
+    // 5. Go to Stock Report -> Products & Inventory remains expanded & highlighted
     clickButton('Stock Report');
-    expect(getExpandedGroupLabels()).toEqual(['Inventory']);
+    expect(getExpandedGroupLabels()).toEqual(['Products & Inventory']);
     expect(findButton('Stock Report').getAttribute('aria-current')).toBe('page');
 
-    // 6. Click Packing -> Inventory collapses
+    // 6. Click Packing -> Products & Inventory collapses
     clickButton('Packing');
     expect(getExpandedGroupLabels()).toEqual([]);
     expect(findButton('Packing').getAttribute('aria-current')).toBe('page');
 
-    // 7. Re-open Inventory, then go to Dashboard -> All collapsed
-    clickButton('Inventory');
-    expect(getExpandedGroupLabels()).toEqual(['Inventory']);
+    // 7. Re-open Products & Inventory, then go to Dashboard -> All collapsed
+    clickButton('Products & Inventory');
+    expect(getExpandedGroupLabels()).toEqual(['Products & Inventory']);
     clickButton('Dashboard');
     expect(getExpandedGroupLabels()).toEqual([]);
     expect(findButton('Dashboard').getAttribute('aria-current')).toBe('page');
@@ -148,9 +148,9 @@ describe('Sidebar single-active-accordion behavior', () => {
     clickButton('Orders');
     expect(getExpandedGroupLabels()).toEqual([]);
 
-    // Open Inventory, then navigate externally to Payment Inbox -> collapses Inventory
-    clickButton('Inventory');
-    expect(getExpandedGroupLabels()).toEqual(['Inventory']);
+    // Open Products & Inventory, then navigate externally to Payment Inbox -> collapses Products & Inventory
+    clickButton('Products & Inventory');
+    expect(getExpandedGroupLabels()).toEqual(['Products & Inventory']);
 
     act(() => {
       setExternalPath?.('/payment-inbox');

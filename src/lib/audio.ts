@@ -70,6 +70,8 @@ class SoundEffects {
     }
   }
 
+  private instantLoopTimer: ReturnType<typeof setInterval> | null = null;
+
   // Melodic 3-tone chime when a new confirmed order arrives in the packing queue
   playNewOrderAlert() {
     try {
@@ -98,6 +100,52 @@ class SoundEffects {
       });
     } catch (e) {
       // Ignore
+    }
+  }
+
+  // Urgent dual-tone chime for 1-hour Instant Delivery orders
+  playInstantOrderAlert() {
+    try {
+      this.initCtx();
+      if (!this.ctx) return;
+
+      const tones = [659.25, 880, 1046.5, 880]; // E5, A5, C6, A5
+      tones.forEach((freq, idx) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const startTime = this.ctx.currentTime + idx * 0.11;
+
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, startTime);
+
+        gain.gain.setValueAtTime(0.26, startTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.25);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+
+        osc.start(startTime);
+        osc.stop(startTime + 0.27);
+      });
+    } catch (e) {
+      // Ignore
+    }
+  }
+
+  startInstantOrderLoop(intervalMs: number = 4500) {
+    if (typeof window === 'undefined') return;
+    if (this.instantLoopTimer) return;
+    this.playInstantOrderAlert();
+    this.instantLoopTimer = setInterval(() => {
+      this.playInstantOrderAlert();
+    }, Math.max(2000, intervalMs));
+  }
+
+  stopInstantOrderLoop() {
+    if (this.instantLoopTimer) {
+      clearInterval(this.instantLoopTimer);
+      this.instantLoopTimer = null;
     }
   }
 }

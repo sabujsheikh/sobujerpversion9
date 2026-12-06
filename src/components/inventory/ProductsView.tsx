@@ -919,7 +919,7 @@ export const ProductsView: React.FC = () => {
                 <th>Size</th>
                 <th>Gender</th>
                 <th>Barcode</th>
-                <th className="text-right">Shop Floor</th>
+                <th className="text-right">Outlet (Shop)</th>
                 <th className="text-right">Main Store</th>
                 <th className="text-right">Reserved</th>
                 <th className="text-right">Available</th>
@@ -1017,8 +1017,18 @@ export const ProductsView: React.FC = () => {
                       ) : '\u2014'}
                     </td>
                     <td className="font-num text-[var(--text-muted)] text-[10px]">{p.barcode}</td>
-                    <td className="text-right font-num">{shop.on_hand}</td>
-                    <td className="text-right font-num">{main.on_hand}</td>
+                    <td className="text-right font-num">
+                      <span>{shop.on_hand}</span>
+                      {shop.reserved > 0 && (
+                        <span className="block text-[10px] text-[var(--text-muted)]">{shop.available} avail</span>
+                      )}
+                    </td>
+                    <td className="text-right font-num">
+                      <span>{main.on_hand}</span>
+                      {main.reserved > 0 && (
+                        <span className="block text-[10px] text-[var(--text-muted)]">{main.available} avail</span>
+                      )}
+                    </td>
                     <td className="text-right font-num text-[var(--status-amber)]">{p.stock_reserved ?? 0}</td>
                     <td className="text-right">
                       {isOutOfStock ? (

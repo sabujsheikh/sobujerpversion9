@@ -184,6 +184,9 @@ function splitStateIntoModules(state: SerializedErpState): Record<ModuleName, Re
       maps: {
         customers: entriesToMap(m.customers),
       },
+      arrays: {
+        membershipTransactions: sanitizeForFirestore(a.membershipTransactions || []),
+      },
     },
     accounting: {
       maps: {

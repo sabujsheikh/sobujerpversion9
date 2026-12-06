@@ -30,6 +30,7 @@ import { StockLedgerView } from './components/inventory/StockLedgerView';
 import { TestersView } from './components/inventory/TestersView';
 import { ReservationsView } from './components/inventory/ReservationsView';
 import { StockTransferView } from './components/inventory/StockTransferView';
+import { StockCheckView } from './components/inventory/StockCheckView';
 import { FragranceNotesView } from './components/inventory/FragranceNotesView';
 import { StockReportView } from './components/inventory/StockReportView';
 import { ProductStockHistoryView } from './components/inventory/ProductStockHistoryView';
@@ -38,6 +39,7 @@ import { PurchaseOrdersView } from './components/purchasing/PurchaseOrdersView';
 import { PurchaseReturnsView } from './components/purchasing/PurchaseReturnsView';
 import { CustomerReturnsView } from './components/returns/CustomerReturnsView';
 import { CustomersView } from './components/customers/CustomersView';
+import { MembershipView } from './components/customers/MembershipView';
 import { CustomerProfileView } from './components/customers/CustomerProfileView';
 import { CustomerItemHistoryView } from './components/customers/CustomerItemHistoryView';
 import { SupplierProfileView } from './components/purchasing/SupplierProfileView';
@@ -168,6 +170,8 @@ const MainLayout: React.FC = () => {
         return <ReservationsView />;
       case '/inventory/transfer':
         return <StockTransferView />;
+      case '/inventory/stock-check':
+        return <StockCheckView />;
       case '/inventory/fragrance-notes':
         return <FragranceNotesView />;
       case '/purchasing/suppliers':
@@ -180,6 +184,8 @@ const MainLayout: React.FC = () => {
         return <PurchaseReturnsView />;
       case '/customers':
         return <CustomersView />;
+      case '/membership':
+        return <MembershipView />;
       // Accounting Routes
       case '/accounting/daily-cash':
       case '/accounting/daily-till':

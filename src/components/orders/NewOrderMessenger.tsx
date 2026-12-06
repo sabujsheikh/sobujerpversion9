@@ -26,10 +26,11 @@ import {
   ChevronDown,
   Gift,
   FileText,
+  AlertTriangle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { Product, FulfillmentMethod, OrderType, OrderTiming, OrderExtraExpense, MessengerOrderDraft } from '../../types';
+import { Product, FulfillmentMethod, OrderType, OrderTiming, OrderExtraExpense, MessengerOrderDraft, DuplicateOrderMatch } from '../../types';
 import { InvoiceModal } from './InvoiceModal';
 import { MerchantStickerModal } from '../packing/MerchantStickerModal';
 import { CustomerLookupInput } from '../common/CustomerLookupInput';
@@ -55,6 +56,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     products,
     parseMessenger,
     createOrder,
+    checkDuplicateOrders,
     setActivePath,
     customers,
     settings,
@@ -174,6 +176,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   const [showInvoiceModal, setShowInvoiceModal] = useState<boolean>(false);
   const [showStickerModal, setShowStickerModal] = useState<boolean>(false);
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateOrderMatch[]>([]);
+  const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
+  const [previewDuplicate, setPreviewDuplicate] = useState<DuplicateOrderMatch | null>(null);
 
   // Catalog Search & Auto-Add State
   const [catalogSearch, setCatalogSearch] = useState<string>('');
@@ -554,6 +559,46 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     ? customers.find(c => normalizeBdPhone(c.phone || '') === normalizedCustomerPhone)
     : null;
 
+  const itemIdsKey = useMemo(
+    () => items.map(it => `${it.product_id}:${it.quantity}`).join(','),
+    [items]
+  );
+
+  useEffect(() => {
+    setDuplicateAcknowledged(false);
+    const hasPhone = isValidBdPhone(customerPhone);
+    const hasParcel = orderType === 'merchant_fulfillment' && parcelId.trim().length > 0;
+    if (!hasPhone && !hasParcel) {
+      setDuplicateMatches([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const matches = await checkDuplicateOrders({
+          customer_phone: hasPhone ? normalizeBdPhone(customerPhone) : undefined,
+          parcel_id: hasParcel ? parcelId.trim() : undefined,
+          items: items
+            .filter(it => it.product_id)
+            .map(it => ({ product_id: it.product_id, quantity: it.quantity })),
+        });
+        if (!cancelled) {
+          setDuplicateMatches(matches);
+        }
+      } catch {
+        if (!cancelled) {
+          setDuplicateMatches([]);
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [customerPhone, parcelId, orderType, itemIdsKey]);
+
   // Order Parser execution: Parses text, applies extracted data, closes modal, and resets input
   const handleExecuteParser = async () => {
     if (!parserRawText.trim()) return;
@@ -757,6 +802,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     setFieldErrors({});
     setSuccessOrder(null);
     setParserError(null);
+    setDuplicateMatches([]);
+    setDuplicateAcknowledged(false);
+    setPreviewDuplicate(null);
     setTimeout(() => {
       searchInputRef.current?.focus();
     }, 50);
@@ -1031,6 +1079,11 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       setSubmitError(Object.values(errors).find(Boolean) || 'Please fill in all required fields.');
+      return;
+    }
+
+    if (duplicateMatches.length > 0 && !duplicateAcknowledged) {
+      setSubmitError('Possible duplicate order detected. Review the matching order(s) and check "Proceed anyway" before creating.');
       return;
     }
 
@@ -2511,6 +2564,57 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
 
             {/* Actions: Copy Summary, Save as Draft & Confirm Order */}
             <div className="space-y-1.5 pt-1">
+              {duplicateMatches.length > 0 && (
+                <div className="p-2.5 bg-[color-mix(in_srgb,var(--status-amber)_10%,var(--surface))] border border-[color-mix(in_srgb,var(--status-amber)_45%,transparent)] rounded-lg space-y-2 text-[11px]">
+                  <div className="flex items-start gap-1.5 text-[var(--status-amber)] font-semibold">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Possible duplicate: {duplicateMatches.length} matching recent order
+                      {duplicateMatches.length > 1 ? 's' : ''} found
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                    {duplicateMatches.map(match => (
+                      <div
+                        key={match.order_id}
+                        className="p-1.5 rounded bg-[var(--surface)] border border-[var(--border)] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-[var(--text)] truncate">
+                            {match.invoice_number} · ৳{match.total.toLocaleString()} ({match.status})
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                            {match.match_reasons.join(' · ')} ·{' '}
+                            {new Date(match.created_at).toLocaleString('en-GB', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDuplicate(match)}
+                          className="px-2 py-1 text-[10px] font-semibold rounded border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0"
+                        >
+                          View Order
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--text)] cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={duplicateAcknowledged}
+                      onChange={e => setDuplicateAcknowledged(e.target.checked)}
+                      className="rounded border-[var(--border)] accent-[var(--accent)]"
+                    />
+                    <span>Proceed anyway — create separate order</span>
+                  </label>
+                </div>
+              )}
+
               {submitError && (
                 <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--status-red)] rounded-lg flex items-start gap-1.5 text-[11px] text-[var(--status-red)]">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2544,7 +2648,12 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 <button
                   type="button"
                   onClick={handleCreateOrder}
-                  disabled={isSubmitting || isSavingDraft || items.length === 0}
+                  disabled={
+                    isSubmitting ||
+                    isSavingDraft ||
+                    items.length === 0 ||
+                    (duplicateMatches.length > 0 && !duplicateAcknowledged)
+                  }
                   className="sm:col-span-7 py-2 px-3 text-[12px] font-semibold rounded-lg bg-[var(--text)] text-[var(--surface)] hover:opacity-90 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs"
                 >
                   {isSubmitting ? (
@@ -2787,6 +2896,52 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                 </div>
               );
             })}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(previewDuplicate)}
+        onClose={() => setPreviewDuplicate(null)}
+        title={previewDuplicate ? `Existing Order · ${previewDuplicate.invoice_number}` : 'Existing Order'}
+        size="md"
+      >
+        {previewDuplicate && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)]">
+              <div>
+                <div className="text-[10px] uppercase text-[var(--text-secondary)] font-semibold">Customer</div>
+                <div className="font-bold text-[var(--text)] mt-0.5">{previewDuplicate.customer_name}</div>
+                <div className="font-mono text-[var(--text-secondary)]">{previewDuplicate.customer_phone}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-[var(--text-secondary)] font-semibold">Status &amp; Total</div>
+                <div className="font-bold text-[var(--text)] mt-0.5 uppercase">{previewDuplicate.status}</div>
+                <div className="font-mono font-bold text-[var(--accent)]">৳{previewDuplicate.total.toLocaleString()}</div>
+              </div>
+            </div>
+            {previewDuplicate.delivery_address_text && (
+              <div>
+                <div className="text-[10px] uppercase text-[var(--text-secondary)] font-semibold">Address</div>
+                <div className="text-[var(--text)] mt-0.5">{previewDuplicate.delivery_address_text}</div>
+              </div>
+            )}
+            <div>
+              <div className="text-[10px] uppercase text-[var(--text-secondary)] font-semibold">Items</div>
+              <div className="text-[var(--text)] mt-0.5">{previewDuplicate.items_summary || 'No items listed'}</div>
+            </div>
+            <div className="text-[11px] text-[var(--status-amber)] font-medium">
+              Match reasons: {previewDuplicate.match_reasons.join(' · ')}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => setPreviewDuplicate(null)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         )}
       </Modal>

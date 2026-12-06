@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { db, hashPassword, verifyPassword, validateStartupSecurityEnv } from './server/db';
-import { courierService } from './server/courierService';
+import { courierService, CourierApiUnavailableError } from './server/courierService';
 import { hrService } from './server/hrService';
 import { crmService } from './server/crmService';
 import { parseMessengerOrder } from './server/parser';
@@ -1685,6 +1685,58 @@ export function createApp() {
     }
   });
 
+  app.get('/api/inventory/stock-checks', (_req, res) => {
+    res.json(db.listStockChecks());
+  });
+
+  app.post('/api/inventory/stock-checks', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { warehouse_id, product_ids, notes } = req.body || {};
+      const session = db.createStockCheckSession({
+        warehouse_id,
+        product_ids,
+        notes,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      res.status(201).json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/inventory/stock-checks/:id', (req, res) => {
+    try {
+      const { counts, notes } = req.body || {};
+      const session = db.updateStockCheckSession(req.params.id, { counts, notes });
+      res.json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/inventory/stock-checks/:id/finalize', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const session = db.finalizeStockCheckSession(req.params.id, actor.id, actor.name);
+      broadcastEvent('inventory_updated', { type: 'stock_check_finalized', check_id: session.id, warehouse_id: session.warehouse_id });
+      res.json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/inventory/stock-checks/:id/cancel', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const session = db.cancelStockCheckSession(req.params.id, actor.id, actor.name);
+      res.json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // 5. Orders & Parsing
   app.post('/api/orders/parse-messenger', async (req, res) => {
     try {
@@ -1877,11 +1929,38 @@ export function createApp() {
     res.json(order);
   });
 
+  app.post('/api/orders/check-duplicate', (req, res) => {
+    try {
+      const { customer_phone, items, parcel_id, exclude_order_id, window_hours } = req.body || {};
+      const matches = db.findDuplicateOrders({
+        customer_phone,
+        items: Array.isArray(items) ? items : undefined,
+        parcel_id,
+        exclude_order_id,
+        window_hours: window_hours !== undefined ? Number(window_hours) : undefined,
+      });
+      res.json({ matches });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.post('/api/orders/create', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       const order = db.createOrder({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('order_created', order);
+      res.json(order);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/orders/:id/acknowledge-instant', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const order = db.acknowledgeInstantOrder(req.params.id, actor.id, actor.name);
+      broadcastEvent('order_updated', order);
       res.json(order);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -2240,11 +2319,146 @@ export function createApp() {
         broadcastEvent('courier_status_updated', booking);
       }
 
-      // Booking confirmed \u2014 order intentionally stays in the Packing queue.
+      // Booking confirmed — order intentionally stays in the Packing queue.
       res.json(updatedOrder);
     } catch (err: any) {
       console.error('[Courier Booking Error]', err.message);
+      if (err instanceof CourierApiUnavailableError) {
+        try {
+          const actor = getAuthenticatedActor(req);
+          const entry = db.enqueueCourierRetry(req.params.id, err.message, actor.id, actor.name);
+          const updated = db.orders.get(req.params.id);
+          if (updated) broadcastEvent('order_updated', updated);
+          return res.status(503).json({
+            error: err.message,
+            retry_queued: true,
+            order: updated,
+            retry_entry: entry,
+          });
+        } catch {
+          // ignore secondary lookup failures
+        }
+      }
       res.status(400).json({ error: err.message || 'Courier booking failed' });
+    }
+  });
+
+  app.get('/api/courier/retry-queue', (_req, res) => {
+    res.json(db.listCourierRetryQueue());
+  });
+
+  app.post('/api/orders/:id/retry-courier', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const order = db.orders.get(req.params.id);
+      if (!order) return res.status(404).json({ error: 'Order not found' });
+      if (order.courier_booked && order.courier_consignment_id) {
+        return res.json(order);
+      }
+
+      const bookingResult = await courierService.createConsignment(order, {
+        note: order.notes || order.qa_notes,
+        weightGrams: order.package_weight_grams,
+      });
+
+      const updatedOrder = db.recordCourierBooking({
+        order_id: order.id,
+        consignment_id: bookingResult.consignment_id,
+        tracking_code: bookingResult.tracking_code,
+        actual_charge: bookingResult.actual_charge ?? undefined,
+        customer_delivery_charge: bookingResult.customer_delivery_charge,
+        merchant_payout: bookingResult.merchant_payout,
+        carrier_status: bookingResult.status,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+
+      broadcastEvent('order_booked', updatedOrder);
+      res.json(updatedOrder);
+    } catch (err: any) {
+      if (err instanceof CourierApiUnavailableError) {
+        try {
+          const actor = getAuthenticatedActor(req);
+          const entry = db.enqueueCourierRetry(req.params.id, err.message, actor.id, actor.name);
+          const updated = db.orders.get(req.params.id);
+          if (updated) broadcastEvent('order_updated', updated);
+          return res.status(503).json({
+            error: err.message,
+            retry_queued: true,
+            order: updated,
+            retry_entry: entry,
+          });
+        } catch {
+          // ignore secondary error
+        }
+      }
+      res.status(400).json({ error: err.message || 'Courier retry failed' });
+    }
+  });
+
+  app.post('/api/courier/retry-all', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const queued = db.listCourierRetryQueue();
+      let succeeded = 0;
+      let failed = 0;
+      const errors: string[] = [];
+
+      for (const entry of queued) {
+        const order = db.orders.get(entry.order_id);
+        if (!order || order.courier_booked || (order.status !== 'confirmed' && order.status !== 'packed')) {
+          continue;
+        }
+        try {
+          const bookingResult = await courierService.createConsignment(order, {
+            note: order.notes || order.qa_notes,
+            weightGrams: order.package_weight_grams,
+          });
+          const updated = db.recordCourierBooking({
+            order_id: order.id,
+            consignment_id: bookingResult.consignment_id,
+            tracking_code: bookingResult.tracking_code,
+            actual_charge: bookingResult.actual_charge ?? undefined,
+            customer_delivery_charge: bookingResult.customer_delivery_charge,
+            merchant_payout: bookingResult.merchant_payout,
+            carrier_status: bookingResult.status,
+            actor_id: actor.id,
+            actor_name: actor.name,
+          });
+          broadcastEvent('order_booked', updated);
+          succeeded += 1;
+        } catch (err: any) {
+          db.enqueueCourierRetry(order.id, err?.message || 'Retry failed', actor.id, actor.name);
+          failed += 1;
+          errors.push(`${order.invoice_number}: ${err?.message || 'failed'}`);
+        }
+      }
+
+      res.json({ succeeded, failed, errors, queue: db.listCourierRetryQueue() });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/orders/:id/manual-courier', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { consignment_id, tracking_code, actual_charge, notes } = req.body || {};
+      const updated = db.recordManualCourierBooking({
+        order_id: req.params.id,
+        consignment_id: String(consignment_id || ''),
+        tracking_code: String(tracking_code || ''),
+        actual_charge: actual_charge !== undefined && actual_charge !== '' ? Number(actual_charge) : undefined,
+        notes: notes ? String(notes) : undefined,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      const booking = db.courierBookings.get(`BK-${updated.id}`);
+      broadcastEvent('order_booked', updated);
+      if (booking) broadcastEvent('courier_status_updated', booking);
+      res.json(updated);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
     }
   });
 
@@ -3256,6 +3470,77 @@ export function createApp() {
       lines: paginatedLines,
       products: isProductView ? paginatedProducts : allProductRows,
     });
+  });
+
+  // 6b. Outlet Membership (Mirage Scent Club)
+  app.get('/api/membership', (req, res) => {
+    try {
+      res.json(db.getMembershipDashboard());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/membership/enroll', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const customer = db.enrollCustomerMembership({
+        ...(req.body || {}),
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('membership_updated', { customer_id: customer.id, action: 'enrolled' });
+      res.json(customer);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/membership/members/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const customer = db.updateMemberProfile({
+        customer_id: req.params.id,
+        birthday_month: req.body?.birthday_month,
+        membership_notes: req.body?.membership_notes,
+        membership_enrolled: req.body?.membership_enrolled,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('membership_updated', { customer_id: customer.id, action: 'updated' });
+      res.json(customer);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/membership/points/adjust', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const tx = db.adjustMemberPoints({
+        customer_id: String(req.body?.customer_id || ''),
+        points_delta: Number(req.body?.points_delta),
+        type: req.body?.type,
+        note: String(req.body?.note || ''),
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('membership_updated', { customer_id: tx.customer_id, action: 'points_adjusted' });
+      res.json(tx);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/membership/settings', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const updated = db.updateMembershipSettings(req.body || {}, actor.id, actor.name);
+      broadcastEvent('membership_updated', { action: 'settings_updated' });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   // 7. Phase 3 Purchasing: Suppliers, Purchase Orders, and Purchase Returns (Section 13, 14, 15, 40.3)
@@ -5328,6 +5613,7 @@ export function createApp() {
         invoice_note_prepaid,
         max_testers_per_order,
         pos_draft_hold_minutes,
+        duplicate_order_window_hours,
         price_highlight_duration_hours,
       } = req.body;
       if (inside_dhaka_delivery !== undefined) db.settings.inside_dhaka_delivery = Number(inside_dhaka_delivery);
@@ -5340,6 +5626,9 @@ export function createApp() {
       if (price_highlight_duration_hours !== undefined) {
         const hrs = Number(price_highlight_duration_hours);
         if (Number.isFinite(hrs) && hrs >= 1) db.settings.price_highlight_duration_hours = Math.floor(hrs);
+      }
+      if (req.body?.membership && typeof req.body.membership === 'object') {
+        db.updateMembershipSettings(req.body.membership, actor.id, actor.name);
       }
       if (max_testers_per_order !== undefined) {
         const parsed = Number(max_testers_per_order);
@@ -5354,6 +5643,13 @@ export function createApp() {
           return res.status(400).json({ error: 'pos_draft_hold_minutes must be between 1 and 1440 minutes.' });
         }
         db.settings.pos_draft_hold_minutes = Math.floor(holdMins);
+      }
+      if (duplicate_order_window_hours !== undefined) {
+        const dupHours = Number(duplicate_order_window_hours);
+        if (!Number.isFinite(dupHours) || dupHours < 1 || dupHours > 720) {
+          return res.status(400).json({ error: 'duplicate_order_window_hours must be between 1 and 720 hours.' });
+        }
+        db.settings.duplicate_order_window_hours = Math.floor(dupHours);
       }
 
       db.logAudit(actor.id, actor.name, 'settings_updated', 'settings', 'company', 'Updated company settings');

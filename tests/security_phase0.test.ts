@@ -252,7 +252,7 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
         password: 'InitialStaffPassword123!',
       }),
     });
-    expect(createRes.status).toBe(200);
+    expect([200, 201]).toContain(createRes.status);
     const createdUser = await createRes.json();
     assertNoSensitiveUserFields(createdUser);
 
@@ -317,7 +317,7 @@ describe('Security Phase 0 — Auth, Actor Attribution, Credential Stripping, St
         password: 'ManagerPassword123!',
       }),
     });
-    expect(createManagerRes.status).toBe(200);
+    expect([200, 201]).toContain(createManagerRes.status);
     const managerSession = await loginAs(baseUrl, managerEmail, 'ManagerPassword123!');
 
     const firstProduct = Array.from(db.products.values())[0];

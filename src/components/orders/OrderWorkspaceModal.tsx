@@ -188,7 +188,7 @@ export const OrderWorkspaceModal: React.FC<OrderWorkspaceModalProps> = ({
             </button>
           )}
 
-          {order.status === 'confirmed' && can('create_edit_orders') && onEditOrder && (
+          {(order.status === 'confirmed' || order.status === 'packed') && can('create_edit_orders') && onEditOrder && (
             <button
               type="button"
               onClick={() => onEditOrder(order)}

@@ -66,9 +66,16 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'GET /api/inventory/batches': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports', 'view_sales_orders'], description: 'List product batches' },
   'GET /api/inventory/damaged-stock': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports', 'adjust_stock'], description: 'List damaged stock records' },
   'POST /api/inventory/opening-stock': { kind: 'any', capabilities: ['receive_stock', 'adjust_stock'], description: 'Set opening stock balance' },
+  'GET /api/inventory/stock-checks': { kind: 'any', capabilities: ['adjust_stock', 'view_inventory_reports', 'view_inventory_stock'], description: 'List weekly stock check sessions' },
+  'POST /api/inventory/stock-checks': { kind: 'any', capabilities: ['adjust_stock'], description: 'Create weekly stock check draft session' },
+  'PUT /api/inventory/stock-checks/:id': { kind: 'any', capabilities: ['adjust_stock'], description: 'Update weekly stock check counts' },
+  'POST /api/inventory/stock-checks/:id/finalize': { kind: 'any', capabilities: ['adjust_stock'], description: 'Finalize weekly stock check and post inventory/GL adjustments' },
+  'POST /api/inventory/stock-checks/:id/cancel': { kind: 'any', capabilities: ['adjust_stock'], description: 'Cancel draft weekly stock check session' },
 
   // Orders & Fulfillment
   'POST /api/orders/parse-messenger': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Parse Messenger order text' },
+  'POST /api/orders/check-duplicate': { kind: 'any', capabilities: ['create_edit_orders', 'view_sales_orders'], description: 'Check for duplicate customer/parcel orders within configured window' },
+  'POST /api/orders/:id/acknowledge-instant': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'create_edit_orders', 'view_sales_orders'], description: 'Acknowledge urgent 1-hour instant delivery order in packing queue' },
   'GET /api/orders': {
     kind: 'any',
     capabilities: ['view_sales_orders', 'pack_orders', 'dispatch_orders', 'view_accounts', 'view_sales_financial_ledger'],
@@ -89,6 +96,10 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/orders/bulk-delete': { kind: 'any', capabilities: ['delete_orders'], description: 'Bulk delete sales orders' },
   'POST /api/orders/:id/pack': { kind: 'any', capabilities: ['pack_orders'], description: 'Mark order packed and deduct stock' },
   'POST /api/orders/:id/book-courier': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'manage_courier'], description: 'Book order with Steadfast courier' },
+  'POST /api/orders/:id/retry-courier': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'manage_courier'], description: 'Retry queued Steadfast booking for an order' },
+  'POST /api/orders/:id/manual-courier': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'manage_courier'], description: 'Record manual Steadfast portal consignment and tracking code' },
+  'GET /api/courier/retry-queue': { kind: 'any', capabilities: ['view_courier', 'pack_orders', 'dispatch_orders', 'manage_courier'], description: 'List failed Steadfast bookings queued for retry or manual fallback' },
+  'POST /api/courier/retry-all': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'manage_courier'], description: 'Retry all queued Steadfast bookings' },
   'POST /api/orders/:id/label-printed': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders'], description: 'Mark courier label printed' },
   'POST /api/orders/:id/verify-tracking': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders'], description: 'Verify scanned courier tracking barcode' },
   'POST /api/orders/:id/dispatch': { kind: 'any', capabilities: ['dispatch_orders'], description: 'Dispatch verified parcel' },
@@ -134,12 +145,17 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'PUT /api/courier/config': { kind: 'owner_only', description: 'Update Steadfast API credentials (Owner only)' },
   'POST /api/courier/config/test': { kind: 'owner_only', description: 'Test Steadfast API credentials (Owner only)' },
 
-  // Customers
+  // Customers & Outlet Membership (Mirage Scent Club)
   'GET /api/customers': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'List customers' },
   'GET /api/customers/:id': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'Read customer profile' },
   'PUT /api/customers/:id/type': { kind: 'any', capabilities: ['manage_customers'], description: 'Update customer retail/wholesale type' },
   'PUT /api/customers/:id/rating': { kind: 'any', capabilities: ['manage_customers'], description: 'Update customer rating' },
   'GET /api/customers/:id/item-history': { kind: 'any', capabilities: ['view_customers', 'view_crm'], description: 'Read customer item purchase history' },
+  'GET /api/membership': { kind: 'any', capabilities: ['view_customers', 'view_crm', 'view_sales_orders', 'create_edit_orders'], description: 'Read outlet membership dashboard, member directory, and point ledger' },
+  'POST /api/membership/enroll': { kind: 'any', capabilities: ['manage_customers', 'create_edit_orders'], description: 'Enroll retail customer into Mirage Scent Club membership' },
+  'PUT /api/membership/members/:id': { kind: 'any', capabilities: ['manage_customers', 'create_edit_orders'], description: 'Update member birthday month, notes, or enrollment status' },
+  'POST /api/membership/points/adjust': { kind: 'any', capabilities: ['manage_customers', 'manage_accounts'], description: 'Grant bonus points or adjust member points balance' },
+  'PUT /api/membership/settings': { kind: 'any', capabilities: ['system_settings', 'manage_customers'], description: 'Update Mirage Scent Club tier thresholds and earn/redeem rules' },
 
   // Suppliers & Purchasing
   'GET /api/suppliers': { kind: 'any', capabilities: ['view_purchasing', 'manage_suppliers', 'manage_purchases', 'view_accounts'], description: 'List suppliers' },

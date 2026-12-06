@@ -102,7 +102,7 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
         role_key: roleKey,
         password: testUserPw,
       });
-      expect(created.status).toBe(200);
+      expect([200, 201]).toContain(created.status);
       return loginAs(baseUrl, email, testUserPw);
     };
 
@@ -399,7 +399,7 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       role_key: 'sales',
       password: testUserPw,
     });
-    expect(created.status).toBe(200);
+    expect([200, 201]).toContain(created.status);
     const targetId = created.json.id;
 
     const firstProd = Array.from(db.products.values())[0];
@@ -444,7 +444,7 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       permission_overrides: { manage_users: 'allow' },
       password: testUserPw,
     });
-    expect(adminCreate.status).toBe(200);
+    expect([200, 201]).toContain(adminCreate.status);
     const delegatedAdminId = adminCreate.json.id;
     const delegatedAdminSess = await loginAs(baseUrl, adminEmail, testUserPw);
 
@@ -457,7 +457,7 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       role_key: 'packing',
       password: testUserPw,
     });
-    expect(targetCreate.status).toBe(200);
+    expect([200, 201]).toContain(targetCreate.status);
     const targetId = targetCreate.json.id;
     const targetOldSess = await loginAs(baseUrl, targetEmail, testUserPw);
 

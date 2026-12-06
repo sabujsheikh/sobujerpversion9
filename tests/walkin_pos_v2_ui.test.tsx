@@ -259,7 +259,7 @@ describe('Walk-in POS v2 UI — New Sale, Pending Drafts, Counter Verification &
 
     expect(container.textContent).toContain('Walk-in Order POS');
     expect(container.textContent).toContain('New sale');
-    expect(container.textContent).toContain('Pending drafts (2)');
+    expect(container.textContent).toContain('Pending Sales (2)');
 
     const searchInput = container.querySelector('input[placeholder="Search product name, brand or SKU"]') as HTMLInputElement;
     expect(searchInput).toBeTruthy();
@@ -409,14 +409,14 @@ describe('Walk-in POS v2 UI — New Sale, Pending Drafts, Counter Verification &
     });
 
     const draftsTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Pending drafts (2)')
+      b.textContent?.includes('Pending Sales (2)')
     )!;
     act(() => {
       draftsTab.click();
     });
 
     expect(container.textContent).toContain('DR-0007');
-    expect(container.textContent).toContain('Waiting at counter');
+    expect(container.textContent).toContain('Waiting at Counter');
     expect(container.textContent).toContain('DR-0008');
     expect(container.textContent).toContain('+45 min');
 
@@ -507,7 +507,7 @@ describe('Walk-in POS v2 UI — New Sale, Pending Drafts, Counter Verification &
     expect(mbar.style.bottom).toBe('60px');
 
     const draftsTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Pending drafts (2)')
+      b.textContent?.includes('Pending Sales (2)')
     )!;
     act(() => {
       draftsTab.click();

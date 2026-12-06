@@ -92,6 +92,9 @@ export const SettingsView: React.FC = () => {
   const [posDraftHoldMinutes, setPosDraftHoldMinutes] = useState<number>(
     settings?.pos_draft_hold_minutes ?? 45
   );
+  const [duplicateWindowHours, setDuplicateWindowHours] = useState<number>(
+    settings?.duplicate_order_window_hours ?? 48
+  );
   const [invoiceNoteCod, setInvoiceNoteCod] = useState<string>(
     settings?.invoice_note_cod ||
       'Cash on Delivery: Please verify your parcel upon arrival and pay the due amount in cash to the delivery agent. Authentic Mirage Perfumes guaranteed.'
@@ -137,7 +140,10 @@ export const SettingsView: React.FC = () => {
     if (settings?.pos_draft_hold_minutes !== undefined) {
       setPosDraftHoldMinutes(settings.pos_draft_hold_minutes);
     }
-  }, [settings?.pos_draft_hold_minutes]);
+    if (settings?.duplicate_order_window_hours !== undefined) {
+      setDuplicateWindowHours(settings.duplicate_order_window_hours);
+    }
+  }, [settings?.pos_draft_hold_minutes, settings?.duplicate_order_window_hours]);
 
   // Approval thresholds
   const [discountThreshold, setDiscountThreshold] = useState<number>(10);
@@ -259,6 +265,7 @@ export const SettingsView: React.FC = () => {
         outside_dhaka_delivery: outsideDhaka,
         price_highlight_duration_hours: priceHighlightHours,
         pos_draft_hold_minutes: Math.max(1, Math.min(1440, Math.floor(Number(posDraftHoldMinutes) || 45))),
+        duplicate_order_window_hours: Math.max(1, Math.min(720, Math.floor(Number(duplicateWindowHours) || 48))),
         invoice_note_cod: invoiceNoteCod,
         invoice_note_prepaid: invoiceNotePrepaid,
       });
@@ -1035,6 +1042,23 @@ export const SettingsView: React.FC = () => {
                     />
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       Default standard rate for all nationwide districts (Section 3.1 default: &#2547;120).
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl space-y-2 sm:col-span-2">
+                    <label className="block text-[12px] font-semibold text-[var(--text)]">
+                      Duplicate Order Detection Window (Hours)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="720"
+                      value={duplicateWindowHours}
+                      onChange={(e) => setDuplicateWindowHours(Math.max(1, Math.min(720, Number(e.target.value) || 48)))}
+                      className="w-40 px-3 py-2 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-xl tabular-nums font-bold text-[14px] focus:ring-1 focus:ring-[var(--accent)]"
+                    />
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Warn staff when entering a new order for a phone number that already has a non-cancelled order within this window (default: 48 hours).
                     </p>
                   </div>
                 </div>
