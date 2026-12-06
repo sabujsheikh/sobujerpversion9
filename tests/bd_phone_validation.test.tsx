@@ -348,15 +348,15 @@ describe('UI 11-digit Mobile Validation in New Order and POS', () => {
       root.render(<WalkInPOS />);
     });
 
-    const barcodeInput = container.querySelector('input[placeholder*="Scan barcode"]') as HTMLInputElement;
+    const searchInput = container.querySelector('input[placeholder*="Search product"]') as HTMLInputElement;
     const phoneInput = container.querySelector('input[placeholder="01XXXXXXXXX (blank = anonymous walk-in)"]') as HTMLInputElement;
 
-    // Add an item via barcode enter
+    // Add an item via product search Enter
     await act(async () => {
-      setInputValue(barcodeInput, '8800112233');
+      setInputValue(searchInput, '8800112233');
     });
     await act(async () => {
-      barcodeInput.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
 
     // Enter invalid 10-digit phone -> Complete Sale & Save Draft must block

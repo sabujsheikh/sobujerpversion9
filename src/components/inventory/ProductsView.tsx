@@ -572,6 +572,8 @@ export const ProductsView: React.FC = () => {
         size_variant: form.size_variant.trim() || '100ML',
         category_name: form.category_name.trim() || 'General',
         gender: form.gender,
+        sku: form.sku.trim() || undefined,
+        barcode: form.barcode.trim(),
         selling_price: Number(form.selling_price),
         wholesale_price: form.wholesale_type === 'separate' && form.wholesale_price ? Number(form.wholesale_price) : undefined,
         wholesale_type: form.wholesale_type,
@@ -1124,17 +1126,19 @@ export const ProductsView: React.FC = () => {
         <ProductModal
           title="Add New SKU"
           form={emptyForm}
-          onClose={() => setShowAddModal(false)}
+          onClose={() => { setShowAddModal(false); setErrorMsg(null); }}
           onSubmit={form => handleCreate(form)}
           canEdit={can('create_edit_products') || can('edit_product_prices')}
           isOwner={isOwner}
           isSubmitting={isSubmitting}
+          serverError={errorMsg}
         />
       )}
 
       {/* Edit Product Modal */}
       {editingProduct && !showAddModal && !showBundleModal && !showReceiveModal && !showOpeningModal && !showBulkModal && (
           <ProductModal
+          key={editingProduct.id}
           title={`Edit: ${editingProduct.sku}`}
           form={{
             brand: editingProduct.brand,
@@ -1145,7 +1149,7 @@ export const ProductsView: React.FC = () => {
             gender: editingProduct.gender,
             perfume_type: editingProduct.perfume_type || '',
             sku: editingProduct.sku,
-            barcode: editingProduct.barcode,
+            barcode: editingProduct.barcode || '',
             selling_price: String(editingProduct.selling_price ?? ''),
             wholesale_price: editingProduct.wholesale_price !== undefined && editingProduct.wholesale_price !== null ? String(editingProduct.wholesale_price) : '',
             wholesale_type: effectiveWholesaleType(editingProduct),
@@ -1161,11 +1165,12 @@ export const ProductsView: React.FC = () => {
             main_accords: editingProduct.main_accords || [],
             manual_verify_allowed: Boolean(editingProduct.manual_verify_allowed),
           }}
-          onClose={() => setEditingProduct(null)}
+          onClose={() => { setEditingProduct(null); setErrorMsg(null); }}
           onSubmit={form => handleUpdate(editingProduct.id, form)}
           canEdit={can('create_edit_products') || can('edit_product_prices')}
           isOwner={isOwner}
           isSubmitting={isSubmitting}
+          serverError={errorMsg}
           isExisting
           onDelete={() => {
             setDeleteTarget(editingProduct);
@@ -1258,9 +1263,10 @@ const ProductModal: React.FC<{
   canEdit: boolean;
   isOwner?: boolean;
   isSubmitting: boolean;
+  serverError?: string | null;
   onDelete?: () => void;
   isExisting?: boolean;
-}> = ({ title, form: initialForm, onClose, onSubmit, canEdit, isOwner, isSubmitting, onDelete, isExisting }) => {
+}> = ({ title, form: initialForm, onClose, onSubmit, canEdit, isOwner, isSubmitting, serverError, onDelete, isExisting }) => {
   const [form, setForm] = useState<ProductForm>(initialForm);
   const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -1500,6 +1506,20 @@ const ProductModal: React.FC<{
             )}
 
             {confirmMsg && <div className="px-3 py-2 rounded-lg pill-amber text-sm">{confirmMsg}</div>}
+            {serverError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold"
+                style={{
+                  background: 'color-mix(in srgb, var(--status-red) 10%, transparent)',
+                  borderColor: 'color-mix(in srgb, var(--status-red) 28%, transparent)',
+                  color: 'var(--status-red)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{serverError}</span>
+              </div>
+            )}
           </div>
 
           <div className="flex justify-between items-center gap-2 px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-sunken)] shrink-0">

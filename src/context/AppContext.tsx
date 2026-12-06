@@ -320,6 +320,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const { currentUser, firebaseUser, firebaseAuthReady, users, sessionToken } = useAuth();
   const cloudSyncBootstrappedRef = useRef<boolean>(false);
   const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [cloudSyncRevision, setCloudSyncRevision] = useState<number>(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -732,6 +733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     customers.length,
     expenses.length,
     journalEntries.length,
+    cloudSyncRevision,
     getAuthHeaders,
     fetchAllData,
   ]);
@@ -1687,6 +1689,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const prod: Product = await res.json();
     await fetchAllData();
+    setCloudSyncRevision(r => r + 1);
     return prod;
   };
 
@@ -1707,6 +1710,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const prod: Product = await res.json();
     await fetchAllData();
+    setCloudSyncRevision(r => r + 1);
     return prod;
   };
 
@@ -1727,6 +1731,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const data = await res.json();
     await fetchAllData();
+    setCloudSyncRevision(r => r + 1);
     return data.count || 0;
   };
 
@@ -1746,6 +1751,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new Error(err.error || 'Failed to delete product');
     }
     await fetchAllData();
+    setCloudSyncRevision(r => r + 1);
   };
 
   const updateSettings = async (data: Partial<CompanySettings>) => {

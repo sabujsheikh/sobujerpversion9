@@ -274,13 +274,14 @@ describe('WalkInPOS — POS-UI-2', () => {
       root.render(<WalkInPOS />);
     });
 
-    // Add item via manual barcode scan form
-    const barcodeInput = container.querySelector('input[placeholder="Scan barcode"]') as HTMLInputElement;
+    // Add item via product search box (or HID burst scan)
+    const searchInput = container.querySelector('input[placeholder="Search product name, brand or SKU"]') as HTMLInputElement;
+    expect(searchInput).toBeTruthy();
     act(() => {
-      setInputValue(barcodeInput, '8800112233');
+      setInputValue(searchInput, 'KDL006');
     });
     act(() => {
-      barcodeInput.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
     expect(container.textContent).toContain('Khadlaj Karus Gold Absolu EDP 100ML');
 

@@ -1157,6 +1157,19 @@ export function createApp() {
       const allowManual = Boolean(manual_verify_allowed);
       const generatedSku = sku || `${brand.slice(0, 3).toUpperCase()}${String(db.products.size + 1).padStart(3, '0')}`;
       const rawBarcode = typeof barcode === 'string' ? barcode.trim() : '';
+      if (rawBarcode) {
+        const dupBarcode = Array.from(db.products.values()).find(
+          (p) =>
+            p.active !== false &&
+            p.barcode &&
+            p.barcode.trim().toLowerCase() === rawBarcode.toLowerCase()
+        );
+        if (dupBarcode) {
+          return res.status(409).json({
+            error: `Barcode "${rawBarcode}" is already assigned to ${dupBarcode.display_name} (${dupBarcode.sku}).`,
+          });
+        }
+      }
       const generatedBarcode = rawBarcode || (allowManual ? '' : `MP-PRD-${generatedSku}-${Date.now().toString().slice(-4)}`);
       const id = `PROD-${generatedSku.toLowerCase()}`;
       const conc = concentration || 'EDP';
@@ -1242,6 +1255,8 @@ export function createApp() {
         size_variant,
         category_name,
         gender,
+        sku,
+        barcode,
         selling_price,
         wholesale_price,
         wholesale_type,
@@ -1284,6 +1299,8 @@ export function createApp() {
         'size_variant',
         'category_name',
         'gender',
+        'sku',
+        'barcode',
         'low_stock_threshold',
         'photo_url',
         'location_shop',
@@ -1301,6 +1318,40 @@ export function createApp() {
         return res.status(403).json({
           error: 'Access denied: create_edit_products capability required to modify product metadata.',
         });
+      }
+
+      if ('sku' in req.body && typeof sku === 'string') {
+        const nextSku = sku.trim();
+        if (nextSku && nextSku.toLowerCase() !== String(prod.sku || '').trim().toLowerCase()) {
+          const dupSku = Array.from(db.products.values()).find(
+            (p) => p.id !== id && p.active !== false && p.sku && p.sku.trim().toLowerCase() === nextSku.toLowerCase()
+          );
+          if (dupSku) {
+            return res.status(409).json({
+              error: `SKU "${nextSku}" is already assigned to ${dupSku.display_name}.`,
+            });
+          }
+          prod.sku = nextSku;
+        }
+      }
+
+      if ('barcode' in req.body && barcode !== undefined) {
+        const nextBarcode = typeof barcode === 'string' ? barcode.trim() : String(barcode || '').trim();
+        if (nextBarcode) {
+          const dupBarcode = Array.from(db.products.values()).find(
+            (p) =>
+              p.id !== id &&
+              p.active !== false &&
+              p.barcode &&
+              p.barcode.trim().toLowerCase() === nextBarcode.toLowerCase()
+          );
+          if (dupBarcode) {
+            return res.status(409).json({
+              error: `Barcode "${nextBarcode}" is already assigned to ${dupBarcode.display_name} (${dupBarcode.sku}).`,
+            });
+          }
+        }
+        prod.barcode = nextBarcode;
       }
 
       if (brand) prod.brand = brand;

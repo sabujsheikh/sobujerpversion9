@@ -19,6 +19,13 @@ import {
   isValidBdPhone,
   normalizeBdPhone,
 } from '../../lib/phone';
+import {
+  HidBarcodeBuffer,
+  findProductByBarcodeOrSku,
+  normalizeScannedCode,
+  ScanLookupResult,
+} from '../../lib/barcodeScanner';
+import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 
 type PosViewMode = 'new' | 'drafts' | 'counter';
 type OrderDiscountMode = 'fixed' | 'percent';
@@ -119,7 +126,7 @@ export const WalkInPOS: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showProductSug, setShowProductSug] = useState<boolean>(false);
-  const [barcodeInput, setBarcodeInput] = useState<string>('');
+  const [isCameraScannerOpen, setIsCameraScannerOpen] = useState<boolean>(false);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [customerName, setCustomerName] = useState<string>(() => {
@@ -157,6 +164,16 @@ export const WalkInPOS: React.FC = () => {
       return [];
     }
   });
+  const cartRef = useRef<CartLine[]>(cart);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  const updateCart = useCallback((updater: React.SetStateAction<CartLine[]>) => {
+    const next = typeof updater === 'function' ? updater(cartRef.current) : updater;
+    cartRef.current = next;
+    setCart(next);
+  }, []);
 
   const [selectedTesters, setSelectedTesters] = useState<SelectedTester[]>(() => {
     try {
@@ -403,7 +420,7 @@ export const WalkInPOS: React.FC = () => {
         setApplyMemberDiscount(false);
         setRedeemPointsInput(0);
       }
-      setCart(prev =>
+      updateCart(prev =>
         prev.map(it => ({
           ...it,
           priceType: wholesale ? 'wholesale' : 'retail',
@@ -411,19 +428,27 @@ export const WalkInPOS: React.FC = () => {
         }))
       );
     },
-    []
+    [updateCart]
   );
 
   const addProductToCart = useCallback(
-    (prod: Product) => {
+    (prod: Product, scannedCode?: string): ScanLookupResult => {
       setErrorMsg('');
       const avail = productAvailableQty(prod);
-      const existing = cart.find(c => c.product.id === prod.id);
+      const currentCart = cartRef.current;
+      const existing = currentCart.find(c => c.product.id === prod.id);
       const currentQty = existing ? existing.quantity : 0;
 
       if (avail - currentQty < 1) {
-        showToast(`No available stock for ${prod.sku}`);
-        return;
+        const msg = `No available stock for ${prod.sku}`;
+        showToast(msg);
+        return {
+          ok: false,
+          code: scannedCode || prod.barcode || prod.sku,
+          product: prod,
+          productName: prod.display_name,
+          message: msg,
+        };
       }
 
       const retailPrice = prod.selling_price || 0;
@@ -432,13 +457,13 @@ export const WalkInPOS: React.FC = () => {
       const unitPrice = mode === 'wholesale' ? wholesalePrice : retailPrice;
 
       if (existing) {
-        setCart(prev =>
+        updateCart(prev =>
           prev.map(it =>
             it.product.id === prod.id ? { ...it, quantity: it.quantity + 1 } : it
           )
         );
       } else {
-        setCart(prev => [
+        updateCart(prev => [
           ...prev,
           {
             product: prod,
@@ -451,8 +476,16 @@ export const WalkInPOS: React.FC = () => {
           },
         ]);
       }
+
+      return {
+        ok: true,
+        code: scannedCode || prod.barcode || prod.sku,
+        product: prod,
+        productName: prod.display_name,
+        message: `Added ${prod.display_name} (×${currentQty + 1})`,
+      };
     },
-    [cart, productAvailableQty, wholesalePriceFor, wholesaleMode, showToast]
+    [productAvailableQty, wholesalePriceFor, wholesaleMode, showToast, updateCart]
   );
 
   const counterDraft = useMemo(
@@ -461,130 +494,131 @@ export const WalkInPOS: React.FC = () => {
   );
 
   const handleScanCode = useCallback(
-    async (rawCode: string) => {
-      const code = rawCode.trim();
-      if (!code) return;
+    async (rawCode: string): Promise<ScanLookupResult> => {
+      const code = normalizeScannedCode(rawCode);
+      if (!code) {
+        return { ok: false, code: '', message: 'Empty barcode' };
+      }
 
-      const matched = products.find(
-        p => (p.barcode && p.barcode === code) || p.sku.toLowerCase() === code.toLowerCase()
-      );
+      const matched = findProductByBarcodeOrSku(products, code);
       if (!matched) {
         playScanTone('error');
-        showToast(`Barcode not found: ${code}`);
-        return;
+        const msg = `Barcode not found: ${code}`;
+        showToast(msg);
+        return { ok: false, code, message: msg };
       }
-
-      playScanTone('success');
 
       if (view === 'counter' && counterDraft) {
-        if (!counterScanWalkInDraft) return;
+        if (!counterScanWalkInDraft) {
+          return { ok: false, code, product: matched, productName: matched.display_name, message: 'Counter scan unavailable' };
+        }
         try {
           setErrorMsg('');
-          await counterScanWalkInDraft(counterDraft.id, { barcode: code });
+          const scanPayloadCode = matched.barcode || code;
+          const result = await counterScanWalkInDraft(counterDraft.id, { barcode: scanPayloadCode });
+          if (result?.matched === false) {
+            playScanTone('error');
+            const msg = `Mismatch recorded for ${matched.display_name}`;
+            showToast(msg);
+            return { ok: false, code, product: matched, productName: matched.display_name, message: msg };
+          }
+          playScanTone('success');
+          const msg = `Verified ${matched.display_name}`;
+          showToast(msg);
+          return { ok: true, code, product: matched, productName: matched.display_name, message: msg };
         } catch (err: any) {
-          showToast(err.message || 'Scan failed');
+          playScanTone('error');
+          const msg = err?.message || 'Scan failed';
+          showToast(msg);
+          return { ok: false, code, product: matched, productName: matched.display_name, message: msg };
         }
-      } else if (view === 'new') {
-        addProductToCart(matched);
       }
+
+      if (showPrintChoiceModal) {
+        setShowPrintChoiceModal(false);
+        setCompletedOrder(null);
+      }
+
+      const res = addProductToCart(matched, code);
+      playScanTone(res.ok ? 'success' : 'error');
+      return res;
     },
-    [products, view, counterDraft, counterScanWalkInDraft, addProductToCart, playScanTone, showToast]
+    [
+      products,
+      view,
+      counterDraft,
+      counterScanWalkInDraft,
+      addProductToCart,
+      playScanTone,
+      showToast,
+      showPrintChoiceModal,
+    ]
   );
 
   const handleScanRef = useRef(handleScanCode);
   handleScanRef.current = handleScanCode;
 
-  // Always-ready Global USB Barcode Scanner (Keyboard Wedge) Listener
+  const isHidBlockedByModalRef = useRef(false);
+  isHidBlockedByModalRef.current = Boolean(
+    isCameraScannerOpen ||
+      isTesterModalOpen ||
+      confirmWholesale ||
+      removeLinePrompt ||
+      showInvoiceModal
+  );
+
+  // Always-ready USB HID Keyboard-Wedge Barcode Scanner Listener
   useEffect(() => {
-    let buffer = '';
-    let lastKeyTime = 0;
-    let keystrokeGaps: number[] = [];
+    let prefix = '';
+    let suffixKey: 'Enter' | 'Tab' = 'Enter';
+    try {
+      prefix = localStorage.getItem('mirage_pos_scanner_prefix') || '';
+      const savedSuffix = localStorage.getItem('mirage_pos_scanner_suffix');
+      if (savedSuffix === 'Tab') suffixKey = 'Tab';
+    } catch {
+      // ignore storage errors
+    }
 
-    const handleWindowKeyDown = (e: KeyboardEvent) => {
-      // Ignore modifier combinations like Ctrl+C, Ctrl+F, Alt+Tab, etc.
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const scannerBuffer = new HidBarcodeBuffer({ prefix, suffixKey });
 
-      const activeEl = document.activeElement as HTMLElement | null;
-      const isInput =
-        activeEl &&
-        (activeEl.tagName === 'INPUT' ||
-          activeEl.tagName === 'TEXTAREA' ||
-          activeEl.tagName === 'SELECT' ||
-          activeEl.isContentEditable);
-
-      const tagName = activeEl?.tagName;
-      const inputType = (activeEl as HTMLInputElement)?.type;
-      const isBarcodeSpecificInput =
-        isInput &&
-        (activeEl?.getAttribute('placeholder')?.toLowerCase().includes('barcode') ||
-          activeEl?.classList?.contains('barcode-input'));
-
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-
-      if (e.key === 'Enter') {
-        // If user pressed Enter inside search box or regular input, let normal handlers run
-        if (isInput && !isBarcodeSpecificInput) {
-          buffer = '';
-          lastKeyTime = 0;
-          keystrokeGaps = [];
-          return;
-        }
-
-        // If buffer has valid scanner burst length (>= 3 chars with tight inter-key timing or direct wedge)
-        const isFastBurst = buffer.length >= 3 && keystrokeGaps.every(g => g <= 80);
-        if (buffer.trim().length >= 3 && (isFastBurst || isBarcodeSpecificInput || !isInput)) {
-          e.preventDefault();
-          e.stopPropagation();
-          const code = buffer.trim();
-          buffer = '';
-          lastKeyTime = 0;
-          keystrokeGaps = [];
-          if (activeEl && activeEl instanceof HTMLInputElement && isBarcodeSpecificInput) {
-            activeEl.value = '';
-          }
-          handleScanRef.current(code);
-          return;
-        }
-        buffer = '';
-        lastKeyTime = 0;
-        keystrokeGaps = [];
+    const handleDocKeyDown = (e: KeyboardEvent) => {
+      if (isHidBlockedByModalRef.current) {
+        scannerBuffer.reset();
         return;
       }
 
-      if (e.key.length !== 1) return;
+      const { scannedCode, shouldPreventDefault } = scannerBuffer.handleKeyDown(
+        e,
+        document.activeElement
+      );
 
-      // If typing normally in a search box or text input at human speed (> 100ms between chars), do not intercept
-      if (isInput && !isBarcodeSpecificInput) {
-        if (lastKeyTime > 0 && now - lastKeyTime > 120) {
-          buffer = '';
-          keystrokeGaps = [];
-        }
+      if (shouldPreventDefault) {
+        e.preventDefault();
+        e.stopPropagation();
       }
 
-      if (lastKeyTime > 0) {
-        keystrokeGaps.push(now - lastKeyTime);
-        if (keystrokeGaps.length > 20) keystrokeGaps.shift();
+      if (scannedCode) {
+        void handleScanRef.current(scannedCode);
       }
-
-      buffer += e.key;
-      lastKeyTime = now;
     };
 
-    window.addEventListener('keydown', handleWindowKeyDown, true);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
-  }, []);
+    const handleWindowBlur = () => scannerBuffer.reset();
 
-  const handleBarcodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!barcodeInput.trim()) return;
-    handleScanCode(barcodeInput.trim());
-    setBarcodeInput('');
-  };
+    document.addEventListener('keydown', handleDocKeyDown, true);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      scannerBuffer.reset();
+      document.removeEventListener('keydown', handleDocKeyDown, true);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, []);
 
   const matchingProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
+    const exactCodeMatch = findProductByBarcodeOrSku(products, searchQuery);
     return products.filter(p => {
+      if (exactCodeMatch && p.id === exactCodeMatch.id) return true;
       const displayName = (p.display_name || '').toLowerCase();
       const name = (p.name || '').toLowerCase();
       const brand = (p.brand || '').toLowerCase();
@@ -896,11 +930,11 @@ export const WalkInPOS: React.FC = () => {
 
   const updateCartQty = (idx: number, delta: number) => {
     setErrorMsg('');
-    const item = cart[idx];
+    const item = cartRef.current[idx];
     if (!item) return;
     const nextQty = item.quantity + delta;
     if (nextQty < 1) {
-      setCart(prev => prev.filter((_, i) => i !== idx));
+      updateCart(prev => prev.filter((_, i) => i !== idx));
       return;
     }
     const avail = productAvailableQty(item.product);
@@ -908,12 +942,12 @@ export const WalkInPOS: React.FC = () => {
       showToast('No available stock');
       return;
     }
-    setCart(prev => prev.map((it, i) => (i === idx ? { ...it, quantity: nextQty } : it)));
+    updateCart(prev => prev.map((it, i) => (i === idx ? { ...it, quantity: nextQty } : it)));
   };
 
   const setCartLineMode = (idx: number, mode: 'R' | 'W') => {
     setErrorMsg('');
-    setCart(prev =>
+    updateCart(prev =>
       prev.map((it, i) => {
         if (i !== idx) return it;
         const nextType = mode === 'W' ? 'wholesale' : 'retail';
@@ -926,7 +960,7 @@ export const WalkInPOS: React.FC = () => {
   const setCartLinePrice = (idx: number, val: number) => {
     setErrorMsg('');
     const clean = Math.max(0, Number.isFinite(val) ? val : 0);
-    setCart(prev =>
+    updateCart(prev =>
       prev.map((it, i) => {
         if (i !== idx) return it;
         let nextType: 'retail' | 'wholesale' | 'custom' = 'custom';
@@ -940,7 +974,7 @@ export const WalkInPOS: React.FC = () => {
   const setCartLineDiscount = (idx: number, val: number) => {
     setErrorMsg('');
     const clean = Math.max(0, Number.isFinite(val) ? val : 0);
-    setCart(prev =>
+    updateCart(prev =>
       prev.map((it, i) => {
         if (i !== idx) return it;
         return { ...it, discount: Math.min(clean, it.unitPrice * it.quantity) };
@@ -949,7 +983,7 @@ export const WalkInPOS: React.FC = () => {
   };
 
   const clearNewSaleSession = useCallback(() => {
-    setCart([]);
+    updateCart([]);
     setSelectedTesters([]);
     setCustomerName('');
     setCustomerPhone('');
@@ -979,7 +1013,14 @@ export const WalkInPOS: React.FC = () => {
     } catch {
       // ignore
     }
-  }, []);
+  }, [updateCart]);
+
+  const handleClearCartItems = useCallback(() => {
+    updateCart([]);
+    setSelectedTesters([]);
+    setErrorMsg('');
+    showToast('Cart cleared');
+  }, [updateCart, showToast]);
 
   const buildPaymentInfoPayload = (dueAmount: number) => {
     const accountMap: Record<SplitMethod, string> = {
@@ -1091,7 +1132,7 @@ export const WalkInPOS: React.FC = () => {
           });
         }
       }
-      setCart(nextCart);
+      updateCart(nextCart);
       setCustomerName(snap.customer_name || '');
       setCustomerPhone(snap.customer_phone || '');
       setDeliveryAddress(snap.delivery_address || '');
@@ -2031,11 +2072,15 @@ export const WalkInPOS: React.FC = () => {
                     setShowProductSug(Boolean(e.target.value.trim()));
                   }}
                   onKeyDown={e => {
-                    if (e.key === 'Enter' && matchingProducts.length > 0) {
-                      e.preventDefault();
-                      addProductToCart(matchingProducts[0]);
-                      setSearchQuery('');
-                      setShowProductSug(false);
+                    if (e.key === 'Enter') {
+                      const exactOrFirst =
+                        findProductByBarcodeOrSku(products, searchQuery) || matchingProducts[0];
+                      if (exactOrFirst) {
+                        e.preventDefault();
+                        addProductToCart(exactOrFirst);
+                        setSearchQuery('');
+                        setShowProductSug(false);
+                      }
                     }
                   }}
                   className="h-[44px] w-full border border-[var(--border)] rounded-lg px-3 py-0 bg-[var(--surface)] text-[var(--text)] text-[14px] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
@@ -2066,16 +2111,6 @@ export const WalkInPOS: React.FC = () => {
                 )}
               </div>
 
-              <form onSubmit={handleBarcodeSubmit} className="flex-[0_1_170px] min-w-0">
-                <input
-                  type="text"
-                  placeholder="Scan barcode"
-                  value={barcodeInput}
-                  onChange={e => setBarcodeInput(e.target.value)}
-                  className="h-[44px] w-full border border-[var(--border)] rounded-lg px-3 py-0 bg-[var(--surface)] text-[var(--text)] text-[14px] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
-                />
-              </form>
-
               <button
                 type="button"
                 title="Add free tester to order"
@@ -2084,14 +2119,38 @@ export const WalkInPOS: React.FC = () => {
               >
                 {totalTesterCount > 0 ? `Tester (${totalTesterCount})` : 'Tester'}
               </button>
+
+              <button
+                type="button"
+                title="Scan barcode continuously using phone camera"
+                onClick={() => setIsCameraScannerOpen(true)}
+                className="h-[44px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors flex items-center gap-1.5 shrink-0"
+              >
+                <Camera className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Scan with Camera</span>
+              </button>
             </div>
 
             {cart.length === 0 && selectedTesters.length === 0 ? (
               <div className="text-center text-[var(--text-secondary)] py-12">
-                Order list is empty. Search above or scan barcode to add items.
+                Order list is empty. Search above or scan a product barcode to add items.
               </div>
             ) : (
               <div>
+                <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[var(--border)]">
+                  <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                    {cart.reduce((s, it) => s + it.quantity, 0)} item
+                    {cart.reduce((s, it) => s + it.quantity, 0) === 1 ? '' : 's'} in order
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleClearCartItems}
+                    className="text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--status-red)] cursor-pointer"
+                  >
+                    Clear cart
+                  </button>
+                </div>
+
                 <div className="hidden @[580px]:grid @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] gap-2 items-center text-[12px] text-[var(--text-secondary)] py-2 border-b border-[var(--border)]">
                   <span className="min-w-0">Item</span>
                   <span>Qty</span>
@@ -2201,7 +2260,7 @@ export const WalkInPOS: React.FC = () => {
                       <button
                         type="button"
                         aria-label="Remove"
-                        onClick={() => setCart(prev => prev.filter((_, i) => i !== idx))}
+                        onClick={() => updateCart(prev => prev.filter((_, i) => i !== idx))}
                         className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
                       >
                         ×
@@ -2467,11 +2526,24 @@ export const WalkInPOS: React.FC = () => {
       {view === 'counter' && counterDraft && (
         <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-start">
           <div className="min-w-0 bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px]">
-            <b className="font-semibold text-[var(--text)]">
-              Counter verification · {counterDraft.id}
-            </b>
-            <div className="text-[12px] text-[var(--text-secondary)] mt-0.5 mb-2">
-              Scan each physical item. Payment unlocks only when every line is verified and no mismatch is left.
+            <div className="flex items-start justify-between gap-2 flex-wrap mb-2">
+              <div>
+                <b className="font-semibold text-[var(--text)]">
+                  Counter verification · {counterDraft.id}
+                </b>
+                <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                  Scan each physical item. Payment unlocks only when every line is verified and no mismatch is left.
+                </div>
+              </div>
+              <button
+                type="button"
+                title="Scan barcode continuously using phone camera"
+                onClick={() => setIsCameraScannerOpen(true)}
+                className="h-[38px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors flex items-center gap-1.5 shrink-0"
+              >
+                <Camera className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Scan with Camera</span>
+              </button>
             </div>
 
             {counterDraft.items.map(line => {
@@ -3067,6 +3139,17 @@ export const WalkInPOS: React.FC = () => {
           }}
         />
       )}
+
+      <CameraBarcodeScannerModal
+        isOpen={isCameraScannerOpen}
+        onClose={() => setIsCameraScannerOpen(false)}
+        onScan={handleScanCode}
+        title={
+          view === 'counter' && counterDraft
+            ? `Verify ${counterDraft.id} with Camera`
+            : 'Scan Barcode with Camera'
+        }
+      />
     </div>
   );
 };
