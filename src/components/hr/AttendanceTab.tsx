@@ -233,7 +233,8 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
           </div>
 
           <div className="dense-table-container">
-            <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[780px]">
               <thead>
                 <tr>
                   <th>Date</th>
@@ -292,11 +293,13 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       ) : (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[780px]">
             <thead>
               <tr>
                 <th>Employee</th>
@@ -357,6 +360,7 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

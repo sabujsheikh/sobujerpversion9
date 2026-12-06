@@ -180,7 +180,7 @@ export const PayrollView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6" id="payroll-view">
+    <div className="erp-page-workspace space-y-6" id="payroll-view">
       {/* Top Header */}
       <PageHeader
         eyebrow="Accounting"
@@ -296,8 +296,8 @@ export const PayrollView: React.FC = () => {
 
           {/* Payroll Records Table */}
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[900px]">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
                   <tr>
                     <th className="py-3 px-4">Payslip #</th>
@@ -379,8 +379,8 @@ export const PayrollView: React.FC = () => {
         /* Employee Directory Tab */
         <div className="space-y-4">
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[820px]">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
                   <tr>
                     <th className="py-3 px-4">Employee Name</th>

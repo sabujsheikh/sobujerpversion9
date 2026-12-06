@@ -354,7 +354,7 @@ export const SalesPaymentsAccountingView: React.FC = () => {
   }
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className="erp-page-workspace space-y-6 pb-12">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-[var(--border)] pb-5">
         <div>
@@ -601,8 +601,8 @@ export const SalesPaymentsAccountingView: React.FC = () => {
 
       {/* Main Table */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden shadow-xs">
-        <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)] relative">
-          <table className="w-full text-left text-xs border-collapse">
+        <div className="dense-table-scroll overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)] relative">
+          <table className="w-full min-w-[1050px] text-left text-xs border-collapse">
             <thead className="sticky top-0 z-20 bg-[var(--surface-sunken)] shadow-xs">
               <tr className="bg-[var(--surface-sunken)] text-[var(--text-muted)] border-b border-[var(--border)] uppercase font-semibold text-[10px] tracking-wider">
                 <th className="sticky left-0 z-30 bg-[var(--surface-sunken)] py-3 px-4 border-r border-[var(--border)] shadow-xs">Order / Invoice</th>

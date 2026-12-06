@@ -280,7 +280,7 @@ export const StockCheckView: React.FC = () => {
     warehouses.find((w) => w.id === id)?.name || (id === 'wh_main' ? 'Main Store' : 'Shop Floor (Outlet)');
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto pb-8">
+    <div className="space-y-4 erp-page-workspace pb-8">
       <PageHeader
         eyebrow="Inventory Control"
         title="Weekly Stock Check & Adjustment"
@@ -656,8 +656,8 @@ export const StockCheckView: React.FC = () => {
 
               {/* Dense Count Table */}
               <div className="dense-table-container">
-                <div className="overflow-x-auto max-h-[520px]">
-                  <table className="dense-table">
+                <div className="dense-table-scroll overflow-x-auto max-h-[520px]">
+                  <table className="dense-table w-full min-w-[880px]">
                     <thead>
                       <tr>
                         <th>SKU</th>

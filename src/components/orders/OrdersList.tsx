@@ -729,7 +729,7 @@ export const OrdersList: React.FC<{
   };
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto" id="orders-main-view">
+    <div className="space-y-4 erp-page-workspace" id="orders-main-view">
       {/* Header & Status Tabs Bar */}
       <div className="flex flex-col gap-3">
         {/* Top Status Tabs */}
@@ -1237,8 +1237,8 @@ export const OrdersList: React.FC<{
 
       {/* Main High-Density Orders Table (Universal Clickable Row) */}
       <div className="dense-table-container">
-        <div className="overflow-auto max-h-[70vh]">
-          <table className="dense-table min-w-[1800px]">
+        <div className="dense-table-scroll overflow-auto max-h-[70vh]">
+          <table className="dense-table w-full min-w-[1450px]">
             <thead>
               <tr>
                 {/* Order column - hosts the compact Select All control */}

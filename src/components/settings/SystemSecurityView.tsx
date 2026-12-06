@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Shield,
   Key,
@@ -171,7 +171,7 @@ export const SystemSecurityView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto" id="system-security-view">
+    <div className="erp-page-workspace space-y-6" id="system-security-view">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>

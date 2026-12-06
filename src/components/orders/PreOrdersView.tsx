@@ -214,9 +214,9 @@ export const PreOrdersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto" id="pre-orders-view">
+    <div className="space-y-4 erp-page-workspace" id="pre-orders-view">
       {/* Purpose Banner */}
-      <div className="bg-purple-500/10 border border-purple-500/30 rounded-xl px-4 py-3 flex items-center justify-between gap-4">
+      <div className="bg-purple-500/10 border border-purple-500/30 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-purple-500/20 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0">
             <Boxes className="w-5 h-5" />
@@ -385,8 +385,8 @@ export const PreOrdersView: React.FC = () => {
 
       {/* Pre-Orders Table */}
       <div className="dense-table-container">
-        <div className="overflow-auto max-h-[70vh]">
-          <table className="dense-table min-w-[1350px]">
+        <div className="dense-table-scroll overflow-auto max-h-[70vh]">
+          <table className="dense-table w-full min-w-[1150px]">
             <thead>
               <tr>
                 <th className="w-28">

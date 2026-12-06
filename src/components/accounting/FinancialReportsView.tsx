@@ -236,7 +236,7 @@ export const FinancialReportsView: React.FC = () => {
   const isTbBalanced = Math.abs(totalTbDebit - totalTbCredit) < 1;
 
   return (
-    <div className="space-y-6" id="financial-reports-view">
+    <div className="erp-page-workspace space-y-6" id="financial-reports-view">
       {/* Top Header */}
       <PageHeader
         eyebrow="Finance & Accounting"
@@ -734,8 +734,8 @@ export const FinancialReportsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[760px]">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
                   <tr>
                     <th className="py-2.5 px-4 text-left">Account Code</th>
@@ -928,8 +928,8 @@ export const FinancialReportsView: React.FC = () => {
                   {paymentReportData.accounts_summary.length} Accounts
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="dense-table">
+              <div className="dense-table-scroll overflow-x-auto">
+                <table className="dense-table w-full min-w-[860px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase text-[11px]">
                     <tr>
                       <th className="py-2 px-3 text-left">Account Name</th>
@@ -985,8 +985,8 @@ export const FinancialReportsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="dense-table">
+              <div className="dense-table-scroll overflow-x-auto">
+                <table className="dense-table w-full min-w-[980px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase text-[11px]">
                     <tr>
                       <th className="py-2 px-3 text-left">Date</th>
@@ -1121,8 +1121,8 @@ export const FinancialReportsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="dense-table text-xs">
+              <div className="dense-table-scroll overflow-x-auto">
+                <table className="dense-table w-full min-w-[1200px] text-xs">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase text-[10px] tracking-tight font-semibold">
                     <tr>
                       <th className="py-2.5 px-2.5 text-left">Date</th>
@@ -1378,8 +1378,8 @@ export const FinancialReportsView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                    <table className="dense-table">
+                  <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                    <table className="dense-table w-full">
                       <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] uppercase text-[11px]">
                         <tr>
                           <th className="py-2 px-3 text-left">Account ID / Name</th>
@@ -1431,8 +1431,8 @@ export const FinancialReportsView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                    <table className="dense-table">
+                  <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                    <table className="dense-table w-full">
                       <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] uppercase text-[11px]">
                         <tr>
                           <th className="py-2 px-3 text-left">Item / Perfume</th>
@@ -1511,8 +1511,8 @@ export const FinancialReportsView: React.FC = () => {
               {/* DAY ORDERS LIST DRILL-DOWN */}
               {drilldownModal.type === 'day_orders' && drilldownModal.data && (
                 <div className="space-y-4">
-                  <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                    <table className="dense-table text-xs">
+                  <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                    <table className="dense-table w-full text-xs">
                       <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] uppercase text-[11px]">
                         <tr>
                           <th className="py-2 px-3 text-left">Invoice</th>

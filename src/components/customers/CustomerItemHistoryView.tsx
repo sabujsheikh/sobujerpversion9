@@ -399,7 +399,7 @@ export const CustomerItemHistoryView: React.FC = () => {
 
   if (error && !data) {
     return (
-      <div className="space-y-3 max-w-7xl mx-auto pb-8">
+      <div className="erp-page-workspace space-y-3 pb-8">
         <div className="p-3 bg-[var(--negative)]/10 border border-[var(--negative)]/20 rounded-[4px] text-xs text-[var(--negative)]">
           {error}
         </div>
@@ -415,7 +415,7 @@ export const CustomerItemHistoryView: React.FC = () => {
   }
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto pb-8 print:p-0 print:max-w-none" id="customer-item-history-container">
+    <div className="erp-page-workspace space-y-2.5 pb-8 print:p-0 print:max-w-none" id="customer-item-history-container">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <h1 className="text-base font-semibold text-[var(--text)]">

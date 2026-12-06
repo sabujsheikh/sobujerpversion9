@@ -38,6 +38,7 @@ import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, FONT_OPTIONS, FontFamilyPreset } from '../../context/ThemeContext';
 import { ThemePreset } from '../../types';
+import { WorkstationRole } from '../../lib/workstation';
 import { PageHeader } from '../common/PageHeader';
 
 export const SettingsView: React.FC = () => {
@@ -48,6 +49,8 @@ export const SettingsView: React.FC = () => {
     testCourierApiConnection,
     setActivePath,
     users,
+    workstationConfig,
+    updateWorkstationConfig,
   } = useApp();
   const { currentUser, can, updateUserToggles, updateProfile } = useAuth();
   const {
@@ -151,6 +154,37 @@ export const SettingsView: React.FC = () => {
 
   const [isSaved, setIsSaved] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [workstationRole, setWorkstationRole] = useState<WorkstationRole>(
+    workstationConfig?.role || 'standard'
+  );
+  const [workstationName, setWorkstationName] = useState<string>(
+    workstationConfig?.name || 'Standard ERP Terminal'
+  );
+
+  useEffect(() => {
+    if (workstationConfig) {
+      setWorkstationRole(workstationConfig.role);
+      setWorkstationName(workstationConfig.name);
+    }
+  }, [workstationConfig?.role, workstationConfig?.name]);
+
+  const handleSaveWorkstation = (role: WorkstationRole, name?: string) => {
+    const nextName =
+      name !== undefined
+        ? name
+        : role === 'cash_counter'
+        ? workstationName === 'Standard ERP Terminal'
+          ? 'Cash Counter'
+          : workstationName
+        : workstationName === 'Cash Counter'
+        ? 'Standard ERP Terminal'
+        : workstationName;
+    setWorkstationRole(role);
+    setWorkstationName(nextName);
+    updateWorkstationConfig?.(role, nextName);
+    setIsSaved(true);
+    setTimeout(() => setIsSaved(false), 2000);
+  };
 
   // Profile local states
   const [profileName, setProfileName] = useState<string>(currentUser?.name || '');
@@ -1289,38 +1323,141 @@ export const SettingsView: React.FC = () => {
 
           {/* SECTION 9: SYSTEM & SECURITY */}
           {activeTab === 'system' && (
-            <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
-                <div className="flex items-center gap-2.5">
-                  <Shield className="w-4 h-4 text-[var(--accent)]" />
-                  <div>
-                    <h3 className="text-[14px] font-semibold text-[var(--text)]">System Security & Disaster Recovery</h3>
-                    <p className="text-[11px] text-[var(--text-secondary)]">2FA TOTP policies, automated backups, and immutable audit logs.</p>
+            <div className="space-y-4">
+              {/* Workstation & Cash Counter Terminal Designation */}
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between border-b border-[var(--border)] pb-3 gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5">
+                    <Monitor className="w-4 h-4 text-[var(--accent)]" />
+                    <div>
+                      <h3 className="text-[14px] font-semibold text-[var(--text)]">
+                        Workstation &amp; Cash Counter Designation
+                      </h3>
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        Applies only to this computer/browser. Smartphones and other office PCs retain the standard ERP layout.
+                      </p>
+                    </div>
                   </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                      workstationRole === 'cash_counter'
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-[var(--surface-sunken)] text-[var(--text-secondary)] border-[var(--border)]'
+                    }`}
+                  >
+                    {workstationRole === 'cash_counter'
+                      ? 'Cash Counter Workstation'
+                      : 'Standard ERP Workstation'}
+                  </span>
                 </div>
-                <button
-                  onClick={() => setActivePath('/settings/security')}
-                  className="px-3 py-1.5 bg-[var(--accent)] text-white text-[12px] font-semibold rounded-xl hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
-                >
-                  Open Security Hub
-                </button>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveWorkstation('standard')}
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      workstationRole === 'standard'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/5 ring-1 ring-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[12px] text-[var(--text)]">
+                        Standard ERP Workstation
+                      </span>
+                      {workstationRole === 'standard' && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-[var(--accent)] text-white">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1">
+                      Standard sidebar and ERP layout across all pages, including Walk-in Sale.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSaveWorkstation('cash_counter')}
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      workstationRole === 'cash_counter'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/5 ring-1 ring-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[12px] text-[var(--text)]">
+                        Designated Cash Counter Workstation
+                      </span>
+                      {workstationRole === 'cash_counter' && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-[var(--accent)] text-white">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1">
+                      Automatically hides the sidebar on Walk-in Sale for full-width POS checkout with overlay navigation.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-end gap-3 pt-1">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                      Workstation / Register Name
+                    </label>
+                    <input
+                      type="text"
+                      value={workstationName}
+                      onChange={(e) => setWorkstationName(e.target.value)}
+                      placeholder="e.g. Main Cash Counter"
+                      className="w-full px-3 py-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl text-[12px] text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveWorkstation(workstationRole, workstationName)}
+                    className="px-4 py-2 bg-[var(--accent)] text-white text-[12px] font-semibold rounded-xl hover:opacity-90 cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Workstation Setting</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-                <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl space-y-1">
-                  <div className="flex items-center gap-2 font-semibold text-[12px] text-[var(--text)]">
-                    <Lock className="w-4 h-4 text-[var(--status-green)]" />
-                    <span>Two-Factor Authentication (2FA)</span>
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <Shield className="w-4 h-4 text-[var(--accent)]" />
+                    <div>
+                      <h3 className="text-[14px] font-semibold text-[var(--text)]">System Security & Disaster Recovery</h3>
+                      <p className="text-[11px] text-[var(--text-secondary)]">2FA TOTP policies, automated backups, and immutable audit logs.</p>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-[var(--text-secondary)]">Enforce TOTP authenticator protection for all Tier 1 and Tier 2 manager accounts.</p>
+                  <button
+                    onClick={() => setActivePath('/settings/security')}
+                    className="px-3 py-1.5 bg-[var(--accent)] text-white text-[12px] font-semibold rounded-xl hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
+                  >
+                    Open Security Hub
+                  </button>
                 </div>
 
-                <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl space-y-1">
-                  <div className="flex items-center gap-2 font-semibold text-[12px] text-[var(--text)]">
-                    <FileSpreadsheet className="w-4 h-4 text-[var(--status-teal)]" />
-                    <span>Automated Backup Snapshots</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+                  <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-[12px] text-[var(--text)]">
+                      <Lock className="w-4 h-4 text-[var(--status-green)]" />
+                      <span>Two-Factor Authentication (2FA)</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">Enforce TOTP authenticator protection for all Tier 1 and Tier 2 manager accounts.</p>
                   </div>
-                  <p className="text-[11px] text-[var(--text-secondary)]">Hourly SHA-256 verified encrypted JSON backups of products, orders, and ledger.</p>
+
+                  <div className="p-3.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-[12px] text-[var(--text)]">
+                      <FileSpreadsheet className="w-4 h-4 text-[var(--status-teal)]" />
+                      <span>Automated Backup Snapshots</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">Hourly SHA-256 verified encrypted JSON backups of products, orders, and ledger.</p>
+                  </div>
                 </div>
               </div>
             </div>

@@ -145,7 +145,7 @@ export const CustomersView: React.FC = () => {
   const allTotalDue = customers.reduce((s, c) => s + getCustMetrics(c).outstandingDue, 0);
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto pb-8">
+    <div className="erp-page-workspace space-y-2.5 pb-8">
       <PageHeader
         eyebrow="Contacts"
         title="Customers"
@@ -272,8 +272,8 @@ export const CustomersView: React.FC = () => {
 
       {/* Table Container */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xs overflow-hidden">
-        <div className="overflow-x-auto max-h-[calc(100vh-260px)] relative">
-          <table className="w-full text-left border-collapse text-xs font-mono">
+        <div className="dense-table-scroll overflow-x-auto max-h-[calc(100vh-260px)] relative">
+          <table className="w-full min-w-[900px] text-left border-collapse text-xs font-mono">
             <thead className="sticky top-0 z-20 bg-[var(--surface-sunken)] shadow-xs">
               <tr className="border-b border-[var(--border)] text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
                 <th className="sticky left-0 z-30 bg-[var(--surface-sunken)] py-3 px-3 whitespace-nowrap border-r border-[var(--border)]">

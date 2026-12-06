@@ -298,7 +298,7 @@ export const MembershipView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto pb-8">
+    <div className="erp-page-workspace space-y-4 pb-8">
       <PageHeader
         eyebrow="Outlet Loyalty · Mirage Scent Club"
         title="Outlet Membership"
@@ -489,8 +489,8 @@ export const MembershipView: React.FC = () => {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[var(--border)] bg-[var(--surface-sunken)] text-[11px] font-semibold text-[var(--text-secondary)]">
                     <th className="py-2.5 px-4">Member</th>
@@ -615,8 +615,8 @@ export const MembershipView: React.FC = () => {
               No membership points transactions recorded yet.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[var(--border)] bg-[var(--surface-sunken)] text-[11px] font-semibold text-[var(--text-secondary)]">
                     <th className="py-2.5 px-4">Date</th>

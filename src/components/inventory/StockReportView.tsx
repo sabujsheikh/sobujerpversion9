@@ -245,7 +245,7 @@ export const StockReportView: React.FC = () => {
   const totalPages = reportData?.total_pages || 1;
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto pb-8">
+    <div className="space-y-2.5 erp-page-workspace pb-8">
       {/* Page Header */}
       <PageHeader
         eyebrow="Inventory & Valuation"

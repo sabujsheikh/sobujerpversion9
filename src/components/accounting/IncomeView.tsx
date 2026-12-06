@@ -161,7 +161,7 @@ export const IncomeView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="erp-page-workspace space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-[var(--border)] pb-5">
         <div>
@@ -353,8 +353,8 @@ export const IncomeView: React.FC = () => {
           <span className="text-xs text-[var(--text-muted)]">{filteredOrders.length} records</span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-[var(--text)]">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="w-full min-w-[900px] text-left text-xs text-[var(--text)]">
             <thead className="bg-[var(--bg)] border-b border-[var(--border)] text-[var(--text-muted)] font-semibold uppercase tracking-wider">
               <tr>
                 <th className="py-3 px-4">Date / Time</th>

@@ -52,7 +52,7 @@ export const FragranceNotesView: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 erp-page-workspace">
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-1 min-w-[300px]">
           <div className="relative flex-1">
@@ -89,7 +89,7 @@ export const FragranceNotesView: React.FC = () => {
 
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="dense-table">
+          <table className="dense-table w-full min-w-[900px]">
             <thead>
               <tr>
                 <th>Product</th>

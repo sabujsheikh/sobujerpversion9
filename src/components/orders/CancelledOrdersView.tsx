@@ -145,9 +145,9 @@ export const CancelledOrdersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto" id="cancelled-orders-view">
+    <div className="space-y-4 erp-page-workspace" id="cancelled-orders-view">
       {/* Purpose Banner */}
-      <div className="bg-[var(--status-red)]/10 border border-[var(--status-red)]/30 rounded-xl px-4 py-3 flex items-center justify-between gap-4">
+      <div className="bg-[var(--status-red)]/10 border border-[var(--status-red)]/30 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-[var(--status-red)]/20 text-[var(--status-red)] flex items-center justify-center shrink-0">
             <XCircle className="w-5 h-5" />
@@ -244,8 +244,8 @@ export const CancelledOrdersView: React.FC = () => {
 
       {/* Cancelled Orders High-Density Table */}
       <div className="dense-table-container">
-        <div className="overflow-auto max-h-[70vh]">
-          <table className="dense-table min-w-[1300px]">
+        <div className="dense-table-scroll overflow-auto max-h-[70vh]">
+          <table className="dense-table w-full min-w-[1150px]">
             <thead>
               <tr>
                 <th className="w-28">Order #</th>

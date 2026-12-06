@@ -668,7 +668,7 @@ export const ProductsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 erp-page-workspace">
       <PageHeader
         eyebrow="Products & Inventory"
         title="Products"
@@ -898,8 +898,8 @@ export const ProductsView: React.FC = () => {
 
       {/* Product table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto">
-          <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto max-h-[72vh]">
+          <table className="dense-table w-full min-w-[1180px]">
             <thead>
               <tr>
                 {selectionMode && (

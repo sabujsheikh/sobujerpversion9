@@ -429,9 +429,9 @@ export const AllOrdersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto" id="all-orders-view">
+    <div className="space-y-4 erp-page-workspace" id="all-orders-view">
       {/* Header Banner */}
-      <div className="bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl px-4 py-3 flex items-center justify-between gap-4">
+      <div className="bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div>
           <div className="text-sm font-bold text-[var(--text)]">All Sales &amp; Orders Database</div>
           <div className="text-xs text-[var(--text-secondary)]">
@@ -849,8 +849,8 @@ export const AllOrdersView: React.FC = () => {
 
       {/* Main High-Density Table */}
       <div className="dense-table-container">
-        <div className="overflow-auto max-h-[70vh]">
-          <table className="dense-table min-w-[1750px]">
+        <div className="dense-table-scroll overflow-auto max-h-[70vh]">
+          <table className="dense-table w-full min-w-[1400px]">
             <thead>
               <tr>
                 <th className="w-28">

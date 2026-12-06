@@ -1,4 +1,4 @@
-﻿import { PageHeader } from '../common/PageHeader';
+import { PageHeader } from '../common/PageHeader';
 import React, { useState } from 'react';
 import {
   Truck,
@@ -254,7 +254,7 @@ export const PurchaseOrdersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6" id="purchase-orders-view-container">
+    <div className="space-y-6 erp-page-workspace" id="purchase-orders-view-container">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -369,7 +369,7 @@ export const PurchaseOrdersView: React.FC = () => {
       {/* PO Table */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="dense-table">
+          <table className="dense-table w-full min-w-[920px]">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-bold">
               <tr>
                 <th className="py-3 px-4">PO Number & Date</th>

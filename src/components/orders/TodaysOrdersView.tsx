@@ -289,11 +289,12 @@ export const TodaysOrdersView: React.FC = () => {
     book: selectedOrdersList.filter(
       (o) =>
         (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) &&
+        o.channel !== 'walk-in' &&
         ['confirmed', 'packed'].includes(o.status) &&
         !isOrderBooked(o)
     ).length,
     stickers: selectedOrdersList.filter(
-      (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && isOrderBooked(o)
+      (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && o.channel !== 'walk-in' && isOrderBooked(o)
     ).length,
     invoices: selectedOrdersList.filter(
       (o) => o.order_type !== 'merchant_fulfillment'
@@ -336,6 +337,7 @@ export const TodaysOrdersView: React.FC = () => {
     const targets = selectedOrdersList.filter(
       (o) =>
         (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) &&
+        o.channel !== 'walk-in' &&
         ['confirmed', 'packed'].includes(o.status) &&
         !isOrderBooked(o)
     );
@@ -375,6 +377,7 @@ export const TodaysOrdersView: React.FC = () => {
       (o) =>
         o.status !== 'cancelled' &&
         (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) &&
+        o.channel !== 'walk-in' &&
         ['confirmed', 'packed'].includes(o.status) &&
         !isOrderBooked(o)
     );
@@ -410,7 +413,7 @@ export const TodaysOrdersView: React.FC = () => {
 
   const handleBulkPrintStickers = () => {
     const targets = selectedOrdersList.filter(
-      (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && isOrderBooked(o)
+      (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && o.channel !== 'walk-in' && isOrderBooked(o)
     );
     if (targets.length === 0) return;
     targets.forEach((target) => {
@@ -481,9 +484,9 @@ export const TodaysOrdersView: React.FC = () => {
     );
 
   return (
-    <div className="space-y-4 max-w-[1400px] mx-auto" id="todays-orders-view">
+    <div className="space-y-4 erp-page-workspace" id="todays-orders-view">
       {/* Purpose Banner */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-3 flex items-center justify-between gap-4 shadow-2xs">
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 sm:gap-4 shadow-2xs">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[var(--accent)]/10 text-[var(--accent)] flex items-center justify-center font-bold">
             {subSection === 'instant' ? <Zap className="w-4 h-4" /> :
@@ -864,7 +867,7 @@ export const TodaysOrdersView: React.FC = () => {
 
       {/* Main High-Density Table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto scrollbar-thin max-h-[70vh]">
+        <div className="dense-table-scroll overflow-auto scrollbar-thin max-h-[70vh]">
           <table className="dense-table w-full min-w-[1050px]">
             <thead>
               <tr>
@@ -888,9 +891,13 @@ export const TodaysOrdersView: React.FC = () => {
                 <th className="w-[110px] text-right">Financials</th>
                 <th className="w-[70px] text-center">Return</th>
                 <th className="w-[130px] text-center">Shipping</th>
-                <th className="w-[70px] text-right">Est. 1st</th>
-                <th className="w-[70px] text-right">Actual</th>
-                <th className="w-[70px] text-right">Variance</th>
+                {subSection !== 'walk_in' && (
+                  <>
+                    <th className="w-[70px] text-right">Est. 1st</th>
+                    <th className="w-[70px] text-right">Actual</th>
+                    <th className="w-[70px] text-right">Variance</th>
+                  </>
+                )}
                 <th className="w-[130px]">Notes</th>
                 <th className="w-[80px]">Added By</th>
               </tr>
@@ -899,7 +906,7 @@ export const TodaysOrdersView: React.FC = () => {
               {displayedOrders.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={13}
+                    colSpan={subSection === 'walk_in' ? 10 : 13}
                     className="p-10 text-center text-xs text-[var(--text-secondary)]"
                   >
                     No orders in Today&apos;s queue matching the filter criteria.
@@ -912,10 +919,17 @@ export const TodaysOrdersView: React.FC = () => {
                   const courierBooking = courierBookings.find((b) => b.order_id === order.id);
                   const pState = orderPaymentState(order, customerReturns);
                   const itemQty = (order.items || []).reduce((s, it) => s + (it.quantity || 0), 0);
-                  
-                  const estCourier = order.courier_estimated_charge ?? 70;
-                  const actualCourier = order.actual_courier_charge ?? estCourier;
-                  const variance = actualCourier - estCourier;
+
+                  const isSteadfastCourierOrder =
+                    (order.fulfillment_method === 'steadfast' || !order.fulfillment_method) &&
+                    order.channel !== 'walk-in';
+                  const estCourier = isSteadfastCourierOrder ? (order.courier_estimated_charge ?? 70) : null;
+                  const actualCourier =
+                    isSteadfastCourierOrder && estCourier !== null
+                      ? (order.actual_courier_charge ?? estCourier)
+                      : null;
+                  const variance =
+                    estCourier !== null && actualCourier !== null ? actualCourier - estCourier : null;
 
                   return (
                     <tr
@@ -1086,7 +1100,20 @@ export const TodaysOrdersView: React.FC = () => {
                                 {order.delivered_by_name || 'Staff Handover'}
                               </span>
                             </div>
-                          ) : order.fulfillment_method === 'self_pickup' || order.fulfillment_method === 'n_a_walk_in' ? (
+                          ) : order.fulfillment_method === 'n_a_walk_in' ||
+                              (order.channel === 'walk-in' &&
+                                order.fulfillment_method !== 'self_pickup' &&
+                                order.fulfillment_method !== 'steadfast') ? (
+                            <div className="flex flex-col items-center gap-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 whitespace-nowrap">
+                                <Store className="w-2.5 h-2.5" />
+                                <span>Walk-in</span>
+                              </span>
+                              <span className="text-[9px] text-[var(--text-muted)] font-medium">
+                                Store Counter
+                              </span>
+                            </div>
+                          ) : order.fulfillment_method === 'self_pickup' ? (
                             <div className="flex flex-col items-center gap-0.5">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 whitespace-nowrap">
                                 <span>Self-Pickup</span>
@@ -1124,22 +1151,48 @@ export const TodaysOrdersView: React.FC = () => {
                         </div>
                       </td>
 
-                      {/* Est. 1st Delivery Charge */}
-                      <td className="align-middle py-2.5 text-right font-num text-[11px] font-semibold text-[var(--text)]">
-                        ৳{estCourier}
-                      </td>
+                      {subSection !== 'walk_in' && (
+                        <>
+                          {/* Est. 1st Delivery Charge */}
+                          <td className="align-middle py-2.5 text-right font-num text-[11px] font-semibold text-[var(--text)]">
+                            {estCourier !== null ? (
+                              `৳${estCourier}`
+                            ) : (
+                              <span className="text-[var(--text-secondary)] font-normal">—</span>
+                            )}
+                          </td>
 
-                      {/* Actual Delivery Charge */}
-                      <td className="align-middle py-2.5 text-right font-num text-[11px] font-semibold text-[var(--text)]">
-                        ৳{actualCourier}
-                      </td>
+                          {/* Actual Delivery Charge */}
+                          <td className="align-middle py-2.5 text-right font-num text-[11px] font-semibold text-[var(--text)]">
+                            {actualCourier !== null ? (
+                              `৳${actualCourier}`
+                            ) : (
+                              <span className="text-[var(--text-secondary)] font-normal">—</span>
+                            )}
+                          </td>
 
-                      {/* Delivery Variance */}
-                      <td className={`align-middle py-2.5 text-right font-num text-[11px] font-bold ${
-                        variance > 0 ? 'text-rose-600' : variance < 0 ? 'text-emerald-600' : 'text-[var(--text-secondary)]'
-                      }`}>
-                        {variance > 0 ? `+৳${variance}` : variance < 0 ? `-৳${Math.abs(variance)}` : '৳0'}
-                      </td>
+                          {/* Delivery Variance */}
+                          <td
+                            className={`align-middle py-2.5 text-right font-num text-[11px] font-bold ${
+                              variance === null
+                                ? 'text-[var(--text-secondary)] font-normal'
+                                : variance > 0
+                                ? 'text-rose-600'
+                                : variance < 0
+                                ? 'text-emerald-600'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {variance === null
+                              ? '—'
+                              : variance > 0
+                              ? `+৳${variance}`
+                              : variance < 0
+                              ? `-৳${Math.abs(variance)}`
+                              : '৳0'}
+                          </td>
+                        </>
+                      )}
 
                       {/* Notes */}
                       <td className="align-middle py-2.5 text-[11px]">

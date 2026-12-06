@@ -96,7 +96,7 @@ export const PayableReceivableView: React.FC = () => {
   const netBalance = totalReceivables - totalPayables;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="erp-page-workspace space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-[var(--border)] pb-5">
         <div>
@@ -202,8 +202,8 @@ export const PayableReceivableView: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-[var(--text)]">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="w-full min-w-[780px] text-left text-xs text-[var(--text)]">
               <thead className="bg-[var(--bg)] border-b border-[var(--border)] text-[var(--text-muted)] font-semibold uppercase tracking-wider">
                 <tr>
                   <th className="py-3 px-4">Supplier</th>
@@ -264,8 +264,8 @@ export const PayableReceivableView: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-[var(--text)]">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="w-full min-w-[880px] text-left text-xs text-[var(--text)]">
               <thead className="bg-[var(--bg)] border-b border-[var(--border)] text-[var(--text-muted)] font-semibold uppercase tracking-wider">
                 <tr>
                   <th className="py-3 px-4">Courier / Consignment</th>

@@ -260,7 +260,7 @@ export const LocationsView: React.FC = () => {
   const totalAssignedProducts = products.length - unassignedProducts.length;
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 erp-page-workspace">
       <PageHeader
         eyebrow="Products & Inventory"
         title="Location Management"
@@ -493,8 +493,8 @@ export const LocationsView: React.FC = () => {
       {/* VIEW 2: FLAT TABLE VIEW */}
       {viewMode === 'table' && (
         <div className="dense-table-container">
-          <div className="overflow-x-auto">
-            <table className="dense-table w-full">
+          <div className="dense-table-scroll overflow-x-auto max-h-[72vh]">
+            <table className="dense-table w-full min-w-[860px]">
               <thead>
                 <tr>
                   <th className="text-left py-2.5 px-3">Product Name &amp; SKU</th>

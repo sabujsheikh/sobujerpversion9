@@ -122,7 +122,7 @@ export const CustomerProfileView: React.FC = () => {
 
   if (error || !customer) {
     return (
-      <div className="p-8 space-y-4 max-w-7xl mx-auto">
+      <div className="erp-page-workspace p-8 space-y-4">
         <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-600 rounded text-xs font-semibold">
           {error || 'Customer not found'}
         </div>
@@ -159,7 +159,7 @@ export const CustomerProfileView: React.FC = () => {
   const daysSinceLastOrder = lastOrder ? Math.floor((Date.now() - new Date(lastOrder.created_at).getTime()) / (1000 * 60 * 60 * 24)) : '-';
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto pb-8">
+    <div className="erp-page-workspace space-y-2.5 pb-8">
       <PageHeader
         eyebrow="Customer profile"
         title={customer.name}

@@ -176,7 +176,8 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
       )}
 
       <div className="dense-table-container">
-        <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="dense-table w-full min-w-[860px]">
           <thead>
             <tr>
               <th>Employee</th>
@@ -263,6 +264,7 @@ export const OffboardingTab: React.FC<OffboardingTabProps> = ({
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* FnF Settlement Modal */}

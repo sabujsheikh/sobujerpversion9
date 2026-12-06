@@ -211,14 +211,37 @@ caption {
 }
 
 /* ========================================================================
+ * Enterprise Responsive Page & Table Architecture
+ * ===================================================================== */
+.erp-page-workspace {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+/* ========================================================================
  * High-Information-Density Enterprise Table System
  * ===================================================================== */
 .dense-table-container {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
+}
+
+.dense-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.dense-table-container:has(> .dense-table) {
+  overflow-x: auto;
 }
 
 .dense-table {
@@ -409,7 +432,7 @@ caption {
  * MIRAGE PERFUME DEMO EXACT DASHBOARD CLASSES
  * 100% fidelity with original HTML mockup
  * ========================================================================= */
-.mirage-shell { padding: 12px 0 36px; max-width: 1680px; margin: auto; }
+.mirage-shell { width: 100%; min-width: 0; padding: 12px 0 36px; }
 .mirage-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; margin-bottom: 20px; }
 .mirage-eyebrow { font-size: 10px; color: var(--muted, #6B6B6B); font-weight: 800; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 5px; }
 .mirage-h1 { font-size: 24px; letter-spacing: -.035em; margin: 0; line-height: 1.1; font-weight: 700; color: var(--text, #222); }

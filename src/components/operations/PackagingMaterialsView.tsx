@@ -124,7 +124,7 @@ export const PackagingMaterialsView: React.FC = () => {
   const totalValue = packagingMaterials.reduce((sum, m) => sum + m.on_hand * m.unit_cost, 0);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 erp-page-workspace">
       <PageHeader
         eyebrow="Operations / Packaging"
         title="Packaging Materials"
@@ -180,8 +180,8 @@ export const PackagingMaterialsView: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-xs">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[220px] max-w-xs">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-secondary)]" />
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search materials..." className="erp-input pl-9 w-full" />
         </div>
@@ -200,7 +200,8 @@ export const PackagingMaterialsView: React.FC = () => {
 
       {/* Dense Table */}
       <div className="dense-table-container bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xs">
-        <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="dense-table w-full min-w-[880px]">
           <thead>
             <tr className="border-b border-[var(--border)]">
               <th className="text-left text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)] p-3">Material</th>
@@ -254,7 +255,8 @@ export const PackagingMaterialsView: React.FC = () => {
               <tr><td colSpan={9} className="p-8 text-center text-[var(--text-secondary)] text-sm">No packaging materials found</td></tr>
             )}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
 
       {/* Material Detail / Edit Modal */}

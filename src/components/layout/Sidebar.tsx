@@ -49,7 +49,15 @@ const ICON_MAP: Record<string, React.ReactNode> = {
 
 export const Sidebar: React.FC = () => {
   const { currentUser, can } = useAuth();
-  const { activePath, setActivePath, orders, products, sidebarOpen, setSidebarOpen } = useApp();
+  const {
+    activePath,
+    setActivePath,
+    orders,
+    products,
+    sidebarOpen,
+    setSidebarOpen,
+    isPosWorkspaceMode = false,
+  } = useApp();
   const collapsed = !sidebarOpen;
 
   const hasAnyCap = (caps?: Capability[]): boolean => {
@@ -163,9 +171,13 @@ export const Sidebar: React.FC = () => {
       } shrink-0 h-full`}
       id="main-sidebar"
     >
-      {/* Mobile Drawer Header */}
+      {/* Mobile / POS Overlay Drawer Header */}
       {!collapsed && (
-        <div className="flex md:hidden items-center justify-between px-3.5 py-3 border-b border-[var(--border)] shrink-0 bg-[var(--surface-sunken)]">
+        <div
+          className={`flex ${
+            isPosWorkspaceMode ? '' : 'md:hidden'
+          } items-center justify-between px-3.5 py-3 border-b border-[var(--border)] shrink-0 bg-[var(--surface-sunken)]`}
+        >
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-bold text-xs shadow-sm">
               M
@@ -282,7 +294,7 @@ export const Sidebar: React.FC = () => {
                     setExpandedGroupId(null);
                     if (item.path) {
                       setActivePath(item.path);
-                      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                      if (isPosWorkspaceMode || (typeof window !== 'undefined' && window.innerWidth < 768)) {
                         setSidebarOpen(false);
                       }
                     }
@@ -398,7 +410,7 @@ export const Sidebar: React.FC = () => {
                                     type="button"
                                     onClick={() => {
                                       setActivePath(sub.path);
-                                      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                                      if (isPosWorkspaceMode || (typeof window !== 'undefined' && window.innerWidth < 768)) {
                                         setSidebarOpen(false);
                                       }
                                     }}
@@ -435,7 +447,7 @@ export const Sidebar: React.FC = () => {
                         key={child.path}
                         onClick={() => {
                           setActivePath(child.path);
-                          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                          if (isPosWorkspaceMode || (typeof window !== 'undefined' && window.innerWidth < 768)) {
                             setSidebarOpen(false);
                           }
                         }}

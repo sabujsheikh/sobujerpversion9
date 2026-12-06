@@ -289,7 +289,8 @@ export const RecruitmentTab: React.FC<RecruitmentTabProps> = ({
         </div>
       ) : (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[780px]">
             <thead>
               <tr>
                 <th>ID</th>
@@ -329,6 +330,7 @@ export const RecruitmentTab: React.FC<RecruitmentTabProps> = ({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

@@ -447,7 +447,7 @@ export const HRManagementView: React.FC<HRManagementViewProps> = ({ currentUser 
   };
 
   return (
-    <div className="space-y-4">
+    <div className="erp-page-workspace space-y-4">
       {/* Header Bar */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

@@ -306,7 +306,7 @@ export const CustomerReturnsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6" id="returns-management-view">
+    <div className="space-y-6 erp-page-workspace" id="returns-management-view">
       {/* Page Header */}
       <PageHeader
         eyebrow="Orders / Returns"
@@ -452,8 +452,8 @@ export const CustomerReturnsView: React.FC = () => {
 
       {/* Returns Table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto">
-          <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto max-h-[70vh]">
+          <table className="dense-table w-full min-w-[980px]">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Return # & Date</th>

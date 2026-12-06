@@ -291,7 +291,7 @@ export const CashierDailyClosingView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto px-1" id="cashier-daily-closing-view">
+    <div className="erp-page-workspace space-y-4 px-1" id="cashier-daily-closing-view">
       {/* Top Bar with Back Button */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
         <div className="flex items-center gap-3">
@@ -625,8 +625,8 @@ export const CashierDailyClosingView: React.FC = () => {
                         No transactions recorded for this business day yet.
                       </div>
                     ) : (
-                      <div className="overflow-x-auto max-h-60 overflow-y-auto">
-                        <table className="w-full text-left text-xs">
+                      <div className="dense-table-scroll overflow-x-auto max-h-60 overflow-y-auto">
+                        <table className="w-full min-w-[720px] text-left text-xs">
                           <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] border-b border-[var(--border)]">
                             <tr>
                               <th className="py-2 px-3">Invoice #</th>
@@ -696,8 +696,8 @@ export const CashierDailyClosingView: React.FC = () => {
                     No cash expenses recorded for this business day.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
+                  <div className="dense-table-scroll overflow-x-auto">
+                    <table className="w-full min-w-[680px] text-left text-xs">
                       <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] border-b border-[var(--border)]">
                         <tr>
                           <th className="py-2 px-3">Expense #</th>
@@ -1171,8 +1171,8 @@ export const CashierDailyClosingView: React.FC = () => {
 
           {/* History Table */}
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="w-full min-w-[920px] text-left text-xs">
                 <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] border-b border-[var(--border)] font-semibold">
                   <tr>
                     <th className="py-3 px-4">Business Date</th>

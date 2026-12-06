@@ -258,7 +258,8 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
 
       {activeSubTab === 'designations' && (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[680px]">
             <thead>
               <tr>
                 <th>Title</th>
@@ -276,6 +277,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -337,7 +339,8 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
 
       {activeSubTab === 'holidays' && (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[680px]">
             <thead>
               <tr>
                 <th>Holiday</th>
@@ -395,6 +398,7 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

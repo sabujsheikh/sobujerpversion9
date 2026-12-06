@@ -325,7 +325,8 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
 
       {/* Directory Table */}
       <div className="dense-table-container">
-        <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="dense-table w-full min-w-[860px]">
           <thead>
             <tr>
               <th>Code</th>
@@ -419,6 +420,7 @@ export const EmployeesTab: React.FC<EmployeesTabProps> = ({
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Add / Edit Employee Modal */}

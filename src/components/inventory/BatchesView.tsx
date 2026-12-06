@@ -247,7 +247,7 @@ export const BatchesView: React.FC = () => {
   }, [selectedBatch, damagedStock]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 erp-page-workspace">
       <PageHeader
         eyebrow="Products & Inventory"
         title="Batches"
@@ -315,9 +315,9 @@ export const BatchesView: React.FC = () => {
 
       {/* Main Content Table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto">
+        <div className="dense-table-scroll overflow-x-auto max-h-[72vh]">
           {tab === 'batches' ? (
-            <table className="dense-table">
+            <table className="dense-table w-full min-w-[820px]">
               <thead>
                 <tr>
                   <th>Product</th>
@@ -407,7 +407,7 @@ export const BatchesView: React.FC = () => {
               </tbody>
             </table>
           ) : (
-            <table className="dense-table">
+            <table className="dense-table w-full min-w-[860px]">
               <thead>
                 <tr>
                   <th>Product</th>

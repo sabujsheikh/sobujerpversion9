@@ -250,7 +250,7 @@ export const NAV_CONFIG: NavItem[] = [
   },
   {
     id: 'accounting',
-    label: 'Accounting',
+    label: 'Finance & Cash',
     icon: 'Landmark',
     requiredCapabilities: [
       'view_accounts',

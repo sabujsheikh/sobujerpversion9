@@ -61,6 +61,16 @@ import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
 import { apiFetch, parseJsonResponse, tryParseJsonResponse } from '../lib/fetchAuth';
 import { loadErpStateFromFirestore, syncErpStateToFirestore } from '../lib/firebaseSync';
+import { resolveNavPath } from '../lib/nav-config';
+import {
+  WorkstationConfig,
+  WorkstationRole,
+  WORKSTATION_CHANGED_EVENT,
+  WORKSTATION_STORAGE_KEY,
+  getWorkstationConfig,
+  setWorkstationConfig,
+  isCashCounterWorkstationConfig,
+} from '../lib/workstation';
 
 export interface AppContextType {
   products: Product[];
@@ -135,6 +145,10 @@ export interface AppContextType {
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   toggleSidebar: () => void;
+  workstationConfig?: WorkstationConfig;
+  isCashCounterWorkstation?: boolean;
+  isPosWorkspaceMode?: boolean;
+  updateWorkstationConfig?: (role: WorkstationRole, name?: string) => WorkstationConfig;
   walkInDrafts: WalkInDraft[];
   messengerDrafts: MessengerOrderDraft[];
   createOrder: (data: any) => Promise<Order>;
@@ -413,6 +427,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
   }, []);
+  const [workstationConfig, setWorkstationConfigState] = useState<WorkstationConfig>(() =>
+    getWorkstationConfig()
+  );
+  const isCashCounterWorkstation = isCashCounterWorkstationConfig(workstationConfig);
+  const isPosWorkspaceMode =
+    isCashCounterWorkstation && resolveNavPath(activePath.split('?')[0]) === '/orders/walk-in';
+
+  const updateWorkstationConfig = useCallback((role: WorkstationRole, name?: string) => {
+    const next = setWorkstationConfig({ role, name });
+    setWorkstationConfigState(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setWorkstationConfigState(getWorkstationConfig());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === WORKSTATION_STORAGE_KEY) {
+        syncFromStorage();
+      }
+    };
+    window.addEventListener(WORKSTATION_CHANGED_EVENT, syncFromStorage);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(WORKSTATION_CHANGED_EVENT, syncFromStorage);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   const [sidebarOpen, setSidebarOpenState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('mirage_sidebar_open');
@@ -422,12 +466,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  const isPosWorkspaceRef = useRef<boolean>(isPosWorkspaceMode);
+  isPosWorkspaceRef.current = isPosWorkspaceMode;
+
   const setSidebarOpen = useCallback((action: boolean | ((prev: boolean) => boolean)) => {
     setSidebarOpenState(prev => {
       const next = typeof action === 'function' ? action(prev) : action;
-      try {
-        localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
-      } catch {}
+      if (!isPosWorkspaceRef.current) {
+        try {
+          localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
+        } catch {}
+      }
       return next;
     });
   }, []);
@@ -435,21 +484,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleSidebar = useCallback(() => {
     setSidebarOpenState(prev => {
       const next = !prev;
-      try {
-        localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
-      } catch {}
+      if (!isPosWorkspaceRef.current) {
+        try {
+          localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
+        } catch {}
+      }
       return next;
     });
   }, []);
 
   const prevActivePathRef = useRef<string>(activePath);
+  const prevPosWorkspaceRef = useRef<boolean>(isPosWorkspaceMode);
   useEffect(() => {
     const prev = prevActivePathRef.current;
     prevActivePathRef.current = activePath;
     if (activePath.startsWith('/packing') && !prev.startsWith('/packing')) {
       setSidebarOpen(false);
     }
-  }, [activePath, setSidebarOpen]);
+
+    const wasPosWorkspace = prevPosWorkspaceRef.current;
+    prevPosWorkspaceRef.current = isPosWorkspaceMode;
+    if (isPosWorkspaceMode && !wasPosWorkspace) {
+      setSidebarOpenState(false);
+    } else if (!isPosWorkspaceMode && wasPosWorkspace) {
+      try {
+        const saved = localStorage.getItem('mirage_sidebar_open');
+        setSidebarOpenState(saved !== null ? JSON.parse(saved) : true);
+      } catch {
+        setSidebarOpenState(true);
+      }
+    }
+  }, [activePath, isPosWorkspaceMode, setSidebarOpen]);
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
     const token = sessionToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('mirage_session_token') : null);
@@ -3043,6 +3108,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sidebarOpen,
         setSidebarOpen,
         toggleSidebar,
+        workstationConfig,
+        isCashCounterWorkstation,
+        isPosWorkspaceMode,
+        updateWorkstationConfig,
         createOrder,
         checkDuplicateOrders,
         acknowledgeInstantOrder,

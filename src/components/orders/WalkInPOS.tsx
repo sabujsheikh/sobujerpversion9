@@ -101,6 +101,7 @@ export const WalkInPOS: React.FC = () => {
   const settings = appCtx?.settings || null;
   const unclosedCashierDays = appCtx?.unclosedCashierDays || [];
   const walkInDrafts: WalkInDraft[] = appCtx?.walkInDrafts || [];
+  const isPosWorkspaceMode = Boolean(appCtx?.isPosWorkspaceMode);
   const setActivePath = appCtx?.setActivePath || (() => {});
   const createOrder = appCtx?.createOrder;
   const createWalkInDraft = appCtx?.createWalkInDraft;
@@ -1958,7 +1959,11 @@ export const WalkInPOS: React.FC = () => {
 
   return (
     <div
-      className="max-w-[1280px] mx-auto px-3 pt-3 pb-[160px] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]"
+      data-testid="walkin-pos-root"
+      data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
+      className={`${
+        isPosWorkspaceMode ? 'w-full max-w-none' : 'max-w-[1280px] mx-auto'
+      } px-3 pt-3 pb-[160px] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]`}
       style={{ fontFamily: 'var(--font-sans)' }}
     >
       {/* Top Bar (.bar) */}

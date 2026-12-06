@@ -179,7 +179,7 @@ export const TestersView: React.FC = () => {
   }, [selectedTester, historyList]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 erp-page-workspace">
       {/* Top Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-[var(--text)]">Testers</h2>
@@ -228,8 +228,9 @@ export const TestersView: React.FC = () => {
 
       {/* TAB 1: Testers Table */}
       {activeTab === 'testers' && (
-        <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-2xs">
-          <table className="dense-table w-full">
+        <div className="dense-table-container">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[720px]">
             <thead>
               <tr>
                 <th className="text-left py-2.5 px-3">Tester Name</th>
@@ -285,13 +286,15 @@ export const TestersView: React.FC = () => {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
       {/* TAB 2: General History Table */}
       {activeTab === 'history' && (
-        <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)] shadow-2xs">
-          <table className="dense-table w-full">
+        <div className="dense-table-container">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[720px]">
             <thead>
               <tr>
                 <th className="text-left py-2.5 px-3 w-32">Date</th>
@@ -341,6 +344,7 @@ export const TestersView: React.FC = () => {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

@@ -305,7 +305,8 @@ export const LeaveManagementTab: React.FC<LeaveManagementTabProps> = ({
           </div>
 
           <div className="dense-table-container">
-            <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[780px]">
               <thead>
                 <tr>
                   <th>Employee</th>
@@ -372,13 +373,15 @@ export const LeaveManagementTab: React.FC<LeaveManagementTabProps> = ({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
 
       {activeSubTab === 'balances' && (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[780px]">
             <thead>
               <tr>
                 <th>Employee</th>
@@ -431,6 +434,7 @@ export const LeaveManagementTab: React.FC<LeaveManagementTabProps> = ({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

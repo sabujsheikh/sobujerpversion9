@@ -310,7 +310,7 @@ export const UsersView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="erp-page-workspace space-y-6">
       {/* Header */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div>

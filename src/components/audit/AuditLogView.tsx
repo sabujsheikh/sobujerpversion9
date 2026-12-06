@@ -1,4 +1,4 @@
-﻿import { PageHeader } from '../common/PageHeader';
+import { PageHeader } from '../common/PageHeader';
 import React, { useState } from 'react';
 import {
   ShieldAlert,
@@ -159,7 +159,7 @@ export const AuditLogView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto" id="audit-approvals-view">
+    <div className="erp-page-workspace space-y-6" id="audit-approvals-view">
       {/* Top Header */}
       <PageHeader
         eyebrow="Governance"
@@ -314,8 +314,8 @@ export const AuditLogView: React.FC = () => {
 
           {/* Audit Logs Table */}
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[900px]">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[11px] text-[var(--text-muted)] uppercase font-bold tracking-wider">
                   <tr>
                     <th className="px-4 py-3">Timestamp & Hash</th>
@@ -391,8 +391,8 @@ export const AuditLogView: React.FC = () => {
       {activeTab === 'approvals' && (
         <div className="space-y-4">
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[900px]">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[11px] text-[var(--text-muted)] uppercase font-bold tracking-wider">
                   <tr>
                     <th className="px-4 py-3">Request # & Date</th>

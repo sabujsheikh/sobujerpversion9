@@ -344,7 +344,8 @@ export const PayrollAdvancesTab: React.FC<PayrollAdvancesTabProps> = ({
 
           {/* Payroll Table */}
           <div className="dense-table-container">
-            <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto">
+              <table className="dense-table w-full min-w-[900px]">
               <thead>
                 <tr>
                   <th>Payslip #</th>
@@ -444,11 +445,13 @@ export const PayrollAdvancesTab: React.FC<PayrollAdvancesTabProps> = ({
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       ) : (
         <div className="dense-table-container">
-          <table className="dense-table">
+          <div className="dense-table-scroll overflow-x-auto">
+            <table className="dense-table w-full min-w-[880px]">
             <thead>
               <tr>
                 <th>Advance #</th>
@@ -519,6 +522,7 @@ export const PayrollAdvancesTab: React.FC<PayrollAdvancesTabProps> = ({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

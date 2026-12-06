@@ -65,8 +65,26 @@ import { LoginView } from './components/auth/LoginView';
 
 const MainLayout: React.FC = () => {
   const { currentUser, isAuthenticated, isLoading, can, tier } = useAuth();
-  const { activePath, setActivePath, isInitialized, sidebarOpen, setSidebarOpen } = useApp();
+  const {
+    activePath,
+    setActivePath,
+    isInitialized,
+    sidebarOpen,
+    setSidebarOpen,
+    isPosWorkspaceMode = false,
+  } = useApp();
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isPosWorkspaceMode || !sidebarOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isPosWorkspaceMode, sidebarOpen, setSidebarOpen]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -307,28 +325,46 @@ const MainLayout: React.FC = () => {
 
       {/* Application Body: Sidebar + Main Canvas underneath the top header */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Mobile backdrop overlay - only on small screens (< md) */}
+        {/* Mobile backdrop overlay - or full-screen overlay backdrop in Cash Counter POS Workspace Mode */}
         {sidebarOpen && (
           <div
-            className="fixed inset-0 bg-black/50 z-40 backdrop-blur-xs transition-opacity md:hidden"
+            data-testid="sidebar-overlay-backdrop"
+            className={
+              isPosWorkspaceMode
+                ? 'fixed inset-x-0 top-14 bottom-0 bg-black/45 z-40 backdrop-blur-xs transition-opacity'
+                : 'fixed inset-0 bg-black/50 z-40 backdrop-blur-xs transition-opacity md:hidden'
+            }
             onClick={() => setSidebarOpen(false)}
             title="Click to collapse sidebar"
           />
         )}
 
-        {/* Collapsible Sidebar: full width drawer on mobile / rail or expanded on desktop */}
+        {/* Collapsible Sidebar: overlay-only in Cash Counter POS Workspace Mode; rail/expanded on normal ERP */}
         <div
-          className={`h-full shrink-0 z-50 md:z-30 transition-all duration-200 ease-in-out bg-[var(--sidebar-bg)] border-r border-[var(--border)] ${
-            sidebarOpen
-              ? 'w-72 max-w-[85vw] translate-x-0 fixed top-0 bottom-0 left-0 shadow-2xl md:shadow-none md:static md:top-14 md:w-64'
-              : 'w-0 -translate-x-full fixed top-0 bottom-0 left-0 md:translate-x-0 md:w-16 md:static md:top-14'
+          data-testid="sidebar-container"
+          data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
+          aria-hidden={isPosWorkspaceMode && !sidebarOpen ? true : undefined}
+          className={`shrink-0 transition-all duration-200 ease-in-out bg-[var(--sidebar-bg)] border-r border-[var(--border)] ${
+            isPosWorkspaceMode
+              ? sidebarOpen
+                ? 'w-72 max-w-[85vw] sm:w-64 translate-x-0 fixed top-14 bottom-0 left-0 z-50 shadow-2xl'
+                : 'w-0 -translate-x-full fixed top-14 bottom-0 left-0 z-50 overflow-hidden pointer-events-none invisible'
+              : sidebarOpen
+              ? 'h-full z-50 md:z-30 w-72 max-w-[85vw] translate-x-0 fixed top-0 bottom-0 left-0 shadow-2xl md:shadow-none md:static md:top-14 md:w-64'
+              : 'h-full z-50 md:z-30 w-0 -translate-x-full fixed top-0 bottom-0 left-0 md:translate-x-0 md:w-16 md:static md:top-14'
           }`}
         >
           <Sidebar />
         </div>
 
         {/* Scrollable View Canvas - Expands to fill available space, with safe padding for mobile bottom bar */}
-        <main className="flex-1 overflow-y-auto p-3 sm:p-6 pb-20 md:pb-6 scrollbar-thin min-w-0 bg-[var(--bg)]">
+        <main
+          data-testid="main-workspace-canvas"
+          data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
+          className={`flex-1 overflow-y-auto ${
+            isPosWorkspaceMode ? 'p-2 sm:p-4 pb-20 md:pb-4' : 'p-3 sm:p-6 pb-20 md:pb-6'
+          } scrollbar-thin min-w-0 bg-[var(--bg)]`}
+        >
           <ErrorBoundary key={activePath} onReset={() => setActivePath('/dashboard')}>
             {renderActiveView()}
           </ErrorBoundary>

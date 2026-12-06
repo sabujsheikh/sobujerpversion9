@@ -113,8 +113,8 @@ export const PricingEngineView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto" id="pricing-engine-view">
-      <div className="flex items-center justify-between">
+    <div className="erp-page-workspace space-y-6" id="pricing-engine-view">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <PageHeader
           eyebrow="Pricing Engine"
           title="Pricing Decisions & Actions"
@@ -209,8 +209,8 @@ export const PricingEngineView: React.FC = () => {
 
       {/* Pricing Matrix Table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto">
-          <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="dense-table w-full min-w-[920px]">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[11px] text-[var(--text-muted)] uppercase font-bold tracking-wider">
               <tr>
                 <th className="px-4 py-3">Product / SKU</th>

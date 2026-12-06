@@ -388,7 +388,7 @@ Updated: ${res.updated_count} status changes`);
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto" id="courier-bookings-view">
+    <div className="space-y-4 erp-page-workspace" id="courier-bookings-view">
       <PageHeader
         eyebrow="Courier / Steadfast"
         title="Courier & Dispatch Gateway"
@@ -720,8 +720,8 @@ Updated: ${res.updated_count} status changes`);
 
           {/* Bookings Dense Table */}
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto max-h-[70vh]">
+              <table className="dense-table w-full min-w-[1050px]">
                 <thead>
                   <tr>
                     <th>Order & Consignment</th>
@@ -955,8 +955,8 @@ Updated: ${res.updated_count} status changes`);
           </div>
 
           <div className="dense-table-container">
-            <div className="overflow-x-auto">
-              <table className="dense-table">
+            <div className="dense-table-scroll overflow-x-auto max-h-[70vh]">
+              <table className="dense-table w-full min-w-[900px]">
                 <thead>
                   <tr>
                     <th>Timestamp</th>

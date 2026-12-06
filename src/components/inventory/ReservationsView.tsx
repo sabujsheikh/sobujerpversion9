@@ -58,7 +58,7 @@ export const ReservationsView: React.FC = () => {
   });
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 erp-page-workspace">
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-lg p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 flex-1 min-w-[300px]">
           <div className="relative flex-1">
@@ -92,7 +92,8 @@ export const ReservationsView: React.FC = () => {
             <Loader2 className="w-4 h-4 animate-spin" /> Loading reservations...
           </div>
         ) : (
-          <table className="w-full text-xs text-left">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-xs text-left">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[10px] text-[var(--text-secondary)] uppercase font-bold tracking-wider">
               <tr>
                 <th className="px-4 py-2.5">Date</th>
@@ -159,8 +160,9 @@ export const ReservationsView: React.FC = () => {
                   );
                 })
               )}
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>

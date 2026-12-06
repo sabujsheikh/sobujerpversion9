@@ -207,7 +207,7 @@ export const PaymentInboxView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-[1600px] mx-auto space-y-3 font-sans pb-10">
+    <div className="erp-page-workspace space-y-3 font-sans pb-10">
       {/* Gmail-style Top Utility Toolbar */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 shadow-xs">
         {/* Search Bar */}

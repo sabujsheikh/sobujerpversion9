@@ -80,7 +80,7 @@ describe('Frontend AuthContext can() semantics & Sidebar capability filtering', 
     const labels = getVisibleButtonLabels();
     expect(labels).toContain('Dashboard');
     expect(labels).toContain('HR');
-    expect(labels).not.toContain('Accounting');
+    expect(labels).not.toContain('Finance & Cash');
     expect(labels).not.toContain('Users & Roles');
     expect(labels).not.toContain('Audit Log');
     expect(labels).not.toContain('Settings');
@@ -126,7 +126,7 @@ describe('Frontend AuthContext can() semantics & Sidebar capability filtering', 
     });
 
     const accountingBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Accounting')
+      b.textContent?.includes('Finance & Cash')
     );
     expect(accountingBtn).toBeTruthy();
 
@@ -195,7 +195,7 @@ describe('Frontend AuthContext can() semantics & Sidebar capability filtering', 
     });
 
     const accountingBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Accounting')
+      b.textContent?.includes('Finance & Cash')
     );
     expect(accountingBtn).toBeTruthy();
     act(() => {

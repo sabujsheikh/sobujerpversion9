@@ -106,7 +106,7 @@ export const DailyCashTillView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6" id="daily-cash-till-view">
+    <div className="erp-page-workspace space-y-6" id="daily-cash-till-view">
       {/* Top Header */}
       <PageHeader
         eyebrow="Accounting"
@@ -183,8 +183,8 @@ export const DailyCashTillView: React.FC = () => {
           <span className="text-xs text-[var(--text-muted)]">{cashRegisterLogs.length} records</span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="dense-table">
+        <div className="dense-table-scroll overflow-x-auto">
+          <table className="dense-table w-full min-w-[820px]">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Session Date</th>

@@ -196,7 +196,7 @@ export const StockAlertsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto px-1" id="stock-alerts-view">
+    <div className="space-y-4 erp-page-workspace" id="stock-alerts-view">
       {/* Top Bar with Back Button */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
         <div className="flex items-center gap-3">

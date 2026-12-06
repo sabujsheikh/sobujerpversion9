@@ -274,7 +274,7 @@ export const StockLedgerView: React.FC = () => {
   const selectedProduct = selectedMovement ? products.find((p) => p.id === selectedMovement.product_id) : null;
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 erp-page-workspace">
       <PageHeader
         eyebrow="Products & Inventory"
         title="Stock Movements"
@@ -376,8 +376,8 @@ export const StockLedgerView: React.FC = () => {
 
       {/* Movement Ledger Table */}
       <div className="dense-table-container">
-        <div className="overflow-x-auto">
-          <table className="dense-table w-full">
+        <div className="dense-table-scroll overflow-x-auto max-h-[72vh]">
+          <table className="dense-table w-full min-w-[1050px]">
             <thead>
               <tr>
                 <th className="text-left py-2.5 px-3 w-36 whitespace-nowrap">Date / Time</th>

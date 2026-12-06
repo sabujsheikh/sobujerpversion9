@@ -229,7 +229,7 @@ export const SupplierProfileView: React.FC = () => {
 
   if (error || !supplier) {
     return (
-      <div className="space-y-3 max-w-7xl mx-auto pb-8">
+      <div className="space-y-3 erp-page-workspace pb-8">
         <div className="p-3 bg-[var(--negative)]/10 border border-[var(--negative)]/20 rounded-[4px] text-xs text-[var(--negative)]">
           {error || 'Supplier not found'}
         </div>
@@ -245,7 +245,7 @@ export const SupplierProfileView: React.FC = () => {
   }
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto pb-8">
+    <div className="space-y-2.5 erp-page-workspace pb-8">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

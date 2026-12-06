@@ -1098,7 +1098,7 @@ export const PackingView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto">
+    <div className="space-y-4 erp-page-workspace">
       {/* Header Bar */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -2273,8 +2273,8 @@ export const PackingView: React.FC = () => {
 
             {/* Table of Packed Orders */}
             <div className="dense-table-container">
-              <div className="overflow-x-auto">
-                <table className="dense-table">
+              <div className="dense-table-scroll overflow-x-auto">
+                <table className="dense-table w-full min-w-[850px]">
                   <thead>
                     <tr>
                       <th className="w-10 text-center">

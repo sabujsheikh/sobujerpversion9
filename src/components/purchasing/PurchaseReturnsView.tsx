@@ -1,4 +1,4 @@
-﻿import { PageHeader } from '../common/PageHeader';
+import { PageHeader } from '../common/PageHeader';
 import React, { useState } from 'react';
 import {
   RotateCcw,
@@ -186,7 +186,7 @@ export const PurchaseReturnsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6" id="purchase-returns-view-container">
+    <div className="space-y-6 erp-page-workspace" id="purchase-returns-view-container">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -289,7 +289,7 @@ export const PurchaseReturnsView: React.FC = () => {
       {/* Table */}
       <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="dense-table">
+          <table className="dense-table w-full min-w-[900px]">
             <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-bold">
               <tr>
                 <th className="py-3 px-4">Return Number & Date</th>
