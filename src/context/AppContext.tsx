@@ -463,7 +463,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const isCashCounterWorkstation = isCashCounterWorkstationConfig(workstationConfig);
   const isPosWorkspaceMode =
-    isCashCounterWorkstation && resolveNavPath(activePath.split('?')[0]) === '/orders/walk-in';
+    resolveNavPath(activePath.split('?')[0]) === '/orders/walk-in';
 
   const updateWorkstationConfig = useCallback((role: WorkstationRole, name?: string) => {
     const next = setWorkstationConfig({ role, name });

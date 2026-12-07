@@ -172,6 +172,8 @@ const mockSupplierStatement: PartyStatementResponse = {
 };
 
 const mockSummary: ReceivePaySummaryResponse = {
+  from_date: null,
+  to_date: null,
   totals: {
     total_customer_receivable: 2000,
     total_customer_advance: 500,
@@ -179,7 +181,10 @@ const mockSummary: ReceivePaySummaryResponse = {
     total_supplier_payable: 1500,
     total_supplier_advance: 0,
     suppliers_with_due_count: 1,
-    net_position: 500,
+    net_position: 0,
+    net_receivable_payable: 500,
+    total_money_received: 500,
+    total_money_paid: 500,
   },
   customers: [
     {
@@ -193,6 +198,9 @@ const mockSummary: ReceivePaySummaryResponse = {
       advance_balance: 500,
       net_balance: 1500,
       unpaid_invoices_count: 1,
+      age_0_30: 2000,
+      age_31_60: 0,
+      age_60_plus: 0,
       last_activity_date: '2026-11-11',
     },
   ],
@@ -208,7 +216,38 @@ const mockSummary: ReceivePaySummaryResponse = {
       advance_balance: 0,
       net_balance: 1500,
       unpaid_invoices_count: 1,
+      age_0_30: 1500,
+      age_31_60: 0,
+      age_60_plus: 0,
       last_activity_date: '2026-11-19',
+    },
+  ],
+  money_received_from_customers: [
+    {
+      id: 'rp_1',
+      date: '2026-11-11',
+      created_at: '2026-11-11T12:00:00.000Z',
+      customer_id: 'cust_1',
+      customer_name: 'Afrin Momo',
+      is_anonymous: false,
+      reference: 'RCV-2026-1001',
+      type_label: 'Advance (deposit)',
+      method_account: 'Cash · Main Cash Counter',
+      amount: 500,
+      party_payment_id: 'rp_1',
+    },
+  ],
+  money_paid_to_suppliers: [
+    {
+      id: 'rp_supp_1',
+      date: '2026-11-19',
+      created_at: '2026-11-19T12:00:00.000Z',
+      supplier_id: 'supp_1',
+      supplier_name: 'md rubel mia',
+      reference: 'PO-2026-0001',
+      method_account: 'Cash · Main Cash Counter',
+      amount: 500,
+      party_payment_id: 'rp_supp_1',
     },
   ],
 };
@@ -242,6 +281,7 @@ vi.mock('../src/lib/fetchAuth', () => ({
 vi.mock('../src/lib/partyStatementPdf', () => ({
   generatePartyStatementPdf: vi.fn(),
   generatePaymentVoucherPdf: vi.fn(),
+  generateReceivePaySummaryPdf: vi.fn(),
 }));
 
 import { ReceivePayMoneyView } from '../src/components/accounting/receive-pay/ReceivePayMoneyView';
@@ -394,8 +434,16 @@ describe('ReceivePayMoneyView UI Tests', () => {
       await flush();
     });
 
-    expect(container.textContent).toContain('Customer Receivables');
-    expect(container.textContent).toContain('Supplier Payables');
+    expect(container.textContent).toContain('All customers & suppliers');
+    expect(container.textContent).toContain('Customers owe you');
+    expect(container.textContent).toContain('You owe suppliers');
+    expect(container.textContent).toContain('Customer advance');
+    expect(container.textContent).toContain('Net (receivable − payable)');
+    expect(container.textContent).toContain('Only with due / advance');
+    expect(container.textContent).toContain('0-30 days');
     expect(container.textContent).toContain('Direct sales only (Courier COD excluded)');
+    expect(container.textContent).toContain('Money received from customers');
+    expect(container.textContent).toContain('Money paid to suppliers');
+    expect(container.textContent).toContain('RCV-2026-1001');
   });
 });

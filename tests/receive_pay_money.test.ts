@@ -507,4 +507,87 @@ describe('Finance -> Receive / Pay Money Engine & RBAC Tests', () => {
     expect(evaluateRouteAccess(writeRule, packing, dummyReq).allowed).toBe(false);
     expect(evaluateRouteAccess(reverseRule, packing, dummyReq).allowed).toBe(false);
   });
+
+  it('8. computes summary aging buckets, net_receivable_payable, and date-filtered customer/supplier cash feeds without double-counting advance_applied or courier COD', () => {
+    // 1. Direct customer order with partial cash receipt + advance applied + Steadfast COD order
+    const ord = createDirectCustomerOrder({
+      customerName: 'Samira Rahman',
+      customerPhone: '01877112233',
+      qty: 1,
+      unitPrice: 4000,
+      paidAmount: 0,
+      transactionDate: '2026-11-01',
+    });
+    createDirectCustomerOrder({
+      customerName: 'Samira Rahman',
+      customerPhone: '01877112233',
+      qty: 1,
+      unitPrice: 3000,
+      fulfillmentMethod: 'steadfast',
+      transactionDate: '2026-11-02',
+    });
+
+    // Advance deposit of 1000 (no allocation) on Nov 05
+    db.recordPartyPayment({
+      party_type: 'customer',
+      party_id: ord.customer_id,
+      action_type: 'receive',
+      amount: 1000,
+      payment_date: '2026-11-05',
+      payment_method: 'cash',
+      payment_account_id: 'pmt_cash_shop',
+      allocations: [],
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+
+    // Apply 1000 advance toward ord on Nov 06 (must NOT appear again in money_received_from_customers)
+    db.recordPartyPayment({
+      party_type: 'customer',
+      party_id: ord.customer_id,
+      action_type: 'advance_apply',
+      amount: 1000,
+      payment_date: '2026-11-06',
+      payment_method: 'advance',
+      allocations: [{ invoice_id: ord.id, amount: 1000 }],
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+
+    // Sale payment of 1500 on Nov 10
+    db.recordPartyPayment({
+      party_type: 'customer',
+      party_id: ord.customer_id,
+      action_type: 'receive',
+      amount: 1500,
+      payment_date: '2026-11-10',
+      payment_method: 'bkash',
+      payment_account_id: 'pmt_bkash_merch',
+      actor_id: 'usr_owner',
+      actor_name: 'Sobuj Sehk',
+    });
+
+    const summaryAll = db.getReceivePaySummary();
+    const custRow = summaryAll.customers.find((c) => c.party_id === ord.customer_id)!;
+    expect(custRow.total_billed).toBe(4000);
+    expect(custRow.outstanding_due).toBe(1500);
+    expect((custRow.age_0_30 || 0) + (custRow.age_31_60 || 0) + (custRow.age_60_plus || 0)).toBe(1500);
+    expect(summaryAll.totals.net_receivable_payable).toBe(
+      summaryAll.totals.total_customer_receivable - summaryAll.totals.total_supplier_payable
+    );
+
+    const samiraReceipts = (summaryAll.money_received_from_customers || []).filter(
+      (r) => r.customer_id === ord.customer_id
+    );
+    expect(samiraReceipts).toHaveLength(2);
+    expect(samiraReceipts.reduce((s, r) => s + r.amount, 0)).toBe(2500);
+
+    // Date-filtered summary only counts receipts in [2026-11-08, 2026-11-12]
+    const summaryRange = db.getReceivePaySummary('2026-11-08', '2026-11-12');
+    const rangedSamira = (summaryRange.money_received_from_customers || []).filter(
+      (r) => r.customer_id === ord.customer_id
+    );
+    expect(rangedSamira).toHaveLength(1);
+    expect(rangedSamira[0].amount).toBe(1500);
+  });
 });

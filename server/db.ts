@@ -13,6 +13,7 @@ import {
   getSyncedTogglesFromOverrides,
 } from '../src/lib/permissions';
 import { isValidBdPhone, normalizeBdPhone } from '../src/lib/phone';
+import { normalizeOrderChannel } from '../src/lib/orderFinancials';
 import {
   Product,
   Warehouse,
@@ -153,6 +154,9 @@ import {
   PartyStatementResponse,
   PartySummaryRow,
   ReceivePaySummaryResponse,
+  OwnerDashboardPreset,
+  OwnerDashboardTrendPoint,
+  OwnerDashboardOverviewResponse,
 } from '../src/types';
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSettings = {
@@ -12642,6 +12646,11 @@ export class MirageDB {
 
   public getProductStockHistory(productId: string, params?: {
     warehouse_id?: string;
+    movement_reason?: string;
+    date_from?: string;
+    date_to?: string;
+    search?: string;
+    sort_order?: 'asc' | 'desc';
     page?: number;
     page_size?: number;
   }): ProductStockHistoryResponse {
@@ -12651,24 +12660,28 @@ export class MirageDB {
     }
 
     const warehouseId = String(params?.warehouse_id || 'all').trim();
+    const movementReason = String(params?.movement_reason || 'all').trim();
+    const dateFrom = String(params?.date_from || '').trim();
+    const dateTo = String(params?.date_to || '').trim();
+    const search = String(params?.search || '').trim().toLowerCase();
+    const sortOrder: 'asc' | 'desc' = params?.sort_order === 'asc' ? 'asc' : 'desc';
     const page = Math.max(1, Number(params?.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(params?.page_size) || 25));
 
-    // Filter movements for this product and warehouse
+    // Filter movements for this product and warehouse first so running balance is true for that scope
     const productMovements = this.stockMovements.filter(m => {
       if (m.product_id !== productId) return false;
       if (warehouseId && warehouseId !== 'all' && m.warehouse_id !== warehouseId) return false;
       return true;
     });
 
-    // Reusing the same running-balance logic as StockLedgerView.tsx:
-    // Sort oldest first
-    const sorted = [...productMovements].sort(
+    // Compute chronological running balance oldest-first BEFORE applying display/date/type filters
+    const sortedChronological = [...productMovements].sort(
       (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
     );
 
     let runningBalance = 0;
-    const movementsWithBalance: ProductStockHistoryMovement[] = sorted.map(m => {
+    const movementsWithBalance: ProductStockHistoryMovement[] = sortedChronological.map(m => {
       const prevQty = runningBalance;
       const newQty = runningBalance + m.quantity_delta;
       runningBalance = newQty;
@@ -12683,6 +12696,7 @@ export class MirageDB {
         new_quantity: newQty,
         created_at: m.created_at,
         reference_id: m.reference_id || '-',
+        reference_number: resolved.reference_number,
         warehouse_id: m.warehouse_id,
         warehouse_name: m.warehouse_name,
         unit_cost: m.unit_cost,
@@ -12690,22 +12704,25 @@ export class MirageDB {
         customer_name: resolved.customer_name,
         supplier_name: resolved.supplier_name,
         party_name: resolved.party_name,
+        party_type: resolved.party_type,
+        actor_name: m.created_by_name || null,
         notes: m.notes,
       };
     });
 
-    // Calculate Summary Block by summing quantity_delta grouped by movement_reason
+    // Calculate Summary Block across full product/warehouse ledger so inflow - outflow === current_stock
     let totalPurchase = 0;
     let openingStock = 0;
     let totalSellReturn = 0;
     let stockTransfersIn = 0;
+    let positiveAdjustments = 0;
 
     let totalSold = 0;
     let totalStockAdjustment = 0;
     let totalPurchaseReturn = 0;
     let stockTransfersOut = 0;
 
-    for (const m of sorted) {
+    for (const m of sortedChronological) {
       const reason = m.movement_reason;
       const delta = m.quantity_delta;
 
@@ -12719,12 +12736,20 @@ export class MirageDB {
         stockTransfersIn += delta;
       } else if (reason === 'SALE') {
         totalSold += Math.abs(delta);
-      } else if (['ADJUSTMENT', 'DAMAGE', 'LOSS', 'DAMAGED_WRITE_OFF', 'TESTER_CONVERSION', 'MARKETING_SAMPLE', 'GIFT'].includes(reason)) {
-        totalStockAdjustment += Math.abs(delta);
       } else if (reason === 'PURCHASE_RETURN') {
         totalPurchaseReturn += Math.abs(delta);
       } else if (reason === 'TRANSFER' && delta < 0) {
         stockTransfersOut += Math.abs(delta);
+      } else if (['ADJUSTMENT', 'DAMAGE', 'LOSS', 'DAMAGED_WRITE_OFF', 'TESTER_CONVERSION', 'MARKETING_SAMPLE', 'GIFT'].includes(reason)) {
+        if (delta > 0) {
+          positiveAdjustments += delta;
+        } else if (delta < 0) {
+          totalStockAdjustment += Math.abs(delta);
+        }
+      } else if (delta > 0) {
+        positiveAdjustments += delta;
+      } else if (delta < 0) {
+        totalStockAdjustment += Math.abs(delta);
       }
     }
 
@@ -12737,25 +12762,66 @@ export class MirageDB {
       stock_transfers_in: stockTransfersIn,
       total_sold: totalSold,
       total_stock_adjustment: totalStockAdjustment,
+      positive_adjustments: positiveAdjustments,
       total_purchase_return: totalPurchaseReturn,
       stock_transfers_out: stockTransfersOut,
       current_stock: currentStock,
-      total_inflow: totalPurchase + openingStock + totalSellReturn + stockTransfersIn,
+      total_inflow: totalPurchase + openingStock + totalSellReturn + stockTransfersIn + positiveAdjustments,
       total_outflow: totalSold + totalStockAdjustment + totalPurchaseReturn + stockTransfersOut,
     };
 
-    // Paginated chronological movement list
-    const total = movementsWithBalance.length;
+    // Apply optional display filters AFTER computing running balance
+    const dhakaFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+
+    const filtered = movementsWithBalance.filter(m => {
+      if (movementReason && movementReason !== 'all' && m.movement_reason !== movementReason) {
+        return false;
+      }
+      if (dateFrom || dateTo) {
+        const d = new Date(m.created_at);
+        const mDate = Number.isNaN(d.getTime()) ? m.created_at.slice(0, 10) : dhakaFmt.format(d);
+        if (dateFrom && mDate < dateFrom) return false;
+        if (dateTo && mDate > dateTo) return false;
+      }
+      if (search) {
+        const haystack = [
+          m.reference_number || '',
+          m.reference_id || '',
+          m.party_name || '',
+          m.actor_name || '',
+          m.reason_label || '',
+          m.warehouse_name || '',
+          m.notes || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const ordered = sortOrder === 'desc' ? [...filtered].reverse() : filtered;
+
+    // Paginated movement list
+    const total = ordered.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
-    const pagedMovements = movementsWithBalance.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const pagedMovements = ordered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
     return {
       product: {
         id: prod.id,
         sku: prod.sku,
+        name: prod.name,
         display_name: prod.display_name,
         brand: prod.brand,
+        concentration: prod.concentration,
+        size_variant: prod.size_variant,
         category_name: prod.category_name,
         selling_price: prod.selling_price,
         avg_cost: prod.avg_cost,
@@ -16833,40 +16899,113 @@ export class MirageDB {
     };
   }
 
-  public getReceivePaySummary(): ReceivePaySummaryResponse {
+  private computeAgingBuckets(
+    unpaidInvoices: PartyUnpaidInvoice[],
+    todayDateStr: string
+  ): { age_0_30: number; age_31_60: number; age_60_plus: number } {
+    let age0_30 = 0;
+    let age31_60 = 0;
+    let age60Plus = 0;
+
+    for (const inv of unpaidInvoices) {
+      const due = Math.max(0, this.roundMoney(inv.due || 0));
+      if (due <= 0.005) continue;
+      const rawDate = (inv.invoice_date || todayDateStr).slice(0, 10);
+      const isIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate);
+      const daysOld = isIso ? Math.max(0, this.diffCalendarDays(rawDate, todayDateStr)) : 0;
+      if (daysOld <= 30) {
+        age0_30 = this.roundMoney(age0_30 + due);
+      } else if (daysOld <= 60) {
+        age31_60 = this.roundMoney(age31_60 + due);
+      } else {
+        age60Plus = this.roundMoney(age60Plus + due);
+      }
+    }
+
+    return {
+      age_0_30: age0_30,
+      age_31_60: age31_60,
+      age_60_plus: age60Plus,
+    };
+  }
+
+  public getReceivePaySummary(fromDate?: string, toDate?: string): ReceivePaySummaryResponse {
+    const cleanFrom = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate.trim()) ? fromDate.trim() : null;
+    const cleanTo = toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate.trim()) ? toDate.trim() : null;
+    const hasDateFilter = Boolean(cleanFrom || cleanTo);
+    const todayDateStr = this.toDhakaDateStr(new Date());
+
     const customerRows: PartySummaryRow[] = [];
     for (const cust of this.customers.values()) {
       if (cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) continue;
-      const ledger = this.getCustomerDirectLedger(cust.id);
+      const ledger = this.getCustomerDirectLedger(cust.id, cleanFrom || undefined, cleanTo || undefined);
+      const aging = this.computeAgingBuckets(ledger.unpaid_invoices, todayDateStr);
+      const periodSales = hasDateFilter
+        ? this.roundMoney(
+            ledger.transactions
+              .filter((t) => t.status === 'completed' && t.tx_kind === 'sale')
+              .reduce((s, t) => s + Number(t.bill || 0), 0)
+          )
+        : ledger.summary.total_billed;
+      const periodPaidOrReturned = hasDateFilter
+        ? this.roundMoney(
+            ledger.transactions
+              .filter((t) => t.status === 'completed' && ['payment_received', 'advance_receipt', 'sales_return'].includes(t.tx_kind))
+              .reduce((s, t) => s + Number(t.paid || 0), 0)
+          )
+        : ledger.summary.paid_or_returned;
+
       customerRows.push({
         party_type: 'customer',
         party_id: cust.id,
         name: cust.name,
         phone: cust.phone || '',
-        total_billed: ledger.summary.total_billed,
-        paid_or_returned: ledger.summary.paid_or_returned,
+        total_billed: periodSales,
+        paid_or_returned: periodPaidOrReturned,
         outstanding_due: ledger.summary.outstanding_due,
         advance_balance: ledger.summary.advance_balance,
         net_balance: ledger.summary.net_balance,
         unpaid_invoices_count: ledger.unpaid_invoices.length,
+        age_0_30: aging.age_0_30,
+        age_31_60: aging.age_31_60,
+        age_60_plus: aging.age_60_plus,
         last_activity_date: ledger.transactions[0]?.date || cust.last_order_date?.slice(0, 10) || null,
       });
     }
 
     const supplierRows: PartySummaryRow[] = [];
     for (const supp of this.suppliers.values()) {
-      const ledger = this.getSupplierLedger(supp.id);
+      const ledger = this.getSupplierLedger(supp.id, cleanFrom || undefined, cleanTo || undefined);
+      const aging = this.computeAgingBuckets(ledger.unpaid_invoices, todayDateStr);
+      const periodPurchases = hasDateFilter
+        ? this.roundMoney(
+            ledger.transactions
+              .filter((t) => t.status === 'completed' && ['purchase', 'opening_balance'].includes(t.tx_kind))
+              .reduce((s, t) => s + Number(t.bill || 0), 0)
+          )
+        : ledger.summary.total_billed;
+      const periodPaidOrReturned = hasDateFilter
+        ? this.roundMoney(
+            ledger.transactions
+              .filter((t) => t.status === 'completed' && ['payment_made', 'supplier_advance', 'purchase_return'].includes(t.tx_kind))
+              .reduce((s, t) => s + Number(t.paid || 0), 0)
+          )
+        : ledger.summary.paid_or_returned;
+
       supplierRows.push({
         party_type: 'supplier',
         party_id: supp.id,
         name: supp.name,
         phone: supp.phone || '',
-        total_billed: ledger.summary.total_billed,
-        paid_or_returned: ledger.summary.paid_or_returned,
+        total_billed: periodPurchases,
+        paid_or_returned: periodPaidOrReturned,
         outstanding_due: ledger.summary.outstanding_due,
         advance_balance: ledger.summary.advance_balance,
         net_balance: ledger.summary.net_balance,
         unpaid_invoices_count: ledger.unpaid_invoices.length,
+        age_0_30: aging.age_0_30,
+        age_31_60: aging.age_31_60,
+        age_60_plus: aging.age_60_plus,
         last_activity_date: ledger.transactions[0]?.date || supp.updated_at?.slice(0, 10) || null,
       });
     }
@@ -16879,7 +17018,126 @@ export class MirageDB {
     const totalSuppPay = this.roundMoney(supplierRows.reduce((s, r) => s + r.outstanding_due, 0));
     const totalSuppAdv = this.roundMoney(supplierRows.reduce((s, r) => s + r.advance_balance, 0));
 
+    // Money received from customers (direct order receipts + customer PartyPaymentRecord receipts; excludes advance_apply & courier COD)
+    const inDateRange = (dateStr: string) => {
+      if (cleanFrom && dateStr < cleanFrom) return false;
+      if (cleanTo && dateStr > cleanTo) return false;
+      return true;
+    };
+
+    const linkedOrderPaymentIds = new Set<string>();
+    const moneyReceivedRows: ReceivePaySummaryResponse['money_received_from_customers'] = [];
+
+    for (const rec of this.partyPayments.values()) {
+      if (rec.party_type !== 'customer') continue;
+      for (const link of rec.linked_order_payment_ids || []) {
+        if (link.payment_id) linkedOrderPaymentIds.add(link.payment_id);
+      }
+      if (rec.status !== 'completed' || rec.action_type !== 'receive') continue;
+      if (!inDateRange(rec.payment_date)) continue;
+      const allocRefs = rec.allocations.map((a) => a.invoice_number).filter(Boolean).join(', ');
+      const cust = this.customers.get(rec.party_id);
+      moneyReceivedRows.push({
+        id: rec.id,
+        date: rec.payment_date,
+        created_at: rec.created_at,
+        customer_id: rec.party_id,
+        customer_name: cust?.name || rec.party_name,
+        is_anonymous: Boolean(cust?.is_anonymous || rec.party_id === ANON_WALKIN_CUSTOMER_ID),
+        reference: allocRefs || rec.voucher_number,
+        type_label: rec.allocated_total === 0 ? 'Advance (deposit)' : 'Sale payment',
+        method_account: `${this.formatMethodLabel(rec.payment_method)} · ${rec.payment_account_name}`,
+        amount: this.roundMoney(rec.amount),
+        party_payment_id: rec.id,
+      });
+    }
+
+    for (const order of this.orders.values()) {
+      if (order.status === 'cancelled' || order.fulfillment_method === 'steadfast') continue;
+      const cust = order.customer_id ? this.customers.get(order.customer_id) : undefined;
+      const isAnon = !cust || Boolean(cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID);
+      const custName = cust?.name || order.customer_name || 'Walk-in Customer';
+      const fallbackDate = (order.transaction_date || order.created_at || '').slice(0, 10);
+
+      for (const pmt of order.payments || []) {
+        if (pmt.status !== 'completed' || pmt.method === 'cod_pending') continue;
+        if (linkedOrderPaymentIds.has(pmt.id)) continue;
+        const amt = this.roundMoney(Number(pmt.amount || 0));
+        if (amt <= 0) continue;
+        const pDate = (pmt.payment_date || pmt.created_at || fallbackDate).slice(0, 10);
+        if (!inDateRange(pDate)) continue;
+        const acc = this.resolvePartyPaymentAccount(pmt.payment_account_id, pmt.method as PartyPaymentMethod);
+        moneyReceivedRows.push({
+          id: `ordpay_${pmt.id}`,
+          date: pDate,
+          created_at: pmt.created_at || order.created_at,
+          customer_id: cust?.id || order.customer_id || ANON_WALKIN_CUSTOMER_ID,
+          customer_name: custName,
+          is_anonymous: isAnon,
+          reference: order.invoice_number,
+          type_label: 'Sale payment',
+          method_account: `${this.formatMethodLabel(pmt.method)} · ${acc.paymentAccountName}`,
+          amount: amt,
+          order_id: order.id,
+        });
+      }
+    }
+
+    moneyReceivedRows.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+
+    // Money paid to suppliers (completed supplier pay vouchers + legacy supplierPayments; excludes advance_apply & supplier_refund)
+    const moneyPaidRows: ReceivePaySummaryResponse['money_paid_to_suppliers'] = [];
+
+    for (const rec of this.partyPayments.values()) {
+      if (rec.party_type !== 'supplier' || rec.status !== 'completed' || rec.action_type !== 'pay') continue;
+      if (!inDateRange(rec.payment_date)) continue;
+      const supp = this.suppliers.get(rec.party_id);
+      const allocRefs = rec.allocations.map((a) => a.invoice_number).filter(Boolean).join(', ');
+      moneyPaidRows.push({
+        id: rec.id,
+        date: rec.payment_date,
+        created_at: rec.created_at,
+        supplier_id: rec.party_id,
+        supplier_name: supp?.name || rec.party_name,
+        reference: allocRefs || rec.voucher_number,
+        method_account: `${this.formatMethodLabel(rec.payment_method)} · ${rec.payment_account_name}`,
+        amount: this.roundMoney(rec.amount),
+        party_payment_id: rec.id,
+      });
+    }
+
+    for (const pay of this.supplierPayments.values()) {
+      const amt = this.roundMoney(pay.amount_bdt || 0);
+      if (amt <= 0) continue;
+      const pDate = (pay.payment_date || pay.created_at || '').slice(0, 10);
+      if (!inDateRange(pDate)) continue;
+      const supp = this.suppliers.get(pay.supplier_id);
+      moneyPaidRows.push({
+        id: `legpay_${pay.id}`,
+        date: pDate,
+        created_at: pay.created_at,
+        supplier_id: pay.supplier_id,
+        supplier_name: supp?.name || pay.supplier_name || pay.supplier_id,
+        reference: pay.payment_number,
+        method_account: pay.payment_account_name || 'Cash',
+        amount: amt,
+      });
+    }
+
+    moneyPaidRows.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+
+    const totalMoneyReceived = this.roundMoney(moneyReceivedRows.reduce((s, r) => s + r.amount, 0));
+    const totalMoneyPaid = this.roundMoney(moneyPaidRows.reduce((s, r) => s + r.amount, 0));
+
     return {
+      from_date: cleanFrom,
+      to_date: cleanTo,
       totals: {
         total_customer_receivable: totalCustRec,
         total_customer_advance: totalCustAdv,
@@ -16888,9 +17146,14 @@ export class MirageDB {
         total_supplier_advance: totalSuppAdv,
         suppliers_with_due_count: supplierRows.filter((r) => r.outstanding_due > 0.005).length,
         net_position: this.roundMoney((totalCustRec - totalCustAdv) - (totalSuppPay - totalSuppAdv)),
+        net_receivable_payable: this.roundMoney(totalCustRec - totalSuppPay),
+        total_money_received: totalMoneyReceived,
+        total_money_paid: totalMoneyPaid,
       },
       customers: customerRows,
       suppliers: supplierRows,
+      money_received_from_customers: moneyReceivedRows,
+      money_paid_to_suppliers: moneyPaidRows,
     };
   }
 
@@ -17707,6 +17970,1479 @@ export class MirageDB {
     this.persistToDisk();
     return rec;
   }
+
+  private toDhakaDateStr(value?: string | Date): string {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+      return value.trim();
+    }
+    const d = value instanceof Date ? value : new Date(value || Date.now());
+    if (Number.isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+    }
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  }
+
+  private toDhakaHour(value?: string): number {
+    if (!value) return 12;
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return 12;
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const hourStr = parts.find((p) => p.type === 'hour')?.value || '12';
+    const hr = Number(hourStr);
+    return Number.isFinite(hr) ? Math.min(23, Math.max(0, hr)) : 12;
+  }
+
+  private addCalendarDays(dateStr: string, deltaDays: number): string {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const utc = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return utc.toISOString().slice(0, 10);
+  }
+
+  private diffCalendarDays(startDate: string, endDate: string): number {
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    const sUtc = Date.UTC(sy, sm - 1, sd);
+    const eUtc = Date.UTC(ey, em - 1, ed);
+    return Math.round((eUtc - sUtc) / 86400000);
+  }
+
+  private formatShortCalendarDate(dateStr: string): string {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${String(d).padStart(2, '0')} ${months[(m - 1 + 12) % 12]}`;
+  }
+
+  public getOwnerDashboardOverview(params?: {
+    preset?: string;
+    start_date?: string;
+    end_date?: string;
+    as_of_date?: string;
+  }): OwnerDashboardOverviewResponse {
+    const today = this.toDhakaDateStr(params?.as_of_date ? `${params.as_of_date}T12:00:00Z` : new Date());
+    const rawPreset = String(params?.preset || '30d').toLowerCase();
+    const allowedPresets: OwnerDashboardPreset[] = ['today', '7d', '30d', 'mtd', '12m', 'custom'];
+    const preset: OwnerDashboardPreset = (allowedPresets as string[]).includes(rawPreset)
+      ? (rawPreset as OwnerDashboardPreset)
+      : '30d';
+
+    let startDate = today;
+    let endDate = today;
+    let prevStartDate = today;
+    let prevEndDate = today;
+    let periodLabel = 'Last 30 days';
+    let comparisonLabel = 'previous 30 days';
+
+    if (preset === 'today') {
+      startDate = today;
+      endDate = today;
+      prevStartDate = this.addCalendarDays(today, -1);
+      prevEndDate = prevStartDate;
+      periodLabel = 'Today';
+      comparisonLabel = 'yesterday';
+    } else if (preset === '7d') {
+      startDate = this.addCalendarDays(today, -6);
+      endDate = today;
+      prevEndDate = this.addCalendarDays(startDate, -1);
+      prevStartDate = this.addCalendarDays(prevEndDate, -6);
+      periodLabel = 'Last 7 days';
+      comparisonLabel = 'previous 7 days';
+    } else if (preset === '30d') {
+      startDate = this.addCalendarDays(today, -29);
+      endDate = today;
+      prevEndDate = this.addCalendarDays(startDate, -1);
+      prevStartDate = this.addCalendarDays(prevEndDate, -29);
+      periodLabel = 'Last 30 days';
+      comparisonLabel = 'previous 30 days';
+    } else if (preset === 'mtd') {
+      startDate = `${today.slice(0, 8)}01`;
+      endDate = today;
+      const [y, m, d] = today.split('-').map(Number);
+      const prevMonthDate = new Date(Date.UTC(y, m - 2, 1));
+      const py = prevMonthDate.getUTCFullYear();
+      const pm = prevMonthDate.getUTCMonth() + 1;
+      const daysInPrevMonth = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+      prevStartDate = `${py}-${String(pm).padStart(2, '0')}-01`;
+      prevEndDate = `${py}-${String(pm).padStart(2, '0')}-${String(Math.min(d, daysInPrevMonth)).padStart(2, '0')}`;
+      periodLabel = 'Month to date';
+      comparisonLabel = 'previous month-to-date';
+    } else if (preset === '12m') {
+      const [y, m] = today.split('-').map(Number);
+      const startUtc = new Date(Date.UTC(y, m - 12, 1));
+      startDate = startUtc.toISOString().slice(0, 10);
+      endDate = today;
+      const prevStartUtc = new Date(Date.UTC(startUtc.getUTCFullYear() - 1, startUtc.getUTCMonth(), 1));
+      const [ey, em, ed] = endDate.split('-').map(Number);
+      const prevEndDaysInMonth = new Date(Date.UTC(ey - 1, em, 0)).getUTCDate();
+      prevStartDate = prevStartUtc.toISOString().slice(0, 10);
+      prevEndDate = `${ey - 1}-${String(em).padStart(2, '0')}-${String(Math.min(ed, prevEndDaysInMonth)).padStart(2, '0')}`;
+      periodLabel = 'Last 12 months';
+      comparisonLabel = 'previous 12 months';
+    } else {
+      const s = String(params?.start_date || '').trim();
+      const e = String(params?.end_date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) {
+        throw new Error('Custom range requires valid start_date and end_date (YYYY-MM-DD).');
+      }
+      if (s > e) {
+        throw new Error('Custom start_date cannot be after end_date.');
+      }
+      startDate = s;
+      endDate = e;
+      const spanDays = Math.max(1, this.diffCalendarDays(startDate, endDate) + 1);
+      prevEndDate = this.addCalendarDays(startDate, -1);
+      prevStartDate = this.addCalendarDays(prevEndDate, -(spanDays - 1));
+      periodLabel = `${this.formatShortCalendarDate(startDate)} – ${this.formatShortCalendarDate(endDate)}`;
+      comparisonLabel = `previous ${spanDays} day${spanDays === 1 ? '' : 's'}`;
+    }
+
+    const dayCount = Math.max(1, this.diffCalendarDays(startDate, endDate) + 1);
+
+    // Earliest historical date supported in records
+    const candidateDates: string[] = [];
+    for (const je of this.journalEntries) {
+      if (je.date) candidateDates.push(je.date.slice(0, 10));
+    }
+    for (const o of this.orders.values()) {
+      const od = (o.business_date || o.transaction_date || this.toDhakaDateStr(o.created_at)).slice(0, 10);
+      if (od) candidateDates.push(od);
+    }
+    for (const po of this.purchaseOrders.values()) {
+      if (po.order_date) candidateDates.push(po.order_date.slice(0, 10));
+    }
+    candidateDates.sort();
+    const earliestRecordDate = candidateDates[0] || today;
+
+    // 1. Canonical Double-Entry P&L & Balance Sheet
+    const pnl = this.generateProfitLossReport(startDate, endDate);
+    const prevPnl = this.generateProfitLossReport(prevStartDate, prevEndDate);
+    const bs = this.generateBalanceSheetReport(today);
+    const tb = this.generateTrialBalanceReport({ asOfDate: today });
+
+    const pctDelta = (cur: number, prev: number): number | null => {
+      if (Math.abs(prev) <= 0.01) return null;
+      return Math.round(((cur - prev) / Math.abs(prev)) * 1000) / 10;
+    };
+
+    // 2. Operational Orders in current & previous periods (excluding cancelled)
+    const getOrderDate = (o: Order): string =>
+      (o.business_date || o.transaction_date || this.toDhakaDateStr(o.created_at)).slice(0, 10);
+
+    const isActiveOrder = (o: Order): boolean => o.status !== 'cancelled';
+
+    const getOrderNetSales = (o: Order): number => {
+      const prod = Math.max(0, Number(o.subtotal || 0) - Number(o.discount_amount || 0));
+      const deliv = Number(o.delivery_charge || 0);
+      const svc =
+        o.extra_fee_total !== undefined
+          ? Number(o.extra_fee_total || 0)
+          : (o.extra_expenses || []).reduce((s, ex) => s + Number(ex.customer_fee || 0), 0);
+      const refunded = Number(o.refunded_amount || 0);
+      return this.roundMoney(Math.max(0, prod + deliv + svc - refunded));
+    };
+
+    const getOrderCogs = (o: Order): number =>
+      this.roundMoney(
+        (o.items || []).reduce(
+          (sum, it) => sum + Number(it.unit_cost_at_sale || 0) * Number(it.quantity || 0),
+          0
+        )
+      );
+
+    const allOrders = Array.from(this.orders.values());
+    const periodOrders = allOrders.filter((o) => {
+      if (!isActiveOrder(o)) return false;
+      const od = getOrderDate(o);
+      return od >= startDate && od <= endDate;
+    });
+    const prevPeriodOrders = allOrders.filter((o) => {
+      if (!isActiveOrder(o)) return false;
+      const od = getOrderDate(o);
+      return od >= prevStartDate && od <= prevEndDate;
+    });
+
+    const orderBookedSales = this.roundMoney(periodOrders.reduce((s, o) => s + getOrderNetSales(o), 0));
+
+    // 3. Trend Buckets (Net Sales vs Gross Profit + Retail vs Wholesale)
+    const trend: OwnerDashboardTrendPoint[] = [];
+    if (preset === 'today') {
+      const hourWindows = [
+        { label: '00–04', min: 0, max: 3 },
+        { label: '04–08', min: 4, max: 7 },
+        { label: '08–12', min: 8, max: 11 },
+        { label: '12–16', min: 12, max: 15 },
+        { label: '16–20', min: 16, max: 19 },
+        { label: '20–24', min: 20, max: 23 },
+      ];
+      const incomeAccIds = new Set(['acc_sales_rev', 'acc_deliv_inc', 'acc_service_inc', 'acc_other_inc']);
+      const todayEntries = this.journalEntries.filter((e) => e.date.slice(0, 10) === today);
+
+      for (const win of hourWindows) {
+        let winRev = 0;
+        let winCogs = 0;
+        for (const je of todayEntries) {
+          const hr = this.toDhakaHour(je.created_at);
+          if (hr < win.min || hr > win.max) continue;
+          for (const line of je.lines) {
+            if (incomeAccIds.has(line.account_id) || this.accounts.get(line.account_id)?.type === 'income') {
+              winRev += (line.credit || 0) - (line.debit || 0);
+            } else if (line.account_id === 'acc_sales_ret') {
+              winRev -= (line.debit || 0) - (line.credit || 0);
+            } else if (line.account_id === 'acc_cogs') {
+              winCogs += (line.debit || 0) - (line.credit || 0);
+            }
+          }
+        }
+        const winOrders = periodOrders.filter((o) => {
+          const hr = this.toDhakaHour(o.created_at);
+          return hr >= win.min && hr <= win.max;
+        });
+        let winRetail = 0;
+        let winWholesale = 0;
+        for (const o of winOrders) {
+          const val = getOrderNetSales(o);
+          if (o.sale_type === 'wholesale') winWholesale += val;
+          else winRetail += val;
+        }
+        trend.push({
+          label: win.label,
+          start_date: today,
+          end_date: today,
+          net_sales: this.roundMoney(winRev),
+          gross_profit: this.roundMoney(winRev - winCogs),
+          retail_sales: this.roundMoney(winRetail),
+          wholesale_sales: this.roundMoney(winWholesale),
+          orders_count: winOrders.length,
+        });
+      }
+    } else if (dayCount <= 14) {
+      for (let i = 0; i < dayCount; i++) {
+        const d = this.addCalendarDays(startDate, i);
+        const dayPnl = this.generateProfitLossReport(d, d);
+        const dayOrders = periodOrders.filter((o) => getOrderDate(o) === d);
+        let retailSales = 0;
+        let wholesaleSales = 0;
+        for (const o of dayOrders) {
+          const val = getOrderNetSales(o);
+          if (o.sale_type === 'wholesale') wholesaleSales += val;
+          else retailSales += val;
+        }
+        trend.push({
+          label: this.formatShortCalendarDate(d),
+          start_date: d,
+          end_date: d,
+          net_sales: this.roundMoney(dayPnl.revenue.net_revenue),
+          gross_profit: this.roundMoney(dayPnl.gross_profit),
+          retail_sales: this.roundMoney(retailSales),
+          wholesale_sales: this.roundMoney(wholesaleSales),
+          orders_count: dayOrders.length,
+        });
+      }
+    } else if (dayCount <= 105) {
+      const targetBuckets = dayCount <= 35 ? 5 : 6;
+      const step = Math.ceil(dayCount / targetBuckets);
+      let cursor = startDate;
+      while (cursor <= endDate) {
+        const rawEnd = this.addCalendarDays(cursor, step - 1);
+        const bEnd = rawEnd > endDate ? endDate : rawEnd;
+        const bPnl = this.generateProfitLossReport(cursor, bEnd);
+        const bOrders = periodOrders.filter((o) => {
+          const od = getOrderDate(o);
+          return od >= cursor && od <= bEnd;
+        });
+        let retailSales = 0;
+        let wholesaleSales = 0;
+        for (const o of bOrders) {
+          const val = getOrderNetSales(o);
+          if (o.sale_type === 'wholesale') wholesaleSales += val;
+          else retailSales += val;
+        }
+        const label =
+          cursor === bEnd
+            ? this.formatShortCalendarDate(cursor)
+            : `${this.formatShortCalendarDate(cursor).slice(0, 6)}–${this.formatShortCalendarDate(bEnd)}`;
+        trend.push({
+          label,
+          start_date: cursor,
+          end_date: bEnd,
+          net_sales: this.roundMoney(bPnl.revenue.net_revenue),
+          gross_profit: this.roundMoney(bPnl.gross_profit),
+          retail_sales: this.roundMoney(retailSales),
+          wholesale_sales: this.roundMoney(wholesaleSales),
+          orders_count: bOrders.length,
+        });
+        cursor = this.addCalendarDays(bEnd, 1);
+      }
+    } else {
+      // Monthly buckets
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      let curYear = Number(startDate.slice(0, 4));
+      let curMonth = Number(startDate.slice(5, 7));
+      const endYm = endDate.slice(0, 7);
+      while (`${curYear}-${String(curMonth).padStart(2, '0')}` <= endYm) {
+        const ym = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+        const mStart = ym === startDate.slice(0, 7) ? startDate : `${ym}-01`;
+        const lastDay = new Date(Date.UTC(curYear, curMonth, 0)).getUTCDate();
+        const mEndFull = `${ym}-${String(lastDay).padStart(2, '0')}`;
+        const mEnd = mEndFull > endDate ? endDate : mEndFull;
+        const mPnl = this.generateProfitLossReport(mStart, mEnd);
+        const mOrders = periodOrders.filter((o) => {
+          const od = getOrderDate(o);
+          return od >= mStart && od <= mEnd;
+        });
+        let retailSales = 0;
+        let wholesaleSales = 0;
+        for (const o of mOrders) {
+          const val = getOrderNetSales(o);
+          if (o.sale_type === 'wholesale') wholesaleSales += val;
+          else retailSales += val;
+        }
+        trend.push({
+          label: `${months[curMonth - 1]} ${String(curYear).slice(-2)}`,
+          start_date: mStart,
+          end_date: mEnd,
+          net_sales: this.roundMoney(mPnl.revenue.net_revenue),
+          gross_profit: this.roundMoney(mPnl.gross_profit),
+          retail_sales: this.roundMoney(retailSales),
+          wholesale_sales: this.roundMoney(wholesaleSales),
+          orders_count: mOrders.length,
+        });
+        curMonth++;
+        if (curMonth > 12) {
+          curMonth = 1;
+          curYear++;
+        }
+      }
+    }
+
+    // 4. Segment Mix, Channel Mix (Walk-in & Messenger ONLY), Cross-Matrix, Wholesale Performance
+    let retailSales = 0;
+    let wholesaleSales = 0;
+    let wholesaleCogs = 0;
+    let wholesaleOrdersCount = 0;
+    let walkInOrdersCount = 0;
+    let messengerOrdersCount = 0;
+    let excludedLegacyOrdersCount = 0;
+
+    let walkInRetail = 0;
+    let walkInWholesale = 0;
+    let messengerRetail = 0;
+    let messengerWholesale = 0;
+
+    const wholesaleCustomerMap = new Map<string, { customer_id: string; name: string; sales: number }>();
+
+    for (const o of periodOrders) {
+      const val = getOrderNetSales(o);
+      const isWholesale = o.sale_type === 'wholesale';
+      if (isWholesale) {
+        wholesaleSales += val;
+        wholesaleCogs += getOrderCogs(o);
+        wholesaleOrdersCount++;
+        const custKey = o.customer_id || o.customer_phone || o.customer_name;
+        const custName =
+          this.customers.get(o.customer_id)?.business_name ||
+          this.customers.get(o.customer_id)?.name ||
+          o.customer_name ||
+          'Wholesale Account';
+        const cur = wholesaleCustomerMap.get(custKey) || { customer_id: o.customer_id || custKey, name: custName, sales: 0 };
+        cur.sales = this.roundMoney(cur.sales + val);
+        wholesaleCustomerMap.set(custKey, cur);
+      } else {
+        retailSales += val;
+      }
+
+      const normChan = normalizeOrderChannel(o.channel);
+      const isWalkIn = normChan === 'walk-in' || o.fulfillment_method === 'n_a_walk_in';
+      const isMessenger = !isWalkIn && normChan === 'messenger';
+
+      if (isWalkIn) {
+        walkInOrdersCount++;
+        if (isWholesale) walkInWholesale += val;
+        else walkInRetail += val;
+      } else if (isMessenger) {
+        messengerOrdersCount++;
+        if (isWholesale) messengerWholesale += val;
+        else messengerRetail += val;
+      } else {
+        excludedLegacyOrdersCount++;
+      }
+    }
+
+    const totalSegmentSales = retailSales + wholesaleSales;
+    const retailPct = totalSegmentSales > 0 ? Math.round((retailSales / totalSegmentSales) * 1000) / 10 : 0;
+    const wholesalePct = totalSegmentSales > 0 ? Math.round((100 - retailPct) * 10) / 10 : 0;
+
+    const channelTotalOrders = walkInOrdersCount + messengerOrdersCount;
+    const walkInPct = channelTotalOrders > 0 ? Math.round((walkInOrdersCount / channelTotalOrders) * 1000) / 10 : 0;
+    const messengerPct = channelTotalOrders > 0 ? Math.round((100 - walkInPct) * 10) / 10 : 0;
+
+    const walkInTotal = this.roundMoney(walkInRetail + walkInWholesale);
+    const messengerTotal = this.roundMoney(messengerRetail + messengerWholesale);
+    const matrixTotal = this.roundMoney(walkInTotal + messengerTotal);
+    const sharePct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
+
+    // 5. Payment Method Mix (actual completed customer payments received in period)
+    let payCash = 0;
+    let payBkash = 0;
+    let payBank = 0;
+    let payNagad = 0;
+    let payOther = 0;
+    const countedOrderPaymentIds = new Set<string>();
+
+    for (const o of allOrders) {
+      if (!isActiveOrder(o)) continue;
+      for (const p of o.payments || []) {
+        if (p.status !== 'completed' || p.method === 'cod_pending' || Number(p.amount || 0) <= 0) continue;
+        const pDate = (p.payment_date || this.toDhakaDateStr(p.created_at)).slice(0, 10);
+        if (pDate < startDate || pDate > endDate) continue;
+        countedOrderPaymentIds.add(p.id);
+        const amt = Number(p.amount || 0);
+        if (p.method === 'cash') payCash += amt;
+        else if (p.method === 'bkash') payBkash += amt;
+        else if (p.method === 'bank') payBank += amt;
+        else if (p.method === 'nagad') payNagad += amt;
+        else payOther += amt;
+      }
+    }
+
+    // Include standalone unlinked customer PartyPaymentRecords (advance_receipt / unallocated receipts) in period
+    for (const pp of this.partyPayments.values()) {
+      if (pp.status !== 'completed' || pp.party_type !== 'customer') continue;
+      if (pp.action_type !== 'receive') continue;
+      const hasAlreadyCountedLink = (pp.linked_order_payment_ids || []).some((l) => countedOrderPaymentIds.has(l.payment_id));
+      if (hasAlreadyCountedLink) continue;
+      const ppDate = pp.payment_date.slice(0, 10);
+      if (ppDate < startDate || ppDate > endDate) continue;
+      const amt = Number(pp.amount || 0);
+      if (amt <= 0) continue;
+      if (pp.payment_method === 'cash') payCash += amt;
+      else if (pp.payment_method === 'bkash') payBkash += amt;
+      else if (pp.payment_method === 'bank') payBank += amt;
+      else if (pp.payment_method === 'nagad') payNagad += amt;
+      else payOther += amt;
+    }
+
+    const totalPayReceived = this.roundMoney(payCash + payBkash + payBank + payNagad + payOther);
+    const wholesaleGrossProfit = this.roundMoney(wholesaleSales - wholesaleCogs);
+    const wholesaleSortedAccounts = Array.from(wholesaleCustomerMap.values()).sort((a, b) => b.sales - a.sales);
+    const topWholesaleAccounts = wholesaleSortedAccounts.slice(0, 4).map((acc) => ({
+      ...acc,
+      pct: sharePct(acc.sales, wholesaleSales),
+    }));
+    const othersWholesaleSales = this.roundMoney(
+      wholesaleSortedAccounts.slice(4).reduce((s, acc) => s + acc.sales, 0)
+    );
+
+    // 6. Customer Credit & Accounts Receivable (Point-in-Time — strictly separate from Courier COD)
+    let custTotalDue = 0;
+    let custWholesaleDue = 0;
+    let custRetailDue = 0;
+    let custOverdueAmount = 0;
+    let custOverdueAccounts = 0;
+    let custHighPriorityCount = 0;
+    let custUnscheduledAmount = 0;
+    let custUnscheduledCount = 0;
+    let arCurrent = 0;
+    let ar1_30 = 0;
+    let ar31_60 = 0;
+    let arOver60 = 0;
+    let hasAnyInvoiceDueDate = false;
+    let hasAnyCreditLimit = false;
+    let creditLimitBreachesCount = 0;
+    let collectionsDueThisWeek = 0;
+    const weekEnd = this.addCalendarDays(today, 7);
+
+    const collectionQueueRaw: Array<{
+      customer_id: string;
+      name: string;
+      segment: 'wholesale' | 'retail';
+      outstanding: number;
+      overdue_days: number | null;
+      status_label: string;
+    }> = [];
+
+    for (const cust of this.customers.values()) {
+      if (cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) continue;
+      const { directOrders } = this.getCustomerOrdersPartition(cust);
+      let custDue = 0;
+      let custOverdue = 0;
+      let custMaxOverdueDays: number | null = null;
+      let custSegment: 'wholesale' | 'retail' = cust.customer_type === 'wholesale' ? 'wholesale' : 'retail';
+
+      for (const o of directOrders) {
+        if (o.status === 'cancelled' || o.status === 'returned' || o.status === 'rto') continue;
+        const { due } = this.getOrderDirectPaidAndDue(o);
+        if (due <= 0.005) continue;
+
+        const ordSeg: 'wholesale' | 'retail' =
+          cust.customer_type === 'wholesale' || o.sale_type === 'wholesale' ? 'wholesale' : 'retail';
+        if (ordSeg === 'wholesale') custSegment = 'wholesale';
+
+        custDue = this.roundMoney(custDue + due);
+        custTotalDue = this.roundMoney(custTotalDue + due);
+        if (ordSeg === 'wholesale') custWholesaleDue = this.roundMoney(custWholesaleDue + due);
+        else custRetailDue = this.roundMoney(custRetailDue + due);
+
+        const dueDate = (o as any).due_date ? String((o as any).due_date).slice(0, 10) : null;
+        if (dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+          hasAnyInvoiceDueDate = true;
+          const overdueDays = this.diffCalendarDays(dueDate, today);
+          if (overdueDays <= 0) {
+            arCurrent = this.roundMoney(arCurrent + due);
+            if (dueDate >= today && dueDate <= weekEnd) {
+              collectionsDueThisWeek = this.roundMoney(collectionsDueThisWeek + due);
+            }
+          } else {
+            custOverdue = this.roundMoney(custOverdue + due);
+            custOverdueAmount = this.roundMoney(custOverdueAmount + due);
+            custMaxOverdueDays = custMaxOverdueDays === null ? overdueDays : Math.max(custMaxOverdueDays, overdueDays);
+            if (overdueDays <= 30) ar1_30 = this.roundMoney(ar1_30 + due);
+            else if (overdueDays <= 60) ar31_60 = this.roundMoney(ar31_60 + due);
+            else arOver60 = this.roundMoney(arOver60 + due);
+          }
+        } else {
+          custUnscheduledAmount = this.roundMoney(custUnscheduledAmount + due);
+          custUnscheduledCount++;
+        }
+      }
+
+      if (custDue > 0.005) {
+        if (custOverdue > 0.005) {
+          custOverdueAccounts++;
+          if ((custMaxOverdueDays ?? 0) > 30 || custOverdue >= 25000) custHighPriorityCount++;
+        }
+        const limit = (cust as any).credit_limit;
+        if (typeof limit === 'number' && limit > 0) {
+          hasAnyCreditLimit = true;
+          if (custDue > limit) creditLimitBreachesCount++;
+        }
+        collectionQueueRaw.push({
+          customer_id: cust.id,
+          name: cust.business_name || cust.name,
+          segment: custSegment,
+          outstanding: custDue,
+          overdue_days: custMaxOverdueDays,
+          status_label:
+            custMaxOverdueDays !== null
+              ? `${custMaxOverdueDays} days overdue`
+              : 'No due date set',
+        });
+      }
+    }
+
+    collectionQueueRaw.sort((a, b) => (b.overdue_days ?? -1) - (a.overdue_days ?? -1) || b.outstanding - a.outstanding);
+
+    const arMissingPrerequisites: string[] = [];
+    if (!hasAnyInvoiceDueDate && custTotalDue > 0.005) {
+      arMissingPrerequisites.push(
+        `Invoice due_date is missing on ${custUnscheduledCount} open direct order(s) — overdue aging and weekly collection schedule require contractual credit due dates.`
+      );
+    } else if (custUnscheduledCount > 0) {
+      arMissingPrerequisites.push(
+        `${custUnscheduledCount} open direct invoice(s) (৳${Math.round(custUnscheduledAmount).toLocaleString()}) lack a contractual due_date.`
+      );
+    }
+    if (!hasAnyCreditLimit) {
+      arMissingPrerequisites.push(
+        'Customer credit_limit & payment_terms fields are not configured on Customer profiles — credit-limit breach detection is unavailable.'
+      );
+    }
+
+    // 7. Purchasing & Supplier Payables (Point-in-Time + Period; Advances 1120 kept separate from Payables 2010)
+    const allPos = Array.from(this.purchaseOrders.values());
+    let purchasesReceivedPeriod = 0;
+    for (const mov of this.stockMovements) {
+      if (mov.movement_reason !== 'PO_RECEIVING' && mov.movement_reason !== 'PURCHASE') continue;
+      const mDate = this.toDhakaDateStr(mov.created_at);
+      if (mDate >= startDate && mDate <= endDate) {
+        purchasesReceivedPeriod += Number(mov.total_cost || 0);
+      }
+    }
+    purchasesReceivedPeriod = this.roundMoney(purchasesReceivedPeriod);
+
+    let creditPurchasesPeriod = 0;
+    for (const po of allPos) {
+      if (po.status !== 'received' && po.status !== 'partially_received') continue;
+      const poDate = (po.order_date || this.toDhakaDateStr(po.created_at)).slice(0, 10);
+      if (poDate < startDate || poDate > endDate) continue;
+      const receivedVal =
+        po.status === 'received'
+          ? Number(po.total_amount_bdt || 0)
+          : (po.items || []).reduce((s, it) => s + Number(it.quantity_received || 0) * Number(it.total_landed_unit_cost_bdt || 0), 0);
+      const unpaid = Math.max(0, this.roundMoney(receivedVal - Number(po.amount_paid_bdt || 0)));
+      if (unpaid > 0.005) creditPurchasesPeriod = this.roundMoney(creditPurchasesPeriod + unpaid);
+    }
+
+    let supplierPaymentsPeriod = 0;
+    for (const pp of this.partyPayments.values()) {
+      if (pp.status !== 'completed' || pp.party_type !== 'supplier' || pp.action_type !== 'pay') continue;
+      const ppDate = pp.payment_date.slice(0, 10);
+      if (ppDate >= startDate && ppDate <= endDate) {
+        supplierPaymentsPeriod = this.roundMoney(supplierPaymentsPeriod + Number(pp.amount || 0));
+      }
+    }
+    for (const sp of this.supplierPayments.values()) {
+      const spDate = sp.payment_date.slice(0, 10);
+      if (spDate >= startDate && spDate <= endDate) {
+        const alreadyLinked = Array.from(this.partyPayments.values()).some(
+          (pp) => pp.party_type === 'supplier' && pp.transaction_ref === sp.reference_no && pp.payment_date === sp.payment_date && Math.abs(pp.amount - sp.amount_bdt) < 0.01
+        );
+        if (!alreadyLinked) {
+          supplierPaymentsPeriod = this.roundMoney(supplierPaymentsPeriod + Number(sp.amount_bdt || 0));
+        }
+      }
+    }
+
+    let suppTotalPayable = 0;
+    let suppAdvancesTotal = 0;
+    let suppDueWithin7Days = 0;
+    let suppDueWithin30Days = 0;
+    let suppOverdueAmount = 0;
+    let suppUnscheduledAmount = 0;
+    let suppUnscheduledCount = 0;
+    let apNotYetDue = 0;
+    let ap1_30 = 0;
+    let ap31_60 = 0;
+    let apOver60 = 0;
+    let hasAnySupplierInvoiceDueDate = false;
+    let openPoCount = 0;
+    let openPoValue = 0;
+
+    const day7End = this.addCalendarDays(today, 7);
+    const day30End = this.addCalendarDays(today, 30);
+    const supplierAttentionRows: Array<{
+      supplier_id: string;
+      name: string;
+      terms: string;
+      due_date: string | null;
+      status_label: string;
+      is_overdue: boolean;
+      balance_due: number;
+    }> = [];
+
+    for (const supp of this.suppliers.values()) {
+      let suppOpenAdvance = Math.max(0, this.roundMoney(supp.advance_balance || 0));
+      const { openingRemaining } = this.getSupplierOpeningTotals(supp);
+      let suppPayable = 0;
+      let suppEarliestDueDate: string | null = null;
+      let suppIsOverdue = false;
+
+      if (openingRemaining > 0.005) {
+        suppPayable = this.roundMoney(suppPayable + openingRemaining);
+        suppTotalPayable = this.roundMoney(suppTotalPayable + openingRemaining);
+        const openDueDate = (supp as any).opening_due_date ? String((supp as any).opening_due_date).slice(0, 10) : null;
+        if (openDueDate && /^\d{4}-\d{2}-\d{2}$/.test(openDueDate)) {
+          hasAnySupplierInvoiceDueDate = true;
+          suppEarliestDueDate = openDueDate;
+          const odDays = this.diffCalendarDays(openDueDate, today);
+          if (odDays <= 0) {
+            apNotYetDue = this.roundMoney(apNotYetDue + openingRemaining);
+            if (openDueDate <= day7End) suppDueWithin7Days = this.roundMoney(suppDueWithin7Days + openingRemaining);
+            if (openDueDate <= day30End) suppDueWithin30Days = this.roundMoney(suppDueWithin30Days + openingRemaining);
+          } else {
+            suppIsOverdue = true;
+            suppOverdueAmount = this.roundMoney(suppOverdueAmount + openingRemaining);
+            if (odDays <= 30) ap1_30 = this.roundMoney(ap1_30 + openingRemaining);
+            else if (odDays <= 60) ap31_60 = this.roundMoney(ap31_60 + openingRemaining);
+            else apOver60 = this.roundMoney(apOver60 + openingRemaining);
+          }
+        } else {
+          suppUnscheduledAmount = this.roundMoney(suppUnscheduledAmount + openingRemaining);
+          suppUnscheduledCount++;
+        }
+      }
+
+      const suppPos = allPos.filter((po) => po.supplier_id === supp.id && po.status !== 'cancelled');
+      for (const po of suppPos) {
+        const receivedVal =
+          po.status === 'received'
+            ? Number(po.total_amount_bdt || 0)
+            : po.status === 'partially_received'
+            ? (po.items || []).reduce((s, it) => s + Number(it.quantity_received || 0) * Number(it.total_landed_unit_cost_bdt || 0), 0)
+            : 0;
+
+        if (po.status === 'ordered' || po.status === 'partially_received') {
+          openPoCount++;
+          openPoValue = this.roundMoney(openPoValue + Math.max(0, Number(po.total_amount_bdt || 0) - receivedVal));
+        }
+
+        const paidOnPo = Number(po.amount_paid_bdt || 0);
+        // Any paid amount in excess of actually received goods is a supplier prepayment (1120), NEVER negative payable
+        if (paidOnPo > receivedVal + 0.005 && (supp.advance_balance || 0) === 0) {
+          suppOpenAdvance = this.roundMoney(suppOpenAdvance + (paidOnPo - receivedVal));
+        }
+
+        // Only received/partially_received goods form actual Trade Payable (never unreceived 'ordered' POs!)
+        if (po.status === 'received' || po.status === 'partially_received') {
+          const unpaidReceived = Math.max(0, this.roundMoney(receivedVal - paidOnPo));
+          if (unpaidReceived > 0.005) {
+            suppPayable = this.roundMoney(suppPayable + unpaidReceived);
+            suppTotalPayable = this.roundMoney(suppTotalPayable + unpaidReceived);
+            const invDue = (po as any).invoice_due_date ? String((po as any).invoice_due_date).slice(0, 10) : null;
+            if (invDue && /^\d{4}-\d{2}-\d{2}$/.test(invDue)) {
+              hasAnySupplierInvoiceDueDate = true;
+              if (!suppEarliestDueDate || invDue < suppEarliestDueDate) suppEarliestDueDate = invDue;
+              const odDays = this.diffCalendarDays(invDue, today);
+              if (odDays <= 0) {
+                apNotYetDue = this.roundMoney(apNotYetDue + unpaidReceived);
+                if (invDue <= day7End) suppDueWithin7Days = this.roundMoney(suppDueWithin7Days + unpaidReceived);
+                if (invDue <= day30End) suppDueWithin30Days = this.roundMoney(suppDueWithin30Days + unpaidReceived);
+              } else {
+                suppIsOverdue = true;
+                suppOverdueAmount = this.roundMoney(suppOverdueAmount + unpaidReceived);
+                if (odDays <= 30) ap1_30 = this.roundMoney(ap1_30 + unpaidReceived);
+                else if (odDays <= 60) ap31_60 = this.roundMoney(ap31_60 + unpaidReceived);
+                else apOver60 = this.roundMoney(apOver60 + unpaidReceived);
+              }
+            } else {
+              suppUnscheduledAmount = this.roundMoney(suppUnscheduledAmount + unpaidReceived);
+              suppUnscheduledCount++;
+            }
+          }
+        }
+      }
+
+      suppAdvancesTotal = this.roundMoney(suppAdvancesTotal + suppOpenAdvance);
+
+      if (suppPayable > 0.005) {
+        supplierAttentionRows.push({
+          supplier_id: supp.id,
+          name: supp.name,
+          terms: supp.payment_terms || 'Not set',
+          due_date: suppEarliestDueDate,
+          status_label: suppIsOverdue
+            ? 'Overdue'
+            : suppEarliestDueDate
+            ? this.formatShortCalendarDate(suppEarliestDueDate)
+            : 'No invoice due date',
+          is_overdue: suppIsOverdue,
+          balance_due: suppPayable,
+        });
+      }
+    }
+
+    supplierAttentionRows.sort((a, b) => Number(b.is_overdue) - Number(a.is_overdue) || b.balance_due - a.balance_due);
+
+    const apMissingPrerequisites: string[] = [];
+    if (!hasAnySupplierInvoiceDueDate && suppTotalPayable > 0.005) {
+      apMissingPrerequisites.push(
+        'Supplier invoice due dates (invoice_due_date) are not yet captured on Purchase Orders or Opening Payables — aging cannot rely on PO creation dates.'
+      );
+    } else if (suppUnscheduledCount > 0) {
+      apMissingPrerequisites.push(
+        `${suppUnscheduledCount} received payable record(s) (৳${Math.round(suppUnscheduledAmount).toLocaleString()}) have no supplier invoice due date.`
+      );
+    }
+    apMissingPrerequisites.push('Supplier invoice approval queue is not separately tracked on POs yet.');
+
+    // 8. Courier Performance & Expected Net Payout (Requirement 4)
+    const activeBookings = Array.from(this.courierBookings.values()).filter((b) => b.status !== 'cancelled');
+    const allBatches = Array.from(this.settlementBatches.values());
+    const postedBatchItemsByBookingId = new Map<string, SettlementBatchItem>();
+    const draftBatchItemsByBookingId = new Map<string, SettlementBatchItem>();
+    const providerSet = new Set<string>();
+
+    let actualPayoutReceived = 0;
+    let unmatchedSettlementVariance = 0;
+
+    for (const batch of allBatches) {
+      if (batch.carrier) providerSet.add(this.getCourierProviderLabel(batch.carrier));
+      if (batch.status === 'posted') {
+        actualPayoutReceived = this.roundMoney(actualPayoutReceived + Number(batch.actual_bank_payout || 0));
+        const batchShortage = this.roundMoney(Number(batch.net_calculated_payout || 0) - Number(batch.actual_bank_payout || 0));
+        if (Math.abs(batchShortage) > 0.01) {
+          unmatchedSettlementVariance = this.roundMoney(unmatchedSettlementVariance + batchShortage);
+        }
+        for (const it of batch.items || []) {
+          postedBatchItemsByBookingId.set(it.booking_id, it);
+        }
+      } else {
+        for (const it of batch.items || []) {
+          draftBatchItemsByBookingId.set(it.booking_id, it);
+        }
+      }
+    }
+
+    let grossCodAwaiting = 0;
+    let totalGrossCod = 0;
+    let confirmedDeliveryCharges = 0;
+    let codServiceFees = 0;
+    let vatTaxAndAdjustments = 0; // positive = deduction/fee; negative = credit/rebate
+    let awaitingConfirmedDeductions = 0;
+    let customerShippingFees = 0;
+
+    let unconfirmedChargeCount = 0;
+    let unconfirmedChargeCodAmount = 0;
+    let mismatchCount = 0;
+    let mismatchCodAmount = 0;
+    let pendingPayoutCount = 0;
+    let pendingPayoutCodAmount = 0;
+    let matchedCount = 0;
+    let matchedCodAmount = 0;
+
+    for (const b of activeBookings) {
+      providerSet.add(this.getCourierProviderLabel(b.courier_provider || 'steadfast'));
+      const postedItem = postedBatchItemsByBookingId.get(b.id);
+      const draftItem = draftBatchItemsByBookingId.get(b.id);
+      const settItem = postedItem || draftItem;
+      const linkedOrder = this.orders.get(b.order_id);
+
+      const isSettled = Boolean(postedItem) || b.payout_status === 'reconciled';
+      const isRto = b.status === 'rto';
+      const bookingCod = isRto
+        ? 0
+        : postedItem
+        ? Number(postedItem.actual_cod_collected || 0)
+        : Number(b.actual_cod_collected ?? b.cod_amount ?? 0);
+
+      totalGrossCod = this.roundMoney(totalGrossCod + bookingCod);
+      customerShippingFees = this.roundMoney(customerShippingFees + Number(b.delivery_charge || 0));
+
+      if (!postedItem && b.payout_status === 'reconciled' && b.payout_amount !== undefined && b.payout_amount !== null) {
+        actualPayoutReceived = this.roundMoney(actualPayoutReceived + Number(b.payout_amount));
+      }
+
+      // CRITICAL: Never mix estimated_charge into confirmed deductions
+      const hasConfirmedActual =
+        Boolean(settItem) || (b.actual_charge !== null && b.actual_charge !== undefined);
+
+      let delivComp = 0;
+      let codComp = 0;
+      let vatAdjComp = 0;
+
+      if (hasConfirmedActual) {
+        if (settItem) {
+          codComp = Number(settItem.cod_fee || 0);
+          vatAdjComp = Number(settItem.vat_fee || 0) + Number(settItem.adjustment_amount || 0);
+          const itemizedDelivery =
+            Number(settItem.base_fee || 0) +
+            Number(settItem.weight_surcharge || 0) +
+            Number(settItem.return_fee || 0);
+          const totalItemCharge = Number(settItem.actual_courier_charge || 0);
+          delivComp =
+            itemizedDelivery > 0 || codComp > 0 || vatAdjComp !== 0
+              ? itemizedDelivery
+              : totalItemCharge;
+          // Ensure delivComp + codComp + vatAdjComp === totalItemCharge exactly
+          const deltaCheck = this.roundMoney(totalItemCharge - (delivComp + codComp + vatAdjComp));
+          if (Math.abs(deltaCheck) > 0.005) {
+            vatAdjComp = this.roundMoney(vatAdjComp + deltaCheck);
+          }
+        } else {
+          const actualTotal = Number(b.actual_charge || 0);
+          const bd = b.charge_breakdown;
+          if (bd && bd.confirmed_total !== null && bd.confirmed_total !== undefined) {
+            codComp = Number(bd.cod_fee || 0);
+            delivComp = Number(bd.base_fee || 0) + Number(bd.weight_surcharge || 0) + Number(bd.return_fee || 0);
+            vatAdjComp = Number(bd.vat_fee || 0) + Number(bd.discount_or_adjustment || 0);
+            const deltaCheck = this.roundMoney(actualTotal - (delivComp + codComp + vatAdjComp));
+            if (Math.abs(deltaCheck) > 0.005) {
+              vatAdjComp = this.roundMoney(vatAdjComp + deltaCheck);
+            }
+          } else {
+            delivComp = actualTotal;
+          }
+        }
+      }
+
+      // Include any order-level financial adjustments explicitly tied to courier_variance or fee_rebate
+      const orderCourierAdj = (linkedOrder?.financial_adjustments || [])
+        .filter((a) => a.adjustment_type === 'courier_variance' || a.adjustment_type === 'fee_rebate')
+        .reduce((sum, a) => sum + (a.direction === 'increase_profit' ? -Number(a.amount || 0) : Number(a.amount || 0)), 0);
+      vatAdjComp = this.roundMoney(vatAdjComp + orderCourierAdj);
+
+      const bookingConfirmedDeduction = this.roundMoney(delivComp + codComp + vatAdjComp);
+      confirmedDeliveryCharges = this.roundMoney(confirmedDeliveryCharges + delivComp);
+      codServiceFees = this.roundMoney(codServiceFees + codComp);
+      vatTaxAndAdjustments = this.roundMoney(vatTaxAndAdjustments + vatAdjComp);
+
+      if (!isSettled) {
+        grossCodAwaiting = this.roundMoney(grossCodAwaiting + bookingCod);
+        awaitingConfirmedDeductions = this.roundMoney(awaitingConfirmedDeductions + bookingConfirmedDeduction);
+        if (b.payout_status === 'discrepancy' && !postedItem) {
+          const expNetStandalone = this.roundMoney(bookingCod - bookingConfirmedDeduction);
+          const gotStandalone = Number(b.payout_amount || 0);
+          unmatchedSettlementVariance = this.roundMoney(unmatchedSettlementVariance + (expNetStandalone - gotStandalone));
+        }
+      }
+
+      // Status mix bucket
+      if (!hasConfirmedActual) {
+        unconfirmedChargeCount++;
+        unconfirmedChargeCodAmount = this.roundMoney(unconfirmedChargeCodAmount + bookingCod);
+      } else if (
+        b.payout_status === 'discrepancy' ||
+        (postedItem && Math.abs(Number(this.settlementBatches.get(b.settlement_batch_id || '')?.discrepancy_amount || 0)) > 0.01)
+      ) {
+        mismatchCount++;
+        mismatchCodAmount = this.roundMoney(mismatchCodAmount + bookingCod);
+      } else if (isSettled) {
+        matchedCount++;
+        matchedCodAmount = this.roundMoney(matchedCodAmount + bookingCod);
+      } else {
+        pendingPayoutCount++;
+        pendingPayoutCodAmount = this.roundMoney(pendingPayoutCodAmount + bookingCod);
+      }
+    }
+
+    const totalConfirmedDeductions = this.roundMoney(confirmedDeliveryCharges + codServiceFees + vatTaxAndAdjustments);
+    const expectedNetPayout = this.roundMoney(totalGrossCod - totalConfirmedDeductions);
+    const remainingPayoutDue = this.roundMoney(Math.max(0, grossCodAwaiting - awaitingConfirmedDeductions));
+    const providersSupported = Array.from(providerSet.size > 0 ? providerSet : new Set(['Steadfast']));
+
+    // 9. Inventory & Warehouse Health
+    const activeProducts = Array.from(this.products.values()).filter((p) => !p.is_bundle);
+    let healthyCount = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    let inactiveCount = 0;
+
+    let invAtCost = 0;
+    let reservedAtCost = 0;
+    const whValueMap = new Map<string, number>();
+    for (const wh of this.warehouses.values()) {
+      whValueMap.set(wh.id, 0);
+    }
+
+    for (const prod of activeProducts) {
+      let totalOnHand = 0;
+      let totalReserved = 0;
+      for (const wh of this.warehouses.values()) {
+        const rec = this.inventory.get(this.invKey(prod.id, wh.id));
+        if (!rec) continue;
+        const unitCost = rec.avg_cost || prod.avg_cost || 0;
+        totalOnHand += rec.on_hand || 0;
+        totalReserved += rec.reserved || 0;
+        const val = (rec.on_hand || 0) * unitCost;
+        invAtCost += val;
+        reservedAtCost += (rec.reserved || 0) * unitCost;
+        whValueMap.set(wh.id, (whValueMap.get(wh.id) || 0) + val);
+      }
+      if (!prod.active) {
+        inactiveCount++;
+      } else {
+        const avail = Math.max(0, totalOnHand - totalReserved);
+        const threshold = prod.low_stock_threshold ?? 3;
+        if (avail <= 0) outOfStockCount++;
+        else if (avail <= threshold) lowStockCount++;
+        else healthyCount++;
+      }
+    }
+    invAtCost = this.roundMoney(invAtCost);
+    reservedAtCost = this.roundMoney(reservedAtCost);
+    const availableAtCost = this.roundMoney(Math.max(0, invAtCost - reservedAtCost));
+
+    // Slow moving SKUs: active products with on_hand > 0 and 0 sales in last 30 days
+    const last30Start = this.addCalendarDays(today, -29);
+    const soldRecentlyProductIds = new Set<string>();
+    for (const mov of this.stockMovements) {
+      if (mov.movement_reason === 'SALE' && this.toDhakaDateStr(mov.created_at) >= last30Start) {
+        soldRecentlyProductIds.add(mov.product_id);
+      }
+    }
+    for (const o of allOrders) {
+      if (!isActiveOrder(o)) continue;
+      if (getOrderDate(o) >= last30Start) {
+        for (const it of o.items || []) soldRecentlyProductIds.add(it.product_id);
+      }
+    }
+    let slowMovingSkus = 0;
+    for (const prod of activeProducts) {
+      if (!prod.active) continue;
+      let onHand = 0;
+      for (const wh of this.warehouses.values()) {
+        onHand += this.inventory.get(this.invKey(prod.id, wh.id))?.on_hand || 0;
+      }
+      if (onHand > 0 && !soldRecentlyProductIds.has(prod.id)) {
+        slowMovingSkus++;
+      }
+    }
+
+    const prevDayBs = this.generateBalanceSheetReport(this.addCalendarDays(startDate, -1));
+    const beginInvGl = prevDayBs.assets.inventory_valuation;
+    const endInvGl = bs.assets.inventory_valuation;
+    const avgInvValue = beginInvGl > 0 && endInvGl > 0 ? (beginInvGl + endInvGl) / 2 : invAtCost;
+    const periodCogs = this.roundMoney(pnl.cogs);
+    const inventoryTurnover = avgInvValue > 0 && periodCogs > 0 ? Math.round((periodCogs / avgInvValue) * 100) / 100 : null;
+
+    const warehousesSummary = Array.from(this.warehouses.values()).map((wh) => {
+      const val = this.roundMoney(whValueMap.get(wh.id) || 0);
+      return {
+        warehouse_id: wh.id,
+        name: wh.name,
+        value_at_cost: val,
+        pct: sharePct(val, invAtCost),
+      };
+    });
+
+    // 10. Cash Position & Working Capital Efficiency
+    const cashInTills = this.roundMoney(bs.assets.cash_in_hand);
+    const bankBalance = this.roundMoney(bs.assets.bank_deposits);
+    const mfsBalance = this.roundMoney(bs.assets.mfs_wallets);
+    const totalCashEquivalents = this.roundMoney(cashInTills + bankBalance + mfsBalance);
+
+    const dioDays = periodCogs > 0 && avgInvValue > 0 ? Math.round((avgInvValue / periodCogs) * dayCount) : null;
+    const dsoDays =
+      pnl.revenue.net_revenue > 0 ? Math.round((custTotalDue / pnl.revenue.net_revenue) * dayCount) : null;
+    const dpoDays =
+      purchasesReceivedPeriod > 0 ? Math.round((suppTotalPayable / purchasesReceivedPeriod) * dayCount) : null;
+    const cccDays =
+      dioDays !== null && dsoDays !== null && dpoDays !== null ? dioDays + dsoDays - dpoDays : null;
+
+    // 11. Owner Action Center Exceptions (100% live counts)
+    const actionCenter: OwnerDashboardOverviewResponse['action_center'] = [];
+
+    if (custOverdueAmount > 0.005 || custUnscheduledCount > 0) {
+      actionCenter.push({
+        id: 'act_cust_ar',
+        severity: custOverdueAmount > 0.005 ? 'red' : 'amber',
+        title: custOverdueAmount > 0.005 ? 'Customer credit overdue' : 'Unscheduled customer credit due',
+        description:
+          custOverdueAmount > 0.005
+            ? `${custOverdueAccounts} customer account(s) have overdue direct balances requiring collection follow-up.`
+            : `${custUnscheduledCount} open direct invoice(s) have balances due without contractual due dates.`,
+        meta: `৳${Math.round(custOverdueAmount > 0 ? custOverdueAmount : custTotalDue).toLocaleString()} · Open customer receivables`,
+        route: '/accounting/receive-pay',
+      });
+    }
+
+    if (suppOverdueAmount > 0.005 || suppDueWithin7Days > 0.005 || suppUnscheduledCount > 0) {
+      actionCenter.push({
+        id: 'act_supp_ap',
+        severity: suppOverdueAmount > 0.005 ? 'red' : 'amber',
+        title: suppOverdueAmount > 0.005 ? 'Supplier invoices overdue' : 'Supplier payments planning',
+        description:
+          suppOverdueAmount > 0.005
+            ? `Supplier invoices totalling ৳${Math.round(suppOverdueAmount).toLocaleString()} are past due.`
+            : `৳${Math.round(suppTotalPayable).toLocaleString()} in received supplier trade payables require due-date scheduling or settlement.`,
+        meta: `৳${Math.round(suppTotalPayable).toLocaleString()} · Open supplier payables`,
+        route: '/accounting/receive-pay',
+      });
+    }
+
+    if (Math.abs(unmatchedSettlementVariance) > 0.01 || unconfirmedChargeCount > 0) {
+      actionCenter.push({
+        id: 'act_courier_var',
+        severity: Math.abs(unmatchedSettlementVariance) > 0.01 ? 'red' : 'amber',
+        title:
+          Math.abs(unmatchedSettlementVariance) > 0.01
+            ? 'Courier settlement mismatch'
+            : 'Courier charges awaiting confirmation',
+        description:
+          Math.abs(unmatchedSettlementVariance) > 0.01
+            ? `Posted payouts differ from expected net settlement by ৳${Math.round(Math.abs(unmatchedSettlementVariance)).toLocaleString()}. Investigate reconciliation.`
+            : `${unconfirmedChargeCount} parcel(s) still carry estimated charges only and await confirmed courier invoices.`,
+        meta:
+          Math.abs(unmatchedSettlementVariance) > 0.01
+            ? `৳${Math.round(Math.abs(unmatchedSettlementVariance)).toLocaleString()} · Investigate reconciliation`
+            : `${unconfirmedChargeCount} parcels · Financial Reconciliation`,
+        route: '/accounting/reconciliation',
+      });
+    }
+
+    if (hasAnyCreditLimit && creditLimitBreachesCount > 0) {
+      actionCenter.push({
+        id: 'act_credit_limit',
+        severity: 'amber',
+        title: 'Credit limit exceeded',
+        description: `${creditLimitBreachesCount} customer account(s) are above their configured credit limits.`,
+        meta: 'Review credit exposure',
+        route: '/customers',
+      });
+    }
+
+    if (lowStockCount + outOfStockCount > 0) {
+      actionCenter.push({
+        id: 'act_low_stock',
+        severity: outOfStockCount > 0 ? 'red' : 'blue',
+        title: 'Critical stock replenishment',
+        description: `${outOfStockCount} out-of-stock and ${lowStockCount} low-stock active SKUs need replenishment across warehouses.`,
+        meta: 'Open stock report & planning',
+        route: '/inventory/stock-report',
+      });
+    }
+
+    if (openPoCount > 0) {
+      actionCenter.push({
+        id: 'act_open_po',
+        severity: 'amber',
+        title: 'Purchase orders awaiting receipt',
+        description: `${openPoCount} purchase order(s) remain ordered or partially received (৳${Math.round(openPoValue).toLocaleString()} remaining).`,
+        meta: 'Check supplier delivery status',
+        route: '/purchasing/orders',
+      });
+    }
+
+    const closingWithVariance = Array.from(this.cashierDailyClosings.values()).find(
+      (c) => c.status !== 'open' && Math.abs(Number(c.cash_variance || 0)) > 0.01
+    );
+    if (closingWithVariance) {
+      actionCenter.push({
+        id: 'act_cash_variance',
+        severity: 'red',
+        title: 'Cash counter closing variance',
+        description: `Closing ${closingWithVariance.business_date} by ${closingWithVariance.cashier_name} recorded a till count difference.`,
+        meta: `৳${Math.round(Math.abs(closingWithVariance.cash_variance)).toLocaleString()} · Review daily closing`,
+        route: '/accounting/daily-cash',
+      });
+    }
+
+    const pendingApprovals = Array.from(this.approvalRequests.values()).filter((a) => a.status === 'pending');
+    if (pendingApprovals.length > 0) {
+      const totalImpact = pendingApprovals.reduce((s, a) => s + Number(a.impact_amount || 0), 0);
+      actionCenter.push({
+        id: 'act_approvals',
+        severity: 'blue',
+        title: 'Pending owner sign-off requests',
+        description: `${pendingApprovals.length} approval request(s) awaiting review (discounts, cancellations, write-offs).`,
+        meta: `৳${Math.round(totalImpact).toLocaleString()} impact · Audit & approvals`,
+        route: '/audit-log',
+      });
+    }
+
+    // 12. Data Foundations & Accounting Audit Readiness
+    const dataFoundations: OwnerDashboardOverviewResponse['data_foundations'] = [
+      {
+        id: 'df_seg',
+        label: 'Sales segmentation',
+        detail: 'order.sale_type reliably classifies every sale into Retail vs Wholesale.',
+        status: 'verified',
+        badge: 'Existing field',
+      },
+      {
+        id: 'df_chan',
+        label: 'Sales channel discipline',
+        detail:
+          excludedLegacyOrdersCount > 0
+            ? `Owner Dashboard strictly displays Walk-in / POS and Messenger (${excludedLegacyOrdersCount} legacy non-standard record(s) excluded from channel chart).`
+            : 'Active sales channels match Walk-in / POS and Messenger only.',
+        status: excludedLegacyOrdersCount > 0 ? 'warning' : 'verified',
+        badge: excludedLegacyOrdersCount > 0 ? 'Legacy records' : 'Existing field',
+      },
+      {
+        id: 'df_ar_sep',
+        label: 'Customer credit A/R separation',
+        detail:
+          'Direct Customer Trade A/R (non-courier invoices) is separated from Steadfast Courier COD clearing (1100 vs 1110).',
+        status: 'verified',
+        badge: 'Subledger separated',
+      },
+      {
+        id: 'df_ar_terms',
+        label: 'Customer credit terms & aging',
+        detail:
+          !hasAnyInvoiceDueDate || !hasAnyCreditLimit
+            ? 'Order lacks a contractual credit due_date snapshot and Customer lacks credit_limit / payment_terms. Missing fields are flagged as unscheduled rather than guessed.'
+            : 'Customer credit limits and invoice due dates are active.',
+        status: !hasAnyInvoiceDueDate || !hasAnyCreditLimit ? 'warning' : 'verified',
+        badge: !hasAnyInvoiceDueDate || !hasAnyCreditLimit ? 'Model extension' : 'Configured',
+      },
+      {
+        id: 'df_ap_terms',
+        label: 'Supplier A/P aging & advances',
+        detail:
+          !hasAnySupplierInvoiceDueDate
+            ? `Supplier advances (৳${Math.round(suppAdvancesTotal).toLocaleString()}) and unreceived POs are excluded from Trade A/P, but POs do not yet carry supplier invoice_due_date.`
+            : 'Supplier invoice due dates and advances separation active.',
+        status: !hasAnySupplierInvoiceDueDate ? 'warning' : 'verified',
+        badge: !hasAnySupplierInvoiceDueDate ? 'Model extension' : 'Configured',
+      },
+      {
+        id: 'df_inv_turn',
+        label: 'Inventory turnover & GL check',
+        detail:
+          inventoryTurnover !== null
+            ? `Computed from period journal COGS (৳${Math.round(periodCogs).toLocaleString()}) ÷ average inventory value (${inventoryTurnover}×).`
+            : 'Formula wired to period journal COGS ÷ average inventory value; awaiting COGS activity in the selected window.',
+        status: inventoryTurnover !== null ? 'verified' : 'info',
+        badge: 'Formula wired',
+      },
+      {
+        id: 'df_tb_bs',
+        label: 'Trial balance & balance sheet integrity',
+        detail:
+          tb.is_balanced && bs.is_balanced
+            ? `Trial Balance (Dr = Cr: ৳${Math.round(tb.total_debit).toLocaleString()}) and Balance Sheet balance within ৳0.01.`
+            : `Out-of-balance variance detected (TB diff: ৳${tb.difference}, BS diff: ৳${bs.difference}).`,
+        status: tb.is_balanced && bs.is_balanced ? 'verified' : 'critical',
+        badge: tb.is_balanced && bs.is_balanced ? 'Balanced' : 'Audit variance',
+      },
+    ];
+
+    return {
+      period: {
+        preset,
+        label: periodLabel,
+        start_date: startDate,
+        end_date: endDate,
+        prev_start_date: prevStartDate,
+        prev_end_date: prevEndDate,
+        comparison_label: comparisonLabel,
+        day_count: dayCount,
+        earliest_record_date: earliestRecordDate,
+        as_of_date: today,
+        generated_at: new Date().toISOString(),
+      },
+      executive: {
+        net_sales: this.roundMoney(pnl.revenue.net_revenue),
+        prev_net_sales: this.roundMoney(prevPnl.revenue.net_revenue),
+        net_sales_delta_pct: pctDelta(pnl.revenue.net_revenue, prevPnl.revenue.net_revenue),
+        gross_profit: this.roundMoney(pnl.gross_profit),
+        prev_gross_profit: this.roundMoney(prevPnl.gross_profit),
+        gross_margin_pct: Math.round(pnl.gross_margin_percent * 10) / 10,
+        operating_profit: this.roundMoney(pnl.net_operating_profit),
+        operating_margin_pct: Math.round(pnl.net_margin_percent * 10) / 10,
+        operating_expenses_total: this.roundMoney(pnl.operating_expenses.total_operating_expenses),
+        cogs: periodCogs,
+        order_booked_sales: orderBookedSales,
+        cash_and_equivalents: totalCashEquivalents,
+        customer_receivables_total: custTotalDue,
+        customer_receivables_overdue: custOverdueAmount,
+        customer_receivables_unscheduled_count: custUnscheduledCount,
+        supplier_payables_total: suppTotalPayable,
+        supplier_payables_due_soon: suppDueWithin7Days,
+        supplier_advances_total: suppAdvancesTotal,
+        inventory_at_cost: invAtCost,
+        warehouses_count: this.warehouses.size,
+        orders_count: periodOrders.length,
+        prev_orders_count: prevPeriodOrders.length,
+        orders_delta_pct: pctDelta(periodOrders.length, prevPeriodOrders.length),
+        accounting_basis_note:
+          Math.abs(orderBookedSales - pnl.revenue.net_revenue) > 1
+            ? `Accrual GL net revenue is ৳${Math.round(pnl.revenue.net_revenue).toLocaleString()} vs ৳${Math.round(orderBookedSales).toLocaleString()} total non-cancelled orders in period.`
+            : 'Accrual GL revenue matches period order activity.',
+      },
+      sales_performance: {
+        trend,
+        segment_mix: {
+          net_sales: this.roundMoney(totalSegmentSales),
+          retail_sales: this.roundMoney(retailSales),
+          retail_pct: retailPct,
+          wholesale_sales: this.roundMoney(wholesaleSales),
+          wholesale_pct: wholesalePct,
+        },
+        channel_mix: {
+          total_orders: channelTotalOrders,
+          walk_in_orders: walkInOrdersCount,
+          walk_in_pct: walkInPct,
+          messenger_orders: messengerOrdersCount,
+          messenger_pct: messengerPct,
+          excluded_legacy_orders_count: excludedLegacyOrdersCount,
+        },
+        payment_method_mix: {
+          total_received: totalPayReceived,
+          cash: this.roundMoney(payCash),
+          cash_pct: sharePct(payCash, totalPayReceived),
+          bkash: this.roundMoney(payBkash),
+          bkash_pct: sharePct(payBkash, totalPayReceived),
+          bank: this.roundMoney(payBank),
+          bank_pct: sharePct(payBank, totalPayReceived),
+          nagad: this.roundMoney(payNagad),
+          nagad_pct: sharePct(payNagad, totalPayReceived),
+          other: this.roundMoney(payOther),
+          other_pct: sharePct(payOther, totalPayReceived),
+        },
+        channel_segment_matrix: {
+          walk_in: {
+            retail: this.roundMoney(walkInRetail),
+            wholesale: this.roundMoney(walkInWholesale),
+            total: walkInTotal,
+            wholesale_share_pct: sharePct(walkInWholesale, walkInTotal),
+          },
+          messenger: {
+            retail: this.roundMoney(messengerRetail),
+            wholesale: this.roundMoney(messengerWholesale),
+            total: messengerTotal,
+            wholesale_share_pct: sharePct(messengerWholesale, messengerTotal),
+          },
+          total: {
+            retail: this.roundMoney(walkInRetail + messengerRetail),
+            wholesale: this.roundMoney(walkInWholesale + messengerWholesale),
+            total: matrixTotal,
+            wholesale_share_pct: sharePct(walkInWholesale + messengerWholesale, matrixTotal),
+          },
+        },
+      },
+      wholesale: {
+        net_sales: this.roundMoney(wholesaleSales),
+        share_of_sales_pct: wholesalePct,
+        gross_profit: wholesaleGrossProfit,
+        gross_margin_pct: sharePct(wholesaleGrossProfit, wholesaleSales),
+        active_customers: wholesaleCustomerMap.size,
+        orders_count: wholesaleOrdersCount,
+        avg_order_value: wholesaleOrdersCount > 0 ? this.roundMoney(wholesaleSales / wholesaleOrdersCount) : 0,
+        trend_buckets: trend.map((t) => ({
+          label: t.label,
+          retail_sales: t.retail_sales,
+          wholesale_sales: t.wholesale_sales,
+        })),
+        customer_concentration: {
+          active_accounts: wholesaleCustomerMap.size,
+          total_wholesale_sales: this.roundMoney(wholesaleSales),
+          top_accounts: topWholesaleAccounts,
+          others_sales: othersWholesaleSales,
+          others_pct: sharePct(othersWholesaleSales, wholesaleSales),
+        },
+      },
+      customer_credit: {
+        total_due: custTotalDue,
+        wholesale_due: custWholesaleDue,
+        wholesale_share_pct: sharePct(custWholesaleDue, custTotalDue),
+        retail_due: custRetailDue,
+        retail_share_pct: sharePct(custRetailDue, custTotalDue),
+        overdue_amount: custOverdueAmount,
+        overdue_accounts_count: custOverdueAccounts,
+        high_priority_count: custHighPriorityCount,
+        unscheduled_amount: custUnscheduledAmount,
+        unscheduled_invoices_count: custUnscheduledCount,
+        has_due_dates_configured: hasAnyInvoiceDueDate,
+        has_credit_limits_configured: hasAnyCreditLimit,
+        missing_prerequisites: arMissingPrerequisites,
+        aging: {
+          current_not_due: arCurrent,
+          overdue_1_30: ar1_30,
+          overdue_31_60: ar31_60,
+          overdue_over_60: arOver60,
+          unscheduled_no_due_date: custUnscheduledAmount,
+        },
+        collection_queue: collectionQueueRaw.slice(0, 6),
+        credit_limit_breaches_count: hasAnyCreditLimit ? creditLimitBreachesCount : null,
+        collections_due_this_week: hasAnyInvoiceDueDate ? collectionsDueThisWeek : null,
+      },
+      purchasing_payables: {
+        purchases_received_period: purchasesReceivedPeriod,
+        credit_purchases_period: creditPurchasesPeriod,
+        credit_purchases_pct: sharePct(creditPurchasesPeriod, purchasesReceivedPeriod),
+        supplier_payments_period: supplierPaymentsPeriod,
+        total_payable: suppTotalPayable,
+        due_within_7_days: suppDueWithin7Days,
+        due_within_30_days: suppDueWithin30Days,
+        overdue_amount: suppOverdueAmount,
+        unscheduled_amount: suppUnscheduledAmount,
+        unscheduled_count: suppUnscheduledCount,
+        supplier_advances_total: suppAdvancesTotal,
+        open_purchase_orders_count: openPoCount,
+        open_purchase_orders_value: openPoValue,
+        invoices_awaiting_approval_count: null,
+        has_invoice_due_dates: hasAnySupplierInvoiceDueDate,
+        missing_prerequisites: apMissingPrerequisites,
+        aging: {
+          not_yet_due: apNotYetDue,
+          overdue_1_30: ap1_30,
+          overdue_31_60: ap31_60,
+          overdue_over_60: apOver60,
+          unscheduled_no_due_date: suppUnscheduledAmount,
+        },
+        attention_rows: supplierAttentionRows.slice(0, 6),
+      },
+      cash_working_capital: {
+        cash: {
+          total: totalCashEquivalents,
+          cash_in_tills: cashInTills,
+          bank: bankBalance,
+          bkash_nagad: mfsBalance,
+        },
+        customer_receivables: {
+          total: custTotalDue,
+          wholesale: custWholesaleDue,
+          retail: custRetailDue,
+          overdue: custOverdueAmount,
+        },
+        courier_clearing: {
+          net_receivable_expected: remainingPayoutDue,
+          gross_cod_awaiting_settlement: grossCodAwaiting,
+          expected_deductions: awaitingConfirmedDeductions,
+          unmatched_variance: unmatchedSettlementVariance,
+        },
+        supplier_obligations: {
+          total: suppTotalPayable,
+          due_within_7_days: suppDueWithin7Days,
+          due_within_30_days: suppDueWithin30Days,
+          overdue: suppOverdueAmount,
+          supplier_advances_prepaid: suppAdvancesTotal,
+          other_tracked_liabilities: this.roundMoney(Math.max(0, bs.liabilities.accrued_expenses)),
+        },
+        efficiency: {
+          dso_days: dsoDays,
+          dpo_days: dpoDays,
+          dio_days: dioDays,
+          ccc_days: cccDays,
+          dso_note: hasAnyInvoiceDueDate
+            ? 'Direct A/R ÷ period net sales × days'
+            : 'Direct A/R vs period sales (invoice due dates missing)',
+          dpo_note: hasAnySupplierInvoiceDueDate
+            ? 'Trade A/P ÷ period receipts × days'
+            : 'Trade A/P vs period receipts (invoice due dates missing)',
+          dio_note:
+            dioDays !== null
+              ? 'Average inventory ÷ period COGS × days'
+              : 'Requires COGS activity in period',
+          ccc_note:
+            cccDays !== null && dioDays !== null && dsoDays !== null && dpoDays !== null
+              ? `${dioDays} + ${dsoDays} − ${dpoDays}`
+              : 'Requires DIO, DSO, and DPO inputs',
+        },
+      },
+      inventory_health: {
+        total_skus: activeProducts.length,
+        healthy_count: healthyCount,
+        low_stock_count: lowStockCount,
+        out_of_stock_count: outOfStockCount,
+        inactive_count: inactiveCount,
+        inventory_at_cost: invAtCost,
+        reserved_at_cost: reservedAtCost,
+        available_at_cost: availableAtCost,
+        slow_moving_skus: slowMovingSkus,
+        inventory_turnover: inventoryTurnover,
+        period_cogs: periodCogs,
+        warehouses: warehousesSummary,
+      },
+      courier_control: {
+        providers_supported: providersSupported,
+        active_provider_label: providersSupported.join(', '),
+        total_bookings: activeBookings.length,
+        unconfirmed_charge_count: unconfirmedChargeCount,
+        mismatch_count: mismatchCount,
+        pending_payout_count: pendingPayoutCount,
+        matched_count: matchedCount,
+        status_mix: {
+          total_expected_cod: totalGrossCod,
+          matched_amount: matchedCodAmount,
+          matched_pct: sharePct(matchedCodAmount, totalGrossCod),
+          pending_payout_amount: pendingPayoutCodAmount,
+          pending_payout_pct: sharePct(pendingPayoutCodAmount, totalGrossCod),
+          mismatch_amount: mismatchCodAmount,
+          mismatch_pct: sharePct(mismatchCodAmount, totalGrossCod),
+          unconfirmed_charge_amount: unconfirmedChargeCodAmount,
+          unconfirmed_charge_pct: sharePct(unconfirmedChargeCodAmount, totalGrossCod),
+        },
+        gross_cod_awaiting_settlement: grossCodAwaiting,
+        confirmed_delivery_charges: confirmedDeliveryCharges,
+        cod_service_fees: codServiceFees,
+        vat_tax_and_adjustments: vatTaxAndAdjustments,
+        expected_net_payout: expectedNetPayout,
+        actual_payout_received: actualPayoutReceived,
+        remaining_payout_due: remainingPayoutDue,
+        unmatched_settlement_variance: unmatchedSettlementVariance,
+        customer_shipping_fees: customerShippingFees,
+      },
+      action_center: actionCenter,
+      data_foundations: dataFoundations,
+    };
+  }
 }
 
 export const db = new MirageDB();
@@ -17720,39 +19456,49 @@ export function resolveStockMovementEntity(m: StockMovement, database: MirageDB)
   customer_name: string | null;
   supplier_name: string | null;
   party_name: string | null;
+  party_type: 'customer' | 'supplier' | 'warehouse' | 'staff' | null;
+  reference_number: string;
 } {
   const reason = m.movement_reason;
+  const rawRef = m.reference_id ? String(m.reference_id).trim() : '';
   let customer_name: string | null = null;
   let supplier_name: string | null = null;
+  let warehouse_party: string | null = null;
+  let party_type: 'customer' | 'supplier' | 'warehouse' | 'staff' | null = null;
+  let reference_number = rawRef || m.id;
 
-  if (reason === 'SALE' || reason === 'RETURN' || reason === 'RETURN_RESTOCK') {
-    if (m.reference_id) {
-      const ref = String(m.reference_id).trim();
-      const order = database.orders.get(ref) || Array.from(database.orders.values()).find(o => o.invoice_number === ref || o.id === ref);
+  if (reason === 'SALE' || reason === 'RETURN' || reason === 'RETURN_RESTOCK' || reason === 'ADJUSTMENT') {
+    if (rawRef) {
+      const order = database.orders.get(rawRef) || Array.from(database.orders.values()).find(o => o.invoice_number === rawRef || o.id === rawRef);
       if (order) {
         customer_name = order.customer_name || null;
+        reference_number = order.invoice_number || rawRef;
       } else {
-        const custReturn = database.customerReturns?.get(ref) || Array.from(database.customerReturns?.values() || []).find(r => r.return_number === ref || r.id === ref);
+        const custReturn = database.customerReturns?.get(rawRef) || Array.from(database.customerReturns?.values() || []).find(r => r.return_number === rawRef || r.id === rawRef);
         if (custReturn) {
           customer_name = custReturn.customer_name || null;
+          reference_number = custReturn.return_number || rawRef;
         }
       }
     }
-  } else if (reason === 'PURCHASE' || reason === 'PO_RECEIVING' || reason === 'PURCHASE_RETURN') {
-    if (m.reference_id) {
-      const ref = String(m.reference_id).trim();
-      const po = database.purchaseOrders?.get(ref) || Array.from(database.purchaseOrders?.values() || []).find(p => p.po_number === ref || p.id === ref);
+  }
+
+  if (reason === 'PURCHASE' || reason === 'PO_RECEIVING' || reason === 'PURCHASE_RETURN') {
+    if (rawRef) {
+      const po = database.purchaseOrders?.get(rawRef) || Array.from(database.purchaseOrders?.values() || []).find(p => p.po_number === rawRef || p.id === rawRef);
       if (po) {
         supplier_name = po.supplier_name || null;
+        reference_number = po.po_number || rawRef;
       }
       if (!supplier_name) {
-        const pr = database.purchaseReturns?.get(ref) || Array.from(database.purchaseReturns?.values() || []).find(r => r.return_number === ref || r.id === ref);
+        const pr = database.purchaseReturns?.get(rawRef) || Array.from(database.purchaseReturns?.values() || []).find(r => r.return_number === rawRef || r.id === rawRef);
         if (pr) {
           supplier_name = pr.supplier_name || null;
+          reference_number = pr.return_number || rawRef;
         }
       }
       if (!supplier_name) {
-        const supp = database.suppliers?.get(ref) || Array.from(database.suppliers?.values() || []).find(s => s.name === ref || s.id === ref);
+        const supp = database.suppliers?.get(rawRef) || Array.from(database.suppliers?.values() || []).find(s => s.name === rawRef || s.id === rawRef);
         if (supp) {
           supplier_name = supp.name || null;
         }
@@ -17771,10 +19517,31 @@ export function resolveStockMovementEntity(m: StockMovement, database: MirageDB)
     }
   }
 
+  if (reason === 'TRANSFER') {
+    if (m.notes) {
+      const fromMatch = m.notes.match(/from\s+(.+?)\s+to\s+([^\n(]+)/i);
+      if (fromMatch) {
+        warehouse_party = m.quantity_delta >= 0 ? fromMatch[1].trim() : fromMatch[2].trim();
+      }
+    }
+  }
+
+  if (customer_name) {
+    party_type = 'customer';
+  } else if (supplier_name) {
+    party_type = 'supplier';
+  } else if (warehouse_party) {
+    party_type = 'warehouse';
+  } else if (m.created_by_name) {
+    party_type = 'staff';
+  }
+
   return {
     customer_name,
     supplier_name,
-    party_name: customer_name || supplier_name || null,
+    party_name: customer_name || supplier_name || warehouse_party || m.created_by_name || null,
+    party_type,
+    reference_number,
   };
 }
 

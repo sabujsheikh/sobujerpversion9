@@ -4,7 +4,6 @@ import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/fetchAuth';
 import { StockReportItem, StockReportSummary, StockReportResponse } from '../../types';
-import { ProductStockHistoryView } from './ProductStockHistoryView';
 import {
   Search,
   RefreshCw,
@@ -252,6 +251,21 @@ export const StockReportView: React.FC = () => {
         title="Stock Report"
         actions={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedRowId) {
+                  handleOpenHistory(selectedRowId);
+                } else {
+                  setActivePath('/inventory/stock-history');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shadow-xs"
+              title="Open Product Stock History ledger"
+            >
+              <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Stock History
+            </button>
             <button
               onClick={handleExportCsv}
               disabled={loading || products.length === 0}
@@ -584,12 +598,15 @@ export const StockReportView: React.FC = () => {
                 >
                   Adjusted
                 </th>
+                <th className="py-3 px-3 text-center whitespace-nowrap">
+                  History
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {loading ? (
                 <tr>
-                  <td colSpan={14} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={15} className="py-12 text-center text-[var(--text-muted)]">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RefreshCw className="w-6 h-6 animate-spin text-[var(--accent)]" />
                       <span>Loading stock report...</span>
@@ -598,7 +615,7 @@ export const StockReportView: React.FC = () => {
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={15} className="py-12 text-center text-[var(--text-muted)]">
                     No products matching your search and filter criteria.
                   </td>
                 </tr>
@@ -611,12 +628,13 @@ export const StockReportView: React.FC = () => {
                   return (
                     <tr
                       key={item.id}
-                      onClick={() => setSelectedRowId(item.id)}
-                      onDoubleClick={() => handleOpenHistory(item.id)}
-                      title="Click to select • Double-click row to view stock history"
+                      onClick={() => handleOpenHistory(item.id)}
+                      title="Click row to open full Product Stock History"
                       className={`transition-colors group cursor-pointer ${
                         isSelected
                           ? 'bg-[var(--accent)]/10 ring-1 ring-inset ring-[var(--accent)]'
+                          : isOutOfStock
+                          ? 'odd:bg-rose-500/[0.06] even:bg-rose-500/[0.09] hover:bg-rose-500/[0.15]'
                           : isLowStock
                           ? 'odd:bg-amber-500/[0.04] even:bg-amber-500/[0.08] hover:bg-amber-500/[0.12]'
                           : 'odd:bg-[var(--card)] even:bg-[var(--surface-sunken)]/50 hover:bg-[var(--surface-hover)]'
@@ -627,6 +645,8 @@ export const StockReportView: React.FC = () => {
                         className={`sticky left-0 z-10 py-2.5 px-3 font-mono font-bold text-[var(--accent)] whitespace-nowrap border-r border-[var(--border)] shadow-xs ${
                           isSelected
                             ? 'bg-[var(--surface-hover)] font-black'
+                            : isOutOfStock
+                            ? 'bg-[var(--card)] group-odd:bg-rose-500/[0.06] group-even:bg-rose-500/[0.09] group-hover:bg-rose-500/[0.15]'
                             : isLowStock
                             ? 'bg-[var(--card)] group-odd:bg-[var(--card)] group-even:bg-amber-500/10 group-hover:bg-amber-500/15'
                             : 'bg-[var(--card)] group-odd:bg-[var(--card)] group-even:bg-[var(--surface-sunken)] group-hover:bg-[var(--surface-hover)]'
@@ -762,6 +782,22 @@ export const StockReportView: React.FC = () => {
                       {/* Total Adjusted */}
                       <td className="py-2.5 px-3 text-right font-mono text-[var(--text-secondary)] whitespace-nowrap">
                         {item.total_adjusted > 0 ? `${item.total_adjusted}` : '-'}
+                      </td>
+
+                      {/* Stock History Action */}
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenHistory(item.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                          title={`View full stock history for ${item.display_name}`}
+                        >
+                          <History className="w-3 h-3" />
+                          History
+                        </button>
                       </td>
                     </tr>
                   );

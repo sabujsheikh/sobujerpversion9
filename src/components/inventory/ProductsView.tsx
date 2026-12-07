@@ -1564,6 +1564,9 @@ const ProductDetailsModal: React.FC<{
   onClose: () => void;
   onEdit: () => void;
 }> = ({ product, batches, movements, canEdit, onClose, onEdit }) => {
+  const { setActivePath } = useApp();
+  const { can } = useAuth();
+  const canViewCost = can('view_cost_margin');
   const [tab, setTab] = useState<'overview' | 'sales' | 'batches' | 'history'>('overview');
 
   // Real stock-in events (receiving / opening balance / restock). Sales,
@@ -1996,7 +1999,23 @@ const ProductDetailsModal: React.FC<{
 
       {/* STOCK HISTORY */}
       {tab === 'history' && (
-        <div className="space-y-4">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Showing up to 50 recent movements. Open the full ledger for running balance, dates, reference numbers &amp; parties.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                setActivePath(`/inventory/stock-history?product_id=${encodeURIComponent(product.id)}`);
+              }}
+              className="erp-btn-secondary inline-flex items-center gap-1.5 shrink-0"
+            >
+              <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Open Full Stock History
+            </button>
+          </div>
           {movements.length === 0 ? (
             <div className="text-[12px] text-[var(--text-muted)]">No stock movements recorded for this product.</div>
           ) : (
@@ -2009,7 +2028,7 @@ const ProductDetailsModal: React.FC<{
                       <th className="px-3 py-2">Reason</th>
                       <th className="px-3 py-2">Warehouse</th>
                       <th className="px-3 py-2 text-right font-num">Qty</th>
-                      <th className="px-3 py-2 text-right font-num">Unit Cost</th>
+                      {canViewCost && <th className="px-3 py-2 text-right font-num">Unit Cost</th>}
                       <th className="px-3 py-2">By</th>
                     </tr>
                   </thead>
@@ -2031,7 +2050,7 @@ const ProductDetailsModal: React.FC<{
                           <td className={`px-3 py-2 text-right font-num font-semibold ${m.quantity_delta >= 0 ? 'text-[var(--status-green)]' : 'text-[var(--status-red)]'}`}>
                             {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
                           </td>
-                          <td className="px-3 py-2 text-right font-num text-[var(--text-secondary)]">&#2547;{m.unit_cost || 0}</td>
+                          {canViewCost && <td className="px-3 py-2 text-right font-num text-[var(--text-secondary)]">&#2547;{m.unit_cost || 0}</td>}
                           <td className="px-3 py-2 text-[var(--text-secondary)]">{m.created_by_name || m.created_by || '\u2014'}</td>
                         </tr>
                       ))}

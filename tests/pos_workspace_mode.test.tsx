@@ -154,7 +154,7 @@ describe('Cash Counter POS Workspace Mode (Workstation-Scoped)', () => {
     expect(localStorage.getItem(WORKSTATION_STORAGE_KEY)).toContain('cash_counter');
   });
 
-  it('keeps normal ERP sidebar and layout on Walk-in Sale for non-Cash-Counter devices (office PC / smartphone)', async () => {
+  it('activates full-screen POS Workspace Mode on Walk-in Sale for standard devices too (all users), while keeping normal ERP sidebar on Dashboard', async () => {
     // Standard device (no cash_counter config)
     localStorage.setItem('mirage_sidebar_open', 'true');
 
@@ -165,6 +165,12 @@ describe('Cash Counter POS Workspace Mode (Workstation-Scoped)', () => {
       await new Promise(resolve => setTimeout(resolve, 25));
     });
 
+    // Normal ERP sidebar on Dashboard
+    let sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
+    expect(sidebarContainer.getAttribute('data-pos-workspace-mode')).toBe('false');
+    expect(sidebarContainer.className).toContain('md:static');
+    expect(sidebarContainer.className).toContain('md:w-64');
+
     // Open Walk-in Sale via TopBar POS button
     const posBtn = container.querySelector('button[title="Open Walk-in POS"]') as HTMLButtonElement;
     expect(posBtn).toBeTruthy();
@@ -173,20 +179,21 @@ describe('Cash Counter POS Workspace Mode (Workstation-Scoped)', () => {
       posBtn.click();
     });
 
-    const sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
+    sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
     const posRoot = container.querySelector('[data-testid="walkin-pos-root"]') as HTMLElement;
     expect(sidebarContainer).toBeTruthy();
     expect(posRoot).toBeTruthy();
 
-    // Must NOT enter POS Workspace Mode on standard devices
-    expect(sidebarContainer.getAttribute('data-pos-workspace-mode')).toBe('false');
-    expect(sidebarContainer.className).toContain('md:static');
-    expect(sidebarContainer.className).toContain('md:w-64');
-    expect(posRoot.getAttribute('data-pos-workspace-mode')).toBe('false');
-    expect(posRoot.className).toContain('max-w-[1280px]');
+    // Must enter full-screen POS Workspace Mode for all users/devices
+    expect(sidebarContainer.getAttribute('data-pos-workspace-mode')).toBe('true');
+    expect(sidebarContainer.className).toContain('fixed');
+    expect(sidebarContainer.className).toContain('-translate-x-full');
+    expect(posRoot.getAttribute('data-pos-workspace-mode')).toBe('true');
+    expect(posRoot.className).toContain('w-full');
+    expect(posRoot.className).toContain('max-w-none');
   });
 
-  it('activates POS Workspace Mode exclusively on designated Cash Counter workstation with hidden sidebar, full-width POS, and overlay hamburger navigation', async () => {
+  it('activates POS Workspace Mode on Cash Counter workstation with hidden sidebar, full-width POS, and overlay hamburger navigation', async () => {
     setWorkstationConfig({ role: 'cash_counter', name: 'Main Cash Counter' });
     localStorage.setItem('mirage_sidebar_open', 'true');
 

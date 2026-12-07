@@ -176,21 +176,21 @@ export const Sidebar: React.FC = () => {
         <div
           className={`flex ${
             isPosWorkspaceMode ? '' : 'md:hidden'
-          } items-center justify-between px-3.5 py-3 border-b border-[var(--border)] shrink-0 bg-[var(--surface-sunken)]`}
+          } items-center justify-between px-3.5 py-3 border-b border-[var(--sidebar-border)] shrink-0 bg-[var(--sidebar-bg)]`}
         >
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-bold text-xs shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-[9px] border border-white/35 bg-white/5 text-[#f1c96f] flex items-center justify-center font-extrabold text-xs">
               M
             </div>
             <div>
-              <div className="font-bold text-xs tracking-tight text-[var(--text)]">Mirage Perfume</div>
-              <div className="text-[10px] text-[var(--text-secondary)]">Internal ERP</div>
+              <div className="font-bold text-xs tracking-tight text-white">MIRAGE ERP</div>
+              <div className="text-[10px] text-[#9eafc2]">Internal Workspace</div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text)] rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+            className="p-1.5 text-[#c7d3e0] hover:text-white rounded-lg hover:bg-[var(--sidebar-hover)] cursor-pointer transition-colors"
             aria-label="Close navigation menu"
           >
             <X className="w-5 h-5" />
@@ -199,7 +199,7 @@ export const Sidebar: React.FC = () => {
       )}
 
       {/* Nav List */}
-      <div className="flex-1 overflow-y-auto py-3 px-2 space-y-1 scrollbar-thin">
+      <div className="flex-1 overflow-y-auto py-3 px-2.5 space-y-1 scrollbar-thin">
         {NAV_CONFIG.map(item => {
           if (!hasAnyCap(item.requiredCapabilities)) {
             return null;
@@ -249,6 +249,13 @@ export const Sidebar: React.FC = () => {
                         ? '/accounting/ledger'
                         : visibleChildren[0]?.path || '/accounting/daily-cash';
                       setActivePath(defaultAccountingPath);
+                    } else if (
+                      item.id === 'reports' &&
+                      !wasExpanded &&
+                      !resolveNavPath(activePath.split('?')[0]).startsWith('/reports')
+                    ) {
+                      const defaultReportPath = visibleChildren[0]?.path || '/reports/daily-sales';
+                      setActivePath(defaultReportPath);
                     }
                   }}
                   aria-expanded={!collapsed ? isExpanded : undefined}
@@ -258,30 +265,30 @@ export const Sidebar: React.FC = () => {
                     collapsed ? 'justify-center p-2.5' : 'justify-between gap-2 px-3 py-2.5'
                   } rounded-lg text-sm font-medium transition-colors cursor-pointer relative ${
                     active
-                      ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-active-text)]'
-                      : 'text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)] hover:text-[var(--sidebar-text)]'
+                      ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-gold,#f0c66c)]'
+                      : 'text-[#c7d3e0] hover:bg-[var(--sidebar-hover)] hover:text-white'
                   }`}
                 >
                   <div className={`flex items-center min-w-0 ${collapsed ? 'justify-center' : 'gap-3'}`}>
-                    <span className={`shrink-0 ${active ? 'text-[var(--accent)]' : 'text-[var(--sidebar-text)]/70'}`}>
+                    <span className={`shrink-0 ${active ? 'text-[#f0c66c]' : 'text-[#91a6bc]'}`}>
                       {ICON_MAP[item.icon] || <Boxes className="w-5 h-5" />}
                     </span>
                     {!collapsed && <span className="leading-snug">{item.label}</span>}
                   </div>
 
                   {collapsed && badge !== null && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--accent)]" />
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#f0c66c]" />
                   )}
 
                   {!collapsed && (
                     <div className="flex items-center gap-1.5 shrink-0">
                       {badge !== null && (
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-[var(--accent)]/20 text-[var(--accent)]">
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-white/12 text-[#f0c66c]">
                           {badge}
                         </span>
                       )}
                       <ChevronRight
-                        className={`w-3.5 h-3.5 text-[var(--sidebar-text)]/70 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                        className={`w-3.5 h-3.5 text-[#91a6bc] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                           isExpanded ? 'rotate-90' : 'rotate-0'
                         }`}
                       />
@@ -305,25 +312,25 @@ export const Sidebar: React.FC = () => {
                     collapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2.5'
                   } rounded-lg text-sm font-medium transition-colors cursor-pointer relative ${
                     active
-                      ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] shadow-[inset_3px_0_0_var(--sidebar-active-text)] font-semibold'
-                      : 'text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)]'
+                      ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] shadow-[inset_3px_0_0_var(--sidebar-gold,#f0c66c)] font-semibold'
+                      : 'text-[#c7d3e0] hover:bg-[var(--sidebar-hover)] hover:text-white'
                   }`}
                 >
                   <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
-                    <span className={active ? 'text-[var(--accent-contrast)]' : 'text-[var(--sidebar-text)]/70'}>
+                    <span className={active ? 'text-[#f0c66c]' : 'text-[#91a6bc]'}>
                       {ICON_MAP[item.icon] || <Boxes className="w-5 h-5" />}
                     </span>
                     {!collapsed && <span>{item.label}</span>}
                   </div>
 
                   {collapsed && badge !== null && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--accent)]" />
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#f0c66c]" />
                   )}
 
                   {!collapsed && badge !== null && (
                     <span
                       className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full ${
-                        active ? 'bg-black/20 text-[var(--accent-contrast)]' : 'bg-[var(--accent)]/20 text-[var(--accent)]'
+                        active ? 'bg-white/15 text-[#f0c66c]' : 'bg-white/12 text-[#f0c66c]'
                       }`}
                     >
                       {badge}
@@ -343,7 +350,7 @@ export const Sidebar: React.FC = () => {
                   }`}
                 >
                   <div className="overflow-hidden min-h-0">
-                    <div className="mt-1 ml-4 pl-4 border-l border-[var(--border)] space-y-0.5 py-1">
+                    <div className="mt-1 ml-4 pl-4 border-l border-[var(--sidebar-border)] space-y-0.5 py-1">
                   {visibleChildren.map(child => {
 
                     if (child.children && child.children.length > 0) {
@@ -368,8 +375,8 @@ export const Sidebar: React.FC = () => {
                             }}
                             className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer flex items-center justify-between ${
                               isChildGroupActive
-                                ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-active-text)]'
-                                : 'text-[var(--sidebar-text)]/80 hover:text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)]'
+                                ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-gold,#f0c66c)]'
+                                : 'text-[#c7d3e0]/90 hover:text-white hover:bg-[var(--sidebar-hover)]'
                             }`}
                           >
                             <span className="truncate">{child.label}</span>
@@ -377,14 +384,14 @@ export const Sidebar: React.FC = () => {
                               {todaysOrdersList.length > 0 && (
                                 <span className={`text-[10px] font-bold font-num px-1.5 py-0.2 rounded-full ${
                                   isChildGroupActive
-                                    ? 'bg-black/20 text-[var(--sidebar-active-text)]'
-                                    : 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                                    ? 'bg-white/15 text-[#f0c66c]'
+                                    : 'bg-white/10 text-[#dbe5ef]'
                                 }`}>
                                   {todaysOrdersList.length}
                                 </span>
                               )}
                               <ChevronRight
-                                className={`w-3.5 h-3.5 text-[var(--sidebar-text)]/70 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                                className={`w-3.5 h-3.5 text-[#91a6bc] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                                   isSubExpanded ? 'rotate-90' : 'rotate-0'
                                 }`}
                               />
@@ -400,7 +407,7 @@ export const Sidebar: React.FC = () => {
                             }`}
                           >
                             <div className="overflow-hidden min-h-0">
-                              <div className="ml-3 pl-2.5 border-l border-[var(--border)] space-y-0.5 py-0.5">
+                              <div className="ml-3 pl-2.5 border-l border-[var(--sidebar-border)] space-y-0.5 py-0.5">
                               {child.children.map(sub => {
                                 const subActive = resolveNavPath(activePath) === resolveNavPath(sub.path);
                                 const subCount = todaySubCounts[sub.path];
@@ -417,16 +424,16 @@ export const Sidebar: React.FC = () => {
                                     aria-current={subActive ? 'page' : undefined}
                                     className={`w-full text-left px-2 py-1 rounded-md text-[10.5px] font-medium transition-colors cursor-pointer flex items-center justify-between ${
                                       subActive
-                                        ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_2.5px_0_0_var(--sidebar-active-text)]'
-                                        : 'text-[var(--sidebar-text)]/75 hover:text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)]'
+                                        ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_2.5px_0_0_var(--sidebar-gold,#f0c66c)]'
+                                        : 'text-[#c7d3e0]/80 hover:text-white hover:bg-[var(--sidebar-hover)]'
                                     }`}
                                   >
                                     <span className="truncate">{sub.label}</span>
                                     {subCount !== undefined && subCount > 0 && (
                                       <span className={`text-[10px] font-bold font-num px-1.5 py-0.2 rounded-full ${
                                         subActive
-                                          ? 'bg-black/20 text-[var(--sidebar-active-text)]'
-                                          : 'bg-[var(--surface-hover)] text-[var(--text-secondary)] border border-[var(--border)]'
+                                          ? 'bg-white/15 text-[#f0c66c]'
+                                          : 'bg-white/10 text-[#dbe5ef]'
                                       }`}>
                                         {subCount}
                                       </span>
@@ -452,30 +459,31 @@ export const Sidebar: React.FC = () => {
                           }
                         }}
                         aria-current={childActive ? 'page' : undefined}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer flex items-center justify-between ${
+                        title={child.label}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           childActive
-                            ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-active-text)]'
-                            : 'text-[var(--sidebar-text)]/80 hover:text-[var(--sidebar-text)] hover:bg-[var(--surface-hover)]'
+                            ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-gold,#f0c66c)]'
+                            : 'text-[#c7d3e0]/85 hover:text-white hover:bg-[var(--sidebar-hover)]'
                         }`}
                       >
-                        <span>{child.label}</span>
+                        <span className="truncate">{child.label}</span>
                         {child.label === 'Walk-in Sale' && (
-                          <span className="text-[9px] font-semibold px-1 py-0.2 rounded bg-[var(--accent)]/15 text-[var(--accent)]">
+                          <span className="text-[9px] font-semibold px-1 py-0.2 rounded bg-white/12 text-[#f0c66c]">
                             POS
                           </span>
                         )}
                         {child.path === '/orders/scheduled' && scheduledOrdersCount > 0 && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-amber-400/20 text-[#f0c66c] border border-amber-300/30">
                             {scheduledOrdersCount}
                           </span>
                         )}
                         {child.path === '/orders/pre-orders' && preOrdersCount > 0 && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-500/30">
+                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-purple-400/20 text-purple-200 border border-purple-300/30">
                             {preOrdersCount}
                           </span>
                         )}
                         {child.label === 'New Order' && pendingOrdersCount > 0 && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#f0c66c]" />
                         )}
                       </button>
                     );
@@ -495,7 +503,7 @@ export const Sidebar: React.FC = () => {
 
               {/* Collapsed Hover Flyout Panel for grouped items */}
               {collapsed && hoveredItem === item.id && hasChildren && (
-                <div className="absolute left-full top-0 ml-2.5 w-48 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-[var(--text)]">
+                <div className="absolute left-full top-0 ml-2.5 w-56 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-[var(--text)]">
                   <div className="px-3 py-1 text-xs font-bold text-[var(--text)] border-b border-[var(--border)] mb-1 flex items-center justify-between">
                     <span>{item.label}</span>
                     {badge !== null && (
@@ -567,13 +575,14 @@ export const Sidebar: React.FC = () => {
                           setActivePath(child.path);
                           setHoveredItem(null);
                         }}
-                        className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer flex items-center justify-between ${
+                        title={child.label}
+                        className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           isChildActive
                             ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-semibold'
                             : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
                         }`}
                       >
-                        <span>{child.label}</span>
+                        <span className="truncate">{child.label}</span>
                         {child.label === 'Walk-in Sale' && (
                           <span className="text-[9px] font-semibold px-1 py-0.2 rounded bg-[var(--accent)]/15 text-[var(--accent)]">
                             POS

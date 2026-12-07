@@ -254,6 +254,12 @@ const MainLayout: React.FC = () => {
       case '/accounting/journals':
         return <JournalView />;
       case '/reports':
+      case '/reports/daily-sales':
+      case '/reports/daily-control':
+      case '/reports/payment-accounts':
+      case '/reports/inventory-valuation':
+      case '/reports/courier-rto':
+      case '/reports/financial-summary':
         return <PrintReportsView />;
       case '/customers/profile':
         return <CustomerProfileView />;
@@ -349,7 +355,7 @@ const MainLayout: React.FC = () => {
           data-testid="sidebar-container"
           data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
           aria-hidden={isPosWorkspaceMode && !sidebarOpen ? true : undefined}
-          className={`shrink-0 transition-all duration-200 ease-in-out bg-[var(--sidebar-bg)] border-r border-[var(--border)] ${
+          className={`shrink-0 transition-all duration-200 ease-in-out bg-[var(--sidebar-bg)] border-r border-[var(--sidebar-border)] ${
             isPosWorkspaceMode
               ? sidebarOpen
                 ? 'w-72 max-w-[85vw] sm:w-64 translate-x-0 fixed top-14 bottom-0 left-0 z-50 shadow-2xl'

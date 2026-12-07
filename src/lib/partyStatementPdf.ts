@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { PartyPaymentAllocation, PartyStatementResponse } from '../types';
+import type { PartyPaymentAllocation, PartyStatementResponse, ReceivePaySummaryResponse } from '../types';
 
 function fmtAmount(value: number | null | undefined): string {
   const num = Number(value || 0);
@@ -347,4 +347,133 @@ export function generatePaymentVoucherPdf(params: {
   doc.text('Authorized Signature', pageW - margin, y + 4.5, { align: 'right' });
 
   doc.save(`Voucher-${params.voucher_number}.pdf`);
+}
+
+export function generateReceivePaySummaryPdf(
+  summary: ReceivePaySummaryResponse,
+  options?: { onlyWithDueOrAdvance?: boolean; search?: string }
+): void {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const pageW = 210;
+  const pageH = 297;
+  const margin = 14;
+  const contentW = pageW - margin * 2;
+
+  const rangeLabel =
+    summary.from_date || summary.to_date
+      ? `Period: ${summary.from_date || 'Start'} to ${summary.to_date || 'Today'}`
+      : 'Period: All Dates';
+
+  let y = drawCompanyHeader(doc, pageW, margin, 'RECEIVE / PAY SUMMARY', rangeLabel);
+
+  const netRecPay =
+    summary.totals.net_receivable_payable ??
+    summary.totals.total_customer_receivable - summary.totals.total_supplier_payable;
+
+  const kpis = [
+    { label: 'Customers owe you', value: fmtAmount(summary.totals.total_customer_receivable), color: [220, 38, 38] as const },
+    { label: 'You owe suppliers', value: fmtAmount(summary.totals.total_supplier_payable), color: [220, 38, 38] as const },
+    { label: 'Customer advance', value: fmtAmount(summary.totals.total_customer_advance), color: [22, 163, 74] as const },
+    {
+      label: 'Net (receivable - payable)',
+      value: fmtAmount(netRecPay),
+      color: netRecPay < 0 ? ([220, 38, 38] as const) : ([22, 163, 74] as const),
+    },
+  ];
+
+  const boxGap = 3;
+  const boxW = (contentW - boxGap * 3) / 4;
+  kpis.forEach((k, idx) => {
+    const bx = margin + idx * (boxW + boxGap);
+    doc.setFillColor(246, 248, 250);
+    doc.setDrawColor(225, 229, 235);
+    doc.roundedRect(bx, y, boxW, 15, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 110, 125);
+    doc.text(k.label, bx + 2.5, y + 5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(k.color[0], k.color[1], k.color[2]);
+    doc.text(k.value, bx + 2.5, y + 11.2);
+  });
+  y += 21;
+
+  const q = (options?.search || '').trim().toLowerCase();
+  const onlyActive = options?.onlyWithDueOrAdvance ?? false;
+  const filterParty = (r: { name: string; phone: string; outstanding_due: number; advance_balance: number }) => {
+    if (onlyActive && r.outstanding_due <= 0.005 && r.advance_balance <= 0.005) return false;
+    if (q && !r.name.toLowerCase().includes(q) && !(r.phone || '').toLowerCase().includes(q)) return false;
+    return true;
+  };
+
+  const custRows = summary.customers.filter(filterParty);
+  const suppRows = summary.suppliers.filter(filterParty);
+
+  const renderSection = (
+    title: string,
+    billedLabel: string,
+    rows: typeof custRows,
+    includeAdvanceCol: boolean
+  ) => {
+    if (y > pageH - 35) {
+      doc.addPage();
+      y = margin;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(30, 41, 59);
+    doc.text(`${title} (${rows.length})`, margin, y);
+    y += 4;
+
+    doc.setFillColor(22, 50, 79);
+    doc.rect(margin, y, contentW, 6.8, 'F');
+    doc.setFontSize(7);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Name', margin + 2, y + 4.5);
+    doc.text('Phone', margin + 45, y + 4.5);
+    doc.text(billedLabel, margin + 88, y + 4.5, { align: 'right' });
+    doc.text('Paid / ret.', margin + 112, y + 4.5, { align: 'right' });
+    doc.text('Due', margin + 134, y + 4.5, { align: 'right' });
+    if (includeAdvanceCol) {
+      doc.text('Advance', margin + 156, y + 4.5, { align: 'right' });
+      doc.text('0-30d', margin + contentW - 2, y + 4.5, { align: 'right' });
+    } else {
+      doc.text('0-30d', margin + 158, y + 4.5, { align: 'right' });
+      doc.text('31+d', margin + contentW - 2, y + 4.5, { align: 'right' });
+    }
+    y += 6.8;
+
+    doc.setFont('helvetica', 'normal');
+    for (const r of rows) {
+      if (y > pageH - 18) {
+        doc.addPage();
+        y = margin;
+      }
+      doc.setTextColor(30, 41, 59);
+      doc.text(r.name.slice(0, 26), margin + 2, y + 4.3);
+      doc.text((r.phone || '-').slice(0, 15), margin + 45, y + 4.3);
+      doc.text(fmtAmount(r.total_billed), margin + 88, y + 4.3, { align: 'right' });
+      doc.text(fmtAmount(r.paid_or_returned), margin + 112, y + 4.3, { align: 'right' });
+      doc.setTextColor(r.outstanding_due > 0.005 ? 220 : 30, r.outstanding_due > 0.005 ? 38 : 41, r.outstanding_due > 0.005 ? 38 : 59);
+      doc.text(fmtAmount(r.outstanding_due), margin + 134, y + 4.3, { align: 'right' });
+      doc.setTextColor(30, 41, 59);
+      if (includeAdvanceCol) {
+        doc.text(fmtAmount(r.advance_balance), margin + 156, y + 4.3, { align: 'right' });
+        doc.text(fmtAmount(r.age_0_30 || 0), margin + contentW - 2, y + 4.3, { align: 'right' });
+      } else {
+        doc.text(fmtAmount(r.age_0_30 || 0), margin + 158, y + 4.3, { align: 'right' });
+        doc.text(fmtAmount((r.age_31_60 || 0) + (r.age_60_plus || 0)), margin + contentW - 2, y + 4.3, { align: 'right' });
+      }
+      doc.setDrawColor(235, 238, 242);
+      doc.line(margin, y + 6, pageW - margin, y + 6);
+      y += 6;
+    }
+    y += 7;
+  };
+
+  renderSection('Customers', 'Sales', custRows, true);
+  renderSection('Suppliers', 'Purchases', suppRows, false);
+
+  doc.save(`Receive-Pay-Summary-${new Date().toISOString().slice(0, 10)}.pdf`);
 }

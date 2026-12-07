@@ -52,6 +52,8 @@ export const LEGACY_PATH_ALIASES: Record<string, string> = {
   '/hr/recruitment': '/staff',
   '/hr/performance': '/staff',
   '/hr/offboarding': '/staff',
+  '/reports': '/reports/daily-sales',
+  '/reports/stock': '/inventory/stock-report',
 };
 
 export const PAGE_TITLE_OVERRIDES: Record<string, string> = {
@@ -99,6 +101,15 @@ export const PAGE_TITLE_OVERRIDES: Record<string, string> = {
   '/orders/today/walk-in': 'Walk-in Sales',
   '/orders/today/instant': 'Instant Delivery',
   '/orders/today/dropship': 'Dropship Fulfillment',
+  '/reports': 'Daily Sales & Profit Summary',
+  '/reports/daily-sales': 'Daily Sales & Profit Summary',
+  '/reports/daily-control': 'Daily Business Control Matrix',
+  '/reports/payment-accounts': 'Payment Accounts Audit',
+  '/reports/inventory-valuation': 'Inventory Valuation & Reorder Sheet',
+  '/reports/courier-rto': 'Steadfast Courier & RTO Audit',
+  '/reports/financial-summary': 'Executive P&L & Balance Sheet',
+  '/reports/stock-history': 'Product Stock History',
+  '/inventory/stock-history': 'Product Stock History',
 };
 
 export function resolveNavPath(path: string): string {
@@ -221,6 +232,7 @@ export const NAV_CONFIG: NavItem[] = [
       { label: 'Stock Report', path: '/inventory/stock-report', requiredCapabilities: ['view_inventory_reports', 'view_inventory_stock'] },
       { label: 'Locations', path: '/inventory/locations', requiredCapabilities: ['view_inventory_stock'] },
       { label: 'Stock Movements', path: '/inventory/movements', requiredCapabilities: ['view_inventory_reports', 'adjust_stock', 'transfer_stock', 'receive_stock'] },
+      { label: 'Product Stock History', path: '/inventory/stock-history', requiredCapabilities: ['view_inventory_reports', 'view_inventory_stock'] },
       { label: 'Stock Transfer', path: '/inventory/transfer', requiredCapabilities: ['transfer_stock'] },
       { label: 'Weekly Stock Check', path: '/inventory/stock-check', requiredCapabilities: ['adjust_stock'] },
       { label: 'Batches', path: '/inventory/batches', requiredCapabilities: ['view_inventory_reports', 'receive_stock', 'adjust_stock'] },
@@ -291,8 +303,22 @@ export const NAV_CONFIG: NavItem[] = [
     id: 'reports',
     label: 'Reports',
     icon: 'FileBarChart',
-    path: '/reports',
-    requiredCapabilities: ['view_reports', 'view_inventory_reports', 'view_full_accounting_pnl'],
+    requiredCapabilities: [
+      'view_reports',
+      'view_inventory_reports',
+      'view_inventory_stock',
+      'view_full_accounting_pnl',
+      'view_sales_financial_ledger',
+    ],
+    children: [
+      { label: 'Daily Sales & Profit Summary', path: '/reports/daily-sales', requiredCapabilities: ['view_reports', 'view_sales_financial_ledger', 'view_full_accounting_pnl'] },
+      { label: 'Daily Business Control Matrix', path: '/reports/daily-control', requiredCapabilities: ['view_reports', 'view_full_accounting_pnl', 'view_accounts'] },
+      { label: 'Payment Accounts Audit', path: '/reports/payment-accounts', requiredCapabilities: ['view_reports', 'view_accounts', 'view_full_accounting_pnl'] },
+      { label: 'Inventory Valuation & Reorder Sheet', path: '/reports/inventory-valuation', requiredCapabilities: ['view_reports', 'view_inventory_reports'] },
+      { label: 'Steadfast Courier & RTO Audit', path: '/reports/courier-rto', requiredCapabilities: ['view_reports', 'view_courier', 'reconcile_courier'] },
+      { label: 'Executive P&L & Balance Sheet', path: '/reports/financial-summary', requiredCapabilities: ['view_full_accounting_pnl', 'view_reports'] },
+      { label: 'Product Stock History', path: '/reports/stock-history', requiredCapabilities: ['view_reports', 'view_inventory_reports', 'view_inventory_stock'] },
+    ],
   },
   {
     id: 'users',

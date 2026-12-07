@@ -3182,6 +3182,7 @@ export interface ProductStockHistorySummary {
   stock_transfers_in: number;
   total_sold: number;
   total_stock_adjustment: number;
+  positive_adjustments?: number;
   total_purchase_return: number;
   stock_transfers_out: number;
   current_stock: number;
@@ -3198,13 +3199,16 @@ export interface ProductStockHistoryMovement {
   new_quantity: number; // running balance
   created_at: string;
   reference_id: string;
+  reference_number?: string;
   warehouse_id: string;
   warehouse_name: string;
-  unit_cost: number;
-  total_cost: number;
+  unit_cost: number | null;
+  total_cost: number | null;
   customer_name: string | null;
   supplier_name: string | null;
   party_name: string | null;
+  party_type?: 'customer' | 'supplier' | 'warehouse' | 'staff' | null;
+  actor_name?: string | null;
   notes?: string;
 }
 
@@ -3212,11 +3216,14 @@ export interface ProductStockHistoryResponse {
   product: {
     id: string;
     sku: string;
+    name?: string;
     display_name: string;
     brand: string;
+    concentration?: string;
+    size_variant?: string;
     category_name?: string;
     selling_price: number;
-    avg_cost: number;
+    avg_cost: number | null;
     current_stock: number;
   };
   warehouse_id: string;
@@ -3462,10 +3469,43 @@ export interface PartySummaryRow {
   advance_balance: number;
   net_balance: number;
   unpaid_invoices_count: number;
+  age_0_30?: number;
+  age_31_60?: number;
+  age_60_plus?: number;
   last_activity_date?: string | null;
 }
 
+export interface ReceivePayMoneyReceivedRow {
+  id: string;
+  date: string;
+  created_at: string;
+  customer_id: string;
+  customer_name: string;
+  is_anonymous?: boolean;
+  reference: string;
+  type_label: string;
+  method_account: string;
+  amount: number;
+  party_payment_id?: string;
+  order_id?: string;
+}
+
+export interface ReceivePayMoneyPaidRow {
+  id: string;
+  date: string;
+  created_at: string;
+  supplier_id: string;
+  supplier_name: string;
+  reference: string;
+  method_account: string;
+  amount: number;
+  party_payment_id?: string;
+  purchase_order_id?: string;
+}
+
 export interface ReceivePaySummaryResponse {
+  from_date?: string | null;
+  to_date?: string | null;
   totals: {
     total_customer_receivable: number;
     total_customer_advance: number;
@@ -3474,10 +3514,302 @@ export interface ReceivePaySummaryResponse {
     total_supplier_advance: number;
     suppliers_with_due_count: number;
     net_position: number;
+    net_receivable_payable?: number;
+    total_money_received?: number;
+    total_money_paid?: number;
   };
   customers: PartySummaryRow[];
   suppliers: PartySummaryRow[];
+  money_received_from_customers?: ReceivePayMoneyReceivedRow[];
+  money_paid_to_suppliers?: ReceivePayMoneyPaidRow[];
 }
+
+// --- OWNER OVERVIEW DASHBOARD V3 TYPES ---
+
+export type OwnerDashboardPreset = 'today' | '7d' | '30d' | 'mtd' | '12m' | 'custom';
+
+export interface OwnerDashboardTrendPoint {
+  label: string;
+  start_date: string;
+  end_date: string;
+  net_sales: number;
+  gross_profit: number;
+  retail_sales: number;
+  wholesale_sales: number;
+  orders_count: number;
+}
+
+export interface OwnerDashboardOverviewResponse {
+  period: {
+    preset: OwnerDashboardPreset;
+    label: string;
+    start_date: string;
+    end_date: string;
+    prev_start_date: string;
+    prev_end_date: string;
+    comparison_label: string;
+    day_count: number;
+    earliest_record_date: string | null;
+    as_of_date: string;
+    generated_at: string;
+  };
+  executive: {
+    net_sales: number;
+    prev_net_sales: number;
+    net_sales_delta_pct: number | null;
+    gross_profit: number;
+    prev_gross_profit: number;
+    gross_margin_pct: number;
+    operating_profit: number;
+    operating_margin_pct: number;
+    operating_expenses_total: number;
+    cogs: number;
+    order_booked_sales: number;
+    cash_and_equivalents: number;
+    customer_receivables_total: number;
+    customer_receivables_overdue: number;
+    customer_receivables_unscheduled_count: number;
+    supplier_payables_total: number;
+    supplier_payables_due_soon: number;
+    supplier_advances_total: number;
+    inventory_at_cost: number;
+    warehouses_count: number;
+    orders_count: number;
+    prev_orders_count: number;
+    orders_delta_pct: number | null;
+    accounting_basis_note: string;
+  };
+  sales_performance: {
+    trend: OwnerDashboardTrendPoint[];
+    segment_mix: {
+      net_sales: number;
+      retail_sales: number;
+      retail_pct: number;
+      wholesale_sales: number;
+      wholesale_pct: number;
+    };
+    channel_mix: {
+      total_orders: number;
+      walk_in_orders: number;
+      walk_in_pct: number;
+      messenger_orders: number;
+      messenger_pct: number;
+      excluded_legacy_orders_count: number;
+    };
+    payment_method_mix: {
+      total_received: number;
+      cash: number;
+      cash_pct: number;
+      bkash: number;
+      bkash_pct: number;
+      bank: number;
+      bank_pct: number;
+      nagad: number;
+      nagad_pct: number;
+      other: number;
+      other_pct: number;
+    };
+    channel_segment_matrix: {
+      walk_in: { retail: number; wholesale: number; total: number; wholesale_share_pct: number };
+      messenger: { retail: number; wholesale: number; total: number; wholesale_share_pct: number };
+      total: { retail: number; wholesale: number; total: number; wholesale_share_pct: number };
+    };
+  };
+  wholesale: {
+    net_sales: number;
+    share_of_sales_pct: number;
+    gross_profit: number;
+    gross_margin_pct: number;
+    active_customers: number;
+    orders_count: number;
+    avg_order_value: number;
+    trend_buckets: Array<{
+      label: string;
+      retail_sales: number;
+      wholesale_sales: number;
+    }>;
+    customer_concentration: {
+      active_accounts: number;
+      total_wholesale_sales: number;
+      top_accounts: Array<{
+        customer_id: string;
+        name: string;
+        sales: number;
+        pct: number;
+      }>;
+      others_sales: number;
+      others_pct: number;
+    };
+  };
+  customer_credit: {
+    total_due: number;
+    wholesale_due: number;
+    wholesale_share_pct: number;
+    retail_due: number;
+    retail_share_pct: number;
+    overdue_amount: number;
+    overdue_accounts_count: number;
+    high_priority_count: number;
+    unscheduled_amount: number;
+    unscheduled_invoices_count: number;
+    has_due_dates_configured: boolean;
+    has_credit_limits_configured: boolean;
+    missing_prerequisites: string[];
+    aging: {
+      current_not_due: number;
+      overdue_1_30: number;
+      overdue_31_60: number;
+      overdue_over_60: number;
+      unscheduled_no_due_date: number;
+    };
+    collection_queue: Array<{
+      customer_id: string;
+      name: string;
+      segment: 'wholesale' | 'retail';
+      outstanding: number;
+      overdue_days: number | null;
+      status_label: string;
+    }>;
+    credit_limit_breaches_count: number | null;
+    collections_due_this_week: number | null;
+  };
+  purchasing_payables: {
+    purchases_received_period: number;
+    credit_purchases_period: number;
+    credit_purchases_pct: number;
+    supplier_payments_period: number;
+    total_payable: number;
+    due_within_7_days: number;
+    due_within_30_days: number;
+    overdue_amount: number;
+    unscheduled_amount: number;
+    unscheduled_count: number;
+    supplier_advances_total: number;
+    open_purchase_orders_count: number;
+    open_purchase_orders_value: number;
+    invoices_awaiting_approval_count: number | null;
+    has_invoice_due_dates: boolean;
+    missing_prerequisites: string[];
+    aging: {
+      not_yet_due: number;
+      overdue_1_30: number;
+      overdue_31_60: number;
+      overdue_over_60: number;
+      unscheduled_no_due_date: number;
+    };
+    attention_rows: Array<{
+      supplier_id: string;
+      name: string;
+      terms: string;
+      due_date: string | null;
+      status_label: string;
+      is_overdue: boolean;
+      balance_due: number;
+    }>;
+  };
+  cash_working_capital: {
+    cash: {
+      total: number;
+      cash_in_tills: number;
+      bank: number;
+      bkash_nagad: number;
+    };
+    customer_receivables: {
+      total: number;
+      wholesale: number;
+      retail: number;
+      overdue: number;
+    };
+    courier_clearing: {
+      net_receivable_expected: number;
+      gross_cod_awaiting_settlement: number;
+      expected_deductions: number;
+      unmatched_variance: number;
+    };
+    supplier_obligations: {
+      total: number;
+      due_within_7_days: number;
+      due_within_30_days: number;
+      overdue: number;
+      supplier_advances_prepaid: number;
+      other_tracked_liabilities: number;
+    };
+    efficiency: {
+      dso_days: number | null;
+      dpo_days: number | null;
+      dio_days: number | null;
+      ccc_days: number | null;
+      dso_note: string;
+      dpo_note: string;
+      dio_note: string;
+      ccc_note: string;
+    };
+  };
+  inventory_health: {
+    total_skus: number;
+    healthy_count: number;
+    low_stock_count: number;
+    out_of_stock_count: number;
+    inactive_count: number;
+    inventory_at_cost: number;
+    reserved_at_cost: number;
+    available_at_cost: number;
+    slow_moving_skus: number;
+    inventory_turnover: number | null;
+    period_cogs: number;
+    warehouses: Array<{
+      warehouse_id: string;
+      name: string;
+      value_at_cost: number;
+      pct: number;
+    }>;
+  };
+  courier_control: {
+    providers_supported: string[];
+    active_provider_label: string;
+    total_bookings: number;
+    unconfirmed_charge_count: number;
+    mismatch_count: number;
+    pending_payout_count: number;
+    matched_count: number;
+    status_mix: {
+      total_expected_cod: number;
+      matched_amount: number;
+      matched_pct: number;
+      pending_payout_amount: number;
+      pending_payout_pct: number;
+      mismatch_amount: number;
+      mismatch_pct: number;
+      unconfirmed_charge_amount: number;
+      unconfirmed_charge_pct: number;
+    };
+    gross_cod_awaiting_settlement: number;
+    confirmed_delivery_charges: number;
+    cod_service_fees: number;
+    vat_tax_and_adjustments: number;
+    expected_net_payout: number;
+    actual_payout_received: number;
+    remaining_payout_due: number;
+    unmatched_settlement_variance: number;
+    customer_shipping_fees: number;
+  };
+  action_center: Array<{
+    id: string;
+    severity: 'red' | 'amber' | 'blue' | 'green';
+    title: string;
+    description: string;
+    meta: string;
+    route: string;
+  }>;
+  data_foundations: Array<{
+    id: string;
+    label: string;
+    detail: string;
+    status: 'verified' | 'warning' | 'critical' | 'info';
+    badge: string;
+  }>;
+}
+
 
 
 

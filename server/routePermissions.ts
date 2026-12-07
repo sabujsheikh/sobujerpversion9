@@ -223,6 +223,11 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'GET /api/accounting/reports/payment-accounts': { kind: 'any', capabilities: ['view_accounts', 'view_full_accounting_pnl', 'manage_accounting'], description: 'Read payment accounts summary report' },
   'GET /api/accounting/reports/daily-control': { kind: 'any', capabilities: ['view_accounts', 'view_full_accounting_pnl', 'manage_accounting'], description: 'Read daily business control report' },
   'GET /api/accounting/reports/cross-check': { kind: 'any', capabilities: ['view_accounts', 'view_full_accounting_pnl', 'manage_accounting'], description: 'Read financial cross-check report' },
+  'GET /api/dashboard/owner-overview': {
+    kind: 'any',
+    capabilities: ['view_full_accounting_pnl', 'manage_accounting', 'view_reports'],
+    description: 'Read Owner Overview executive dashboard (financials, wholesale, credit A/R, payables, courier control)',
+  },
   'GET /api/accounting/tax': { kind: 'any', capabilities: ['view_accounts', 'view_full_accounting_pnl', 'manage_accounting'], description: 'Read VAT/Tax summary' },
   'POST /api/accounting/tax/deposit': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting'], description: 'Record VAT/Tax treasury deposit' },
   'GET /api/accounting/cash-register': { kind: 'any', capabilities: ['view_accounts', 'manage_cashier_closing', 'manage_accounts'], description: 'Read cash register logs' },

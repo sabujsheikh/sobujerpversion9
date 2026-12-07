@@ -1726,11 +1726,31 @@ export function createApp() {
 
   app.get('/api/reports/stock/:product_id/history', (req, res) => {
     try {
+      const user = getAuthenticatedUser(req);
+      const canViewCost = Boolean(user && hasEffectiveCapability(user, 'view_cost_margin'));
       const history = db.getProductStockHistory(req.params.product_id, {
         warehouse_id: (req.query.warehouse_id || req.query.location) as string,
+        movement_reason: req.query.movement_reason as string,
+        date_from: req.query.date_from as string,
+        date_to: req.query.date_to as string,
+        search: req.query.search as string,
+        sort_order: req.query.sort_order === 'asc' ? 'asc' : 'desc',
         page: req.query.page ? Number(req.query.page) : undefined,
         page_size: req.query.page_size ? Number(req.query.page_size) : undefined,
       });
+
+      if (!canViewCost) {
+        history.product = {
+          ...history.product,
+          avg_cost: null,
+        };
+        history.movements = history.movements.map(m => ({
+          ...m,
+          unit_cost: null,
+          total_cost: null,
+        }));
+      }
+
       res.json(history);
     } catch (err: any) {
       res.status(404).json({ error: err.message });
@@ -4352,7 +4372,13 @@ export function createApp() {
   // Finance -> Receive / Pay Money APIs
   app.get('/api/finance/receive-pay/summary', (req, res) => {
     try {
-      res.json(db.getReceivePaySummary());
+      const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from.trim())
+        ? req.query.from.trim()
+        : undefined;
+      const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to.trim())
+        ? req.query.to.trim()
+        : undefined;
+      res.json(db.getReceivePaySummary(from, to));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -4665,6 +4691,24 @@ export function createApp() {
       res.json(report);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/dashboard/owner-overview', (req, res) => {
+    try {
+      const preset = typeof req.query.preset === 'string' ? req.query.preset : '30d';
+      const start_date = typeof req.query.start_date === 'string' ? req.query.start_date : undefined;
+      const end_date = typeof req.query.end_date === 'string' ? req.query.end_date : undefined;
+      const as_of_date = typeof req.query.as_of_date === 'string' ? req.query.as_of_date : undefined;
+      const overview = db.getOwnerDashboardOverview({
+        preset,
+        start_date,
+        end_date,
+        as_of_date,
+      });
+      res.json(overview);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Invalid dashboard period parameters' });
     }
   });
 

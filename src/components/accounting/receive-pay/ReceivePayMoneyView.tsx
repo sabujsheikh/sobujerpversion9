@@ -16,7 +16,11 @@ import {
 import { useApp } from '../../../context/AppContext';
 import { useAuth } from '../../../context/AuthContext';
 import { apiFetch, parseJsonResponse } from '../../../lib/fetchAuth';
-import { generatePartyStatementPdf, generatePaymentVoucherPdf } from '../../../lib/partyStatementPdf';
+import {
+  generatePartyStatementPdf,
+  generatePaymentVoucherPdf,
+  generateReceivePaySummaryPdf,
+} from '../../../lib/partyStatementPdf';
 import { QuickCustomerModal } from './QuickCustomerModal';
 import { ReceivePayModal } from './ReceivePayModal';
 import { TransactionDetailModal } from './TransactionDetailModal';
@@ -41,17 +45,22 @@ const fmtNum = (val: number | null | undefined): string =>
     maximumFractionDigits: 2,
   });
 
+const fmtBucket = (val: number | null | undefined): string => {
+  const num = Number(val || 0);
+  return Math.abs(num) > 0.005 ? fmtNum(num) : '-';
+};
+
 const TYPE_LABEL_CLASSES: Record<PartyTransactionKind, string> = {
   opening_balance: 'text-slate-600 dark:text-slate-300 font-medium',
   sale: 'text-blue-600 dark:text-blue-400 font-medium',
   payment_received: 'text-emerald-600 dark:text-emerald-400 font-medium',
-  advance_receipt: 'text-indigo-600 dark:text-indigo-400 font-medium',
+  advance_receipt: 'text-blue-600 dark:text-blue-400 font-medium',
   advance_applied: 'text-cyan-600 dark:text-cyan-400 font-medium',
   sales_return: 'text-amber-600 dark:text-amber-400 font-medium',
   customer_refund: 'text-rose-600 dark:text-rose-400 font-medium',
   purchase: 'text-blue-600 dark:text-blue-400 font-medium',
   payment_made: 'text-emerald-600 dark:text-emerald-400 font-medium',
-  supplier_advance: 'text-indigo-600 dark:text-indigo-400 font-medium',
+  supplier_advance: 'text-blue-600 dark:text-blue-400 font-medium',
   purchase_return: 'text-amber-600 dark:text-amber-400 font-medium',
   supplier_refund: 'text-rose-600 dark:text-rose-400 font-medium',
 };
@@ -70,9 +79,14 @@ export const ReceivePayMoneyView: React.FC = () => {
   const [partySearch, setPartySearch] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Date range filters
+  // Date range filters (Party ledger)
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+
+  // Date range & search filters (Summary tab)
+  const [summaryFromDate, setSummaryFromDate] = useState('');
+  const [summaryToDate, setSummaryToDate] = useState('');
+  const [onlyWithDueOrAdvance, setOnlyWithDueOrAdvance] = useState(true);
 
   // Transaction table filters
   const [txFilterText, setTxFilterText] = useState('');
@@ -153,10 +167,15 @@ export const ReceivePayMoneyView: React.FC = () => {
     []
   );
 
-  const loadSummary = useCallback(async () => {
+  const loadSummary = useCallback(async (from?: string, to?: string) => {
     setLoadingSummary(true);
+    setStatementError('');
     try {
-      const res = await apiFetch('/api/finance/receive-pay/summary');
+      const qs = new URLSearchParams();
+      if (from) qs.set('from', from);
+      if (to) qs.set('to', to);
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await apiFetch(`/api/finance/receive-pay/summary${queryStr}`);
       const data = await parseJsonResponse<ReceivePaySummaryResponse>(res);
       setSummaryData(data);
     } catch (err: any) {
@@ -168,18 +187,28 @@ export const ReceivePayMoneyView: React.FC = () => {
 
   useEffect(() => {
     if (activeTab === 'summary') {
-      loadSummary();
+      loadSummary(summaryFromDate, summaryToDate);
     } else if (currentPartyId) {
       loadStatement(currentPartyType, currentPartyId, fromDate, toDate);
     } else {
       setStatement(null);
     }
-  }, [activeTab, currentPartyType, currentPartyId, fromDate, toDate, loadStatement, loadSummary]);
+  }, [
+    activeTab,
+    currentPartyType,
+    currentPartyId,
+    fromDate,
+    toDate,
+    summaryFromDate,
+    summaryToDate,
+    loadStatement,
+    loadSummary,
+  ]);
 
   const handleAfterMutation = async (_record?: PartyPaymentRecord) => {
     await refreshAll();
     if (activeTab === 'summary') {
-      await loadSummary();
+      await loadSummary(summaryFromDate, summaryToDate);
     } else if (currentPartyId) {
       await loadStatement(currentPartyType, currentPartyId, fromDate, toDate);
     }
@@ -307,49 +336,111 @@ export const ReceivePayMoneyView: React.FC = () => {
   const filteredSummaryCustomers = useMemo(() => {
     if (!summaryData) return [];
     const q = summarySearch.trim().toLowerCase();
-    if (!q) return summaryData.customers;
-    return summaryData.customers.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q)
-    );
-  }, [summaryData, summarySearch]);
+    return summaryData.customers.filter((c) => {
+      if (onlyWithDueOrAdvance && c.outstanding_due <= 0.005 && c.advance_balance <= 0.005) {
+        return false;
+      }
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q) || (c.phone || '').toLowerCase().includes(q);
+    });
+  }, [summaryData, summarySearch, onlyWithDueOrAdvance]);
 
   const filteredSummarySuppliers = useMemo(() => {
     if (!summaryData) return [];
     const q = summarySearch.trim().toLowerCase();
-    if (!q) return summaryData.suppliers;
-    return summaryData.suppliers.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.phone.toLowerCase().includes(q)
+    return summaryData.suppliers.filter((s) => {
+      if (onlyWithDueOrAdvance && s.outstanding_due <= 0.005 && s.advance_balance <= 0.005) {
+        return false;
+      }
+      if (!q) return true;
+      return s.name.toLowerCase().includes(q) || (s.phone || '').toLowerCase().includes(q);
+    });
+  }, [summaryData, summarySearch, onlyWithDueOrAdvance]);
+
+  const customerSummaryTotals = useMemo(() => {
+    return filteredSummaryCustomers.reduce(
+      (acc, r) => ({
+        sales: acc.sales + r.total_billed,
+        paid: acc.paid + r.paid_or_returned,
+        due: acc.due + r.outstanding_due,
+        advance: acc.advance + r.advance_balance,
+        age0_30: acc.age0_30 + (r.age_0_30 || 0),
+        age31_60: acc.age31_60 + (r.age_31_60 || 0),
+        age60_plus: acc.age60_plus + (r.age_60_plus || 0),
+      }),
+      { sales: 0, paid: 0, due: 0, advance: 0, age0_30: 0, age31_60: 0, age60_plus: 0 }
     );
-  }, [summaryData, summarySearch]);
+  }, [filteredSummaryCustomers]);
+
+  const supplierSummaryTotals = useMemo(() => {
+    return filteredSummarySuppliers.reduce(
+      (acc, r) => ({
+        purchases: acc.purchases + r.total_billed,
+        paid: acc.paid + r.paid_or_returned,
+        due: acc.due + r.outstanding_due,
+        age0_30: acc.age0_30 + (r.age_0_30 || 0),
+        age31_60: acc.age31_60 + (r.age_31_60 || 0),
+        age60_plus: acc.age60_plus + (r.age_60_plus || 0),
+      }),
+      { purchases: 0, paid: 0, due: 0, age0_30: 0, age31_60: 0, age60_plus: 0 }
+    );
+  }, [filteredSummarySuppliers]);
+
+  const moneyReceivedRows = useMemo(
+    () => summaryData?.money_received_from_customers || [],
+    [summaryData]
+  );
+
+  const moneyPaidRows = useMemo(
+    () => summaryData?.money_paid_to_suppliers || [],
+    [summaryData]
+  );
+
+  const totalMoneyReceived = useMemo(() => {
+    if (summaryData?.totals.total_money_received !== undefined) {
+      return summaryData.totals.total_money_received;
+    }
+    return moneyReceivedRows.reduce((s, r) => s + r.amount, 0);
+  }, [summaryData, moneyReceivedRows]);
+
+  const totalMoneyPaid = useMemo(() => {
+    if (summaryData?.totals.total_money_paid !== undefined) {
+      return summaryData.totals.total_money_paid;
+    }
+    return moneyPaidRows.reduce((s, r) => s + r.amount, 0);
+  }, [summaryData, moneyPaidRows]);
+
+  const netReceivablePayable = useMemo(() => {
+    if (!summaryData) return 0;
+    return (
+      summaryData.totals.net_receivable_payable ??
+      summaryData.totals.total_customer_receivable - summaryData.totals.total_supplier_payable
+    );
+  }, [summaryData]);
 
   const selectedLabel =
     activeTab === 'supplier'
       ? selectedSupplierObj
-        ? `${selectedSupplierObj.name}${selectedSupplierObj.phone ? ` ${selectedSupplierObj.phone}` : ''}`
+        ? `${selectedSupplierObj.name}${selectedSupplierObj.phone ? ` · ${selectedSupplierObj.phone}` : ''}`
         : ''
       : selectedCustomerObj
-      ? `${selectedCustomerObj.name}${selectedCustomerObj.phone ? ` ${selectedCustomerObj.phone}` : ''}`
+      ? `${selectedCustomerObj.name}${selectedCustomerObj.phone ? ` · ${selectedCustomerObj.phone}` : ''}`
       : '';
 
   return (
-    <div className="erp-page-workspace space-y-4">
+    <div className="erp-page-workspace max-w-[1160px] mx-auto space-y-4">
       {/* Top Header & Party Controls Card */}
-      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-base sm:text-lg font-semibold text-[var(--text)]">
-              Receive / Pay Money
-            </h1>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              Direct customer receipts, supplier payments, advance balances &amp; invoice settlements
-            </p>
-          </div>
+          <h1 className="text-lg font-semibold text-[var(--text)] tracking-tight">
+            Receive / Pay Money
+          </h1>
 
-          {/* Customer | Supplier | Summary segmented switcher */}
+          {/* Customer | Supplier | Summary pill switcher */}
           <div
             role="tablist"
             aria-label="Receive Pay View Mode"
-            className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] overflow-hidden"
+            className="inline-flex items-center rounded-full border border-[#6366f1]/70 dark:border-indigo-500/60 bg-[var(--card)] overflow-hidden divide-x divide-[#6366f1]/35 dark:divide-indigo-500/35"
           >
             <button
               type="button"
@@ -362,10 +453,10 @@ export const ReceivePayMoneyView: React.FC = () => {
                 setTxTypeFilter('all');
                 setTxFilterText('');
               }}
-              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              className={`px-4 py-1.5 text-xs transition-colors cursor-pointer ${
                 activeTab === 'customer'
-                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs border-r border-[var(--border)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] border-r border-[var(--border)]'
+                  ? 'bg-[#6366f1]/10 dark:bg-indigo-500/20 text-[#4f46e5] dark:text-indigo-300 font-semibold'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] font-medium'
               }`}
             >
               Customer
@@ -381,10 +472,10 @@ export const ReceivePayMoneyView: React.FC = () => {
                 setTxTypeFilter('all');
                 setTxFilterText('');
               }}
-              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              className={`px-4 py-1.5 text-xs transition-colors cursor-pointer ${
                 activeTab === 'supplier'
-                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs border-r border-[var(--border)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] border-r border-[var(--border)]'
+                  ? 'bg-[#6366f1]/10 dark:bg-indigo-500/20 text-[#4f46e5] dark:text-indigo-300 font-semibold'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] font-medium'
               }`}
             >
               Supplier
@@ -397,10 +488,10 @@ export const ReceivePayMoneyView: React.FC = () => {
                 setActiveTab('summary');
                 setDropdownOpen(false);
               }}
-              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              className={`px-4 py-1.5 text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                 activeTab === 'summary'
-                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  ? 'bg-[#6366f1]/10 dark:bg-indigo-500/20 text-[#4f46e5] dark:text-indigo-300 font-semibold'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] font-medium'
               }`}
             >
               <LayoutList className="w-3.5 h-3.5" />
@@ -412,13 +503,13 @@ export const ReceivePayMoneyView: React.FC = () => {
         {/* Party Selector Row (Customer / Supplier tabs only) */}
         {activeTab !== 'summary' && (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-1 min-w-[260px] max-w-2xl">
+            <div className="flex items-center gap-2.5 flex-1 min-w-[260px] max-w-2xl">
               {/* Searchable Party Combobox */}
               <div ref={dropdownRef} className="relative flex-1">
                 <button
                   type="button"
                   onClick={() => setDropdownOpen((o) => !o)}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-left hover:border-[var(--accent)] focus:outline-none focus:border-[var(--accent)] transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-left hover:border-[#3b82f6] focus:outline-none focus:border-[#3b82f6] transition-colors cursor-pointer"
                 >
                   <span
                     className={`truncate ${
@@ -473,7 +564,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                               }`}
                             >
                               <div className="min-w-0 flex items-center gap-2">
-                                {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                                {isSelected && <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                                 <div className="min-w-0">
                                   <div className="text-[var(--text)] truncate">{opt.name}</div>
                                   {opt.phone && (
@@ -504,7 +595,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                   if (activeTab === 'supplier') setShowNewSupplierModal(true);
                   else setShowNewCustomerModal(true);
                 }}
-                className="px-3 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                className="px-3.5 py-2 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New
@@ -522,7 +613,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                 className={`px-4 py-2 rounded-lg text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed shrink-0 ${
                   activeTab === 'supplier'
                     ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-[#10b981] hover:bg-[#059669]'
                 }`}
               >
                 <Wallet className="w-3.5 h-3.5" />
@@ -542,192 +633,538 @@ export const ReceivePayMoneyView: React.FC = () => {
       {/* ==================== SUMMARY TAB ==================== */}
       {activeTab === 'summary' && (
         <div className="space-y-4">
-          {/* 4 Summary KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-              <div className="text-[11px] text-[var(--text-muted)]">Customer Receivables</div>
-              <div className="text-lg font-bold text-rose-600 dark:text-rose-400 font-num mt-1">
-                ৳{fmtNum(summaryData?.totals.total_customer_receivable || 0)}
+          {/* Card 1: All customers & suppliers */}
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--text)]">
+                  All customers &amp; suppliers
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Who owes you and whom you owe, in one place
+                </p>
               </div>
-              <div className="text-[10px] text-[var(--text-muted)] mt-0.5 font-num">
-                {summaryData?.totals.customers_with_due_count || 0} customers with due
+
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="block text-[10px] text-[var(--text-muted)] mb-0.5">
+                    From
+                  </label>
+                  <input
+                    type="date"
+                    aria-label="Summary from date"
+                    value={summaryFromDate}
+                    onChange={(e) => setSummaryFromDate(e.target.value)}
+                    className="erp-input py-1.5 text-xs font-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-[var(--text-muted)] mb-0.5">
+                    To
+                  </label>
+                  <input
+                    type="date"
+                    aria-label="Summary to date"
+                    value={summaryToDate}
+                    onChange={(e) => setSummaryToDate(e.target.value)}
+                    className="erp-input py-1.5 text-xs font-num"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryFromDate('');
+                    setSummaryToDate('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text)] cursor-pointer transition-colors"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  disabled={!summaryData}
+                  onClick={() =>
+                    summaryData &&
+                    generateReceivePaySummaryPdf(summaryData, {
+                      onlyWithDueOrAdvance,
+                      search: summarySearch,
+                    })
+                  }
+                  className="px-3.5 py-1.5 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
               </div>
             </div>
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-              <div className="text-[11px] text-[var(--text-muted)]">Customer Advances</div>
-              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 font-num mt-1">
-                ৳{fmtNum(summaryData?.totals.total_customer_advance || 0)}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Customers owe you</div>
+                <div className="text-lg font-bold text-rose-600 dark:text-rose-400 font-num mt-0.5">
+                  {fmtNum(summaryData?.totals.total_customer_receivable || 0)}
+                </div>
               </div>
-              <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                Unapplied customer credit
+
+              <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
+                <div className="text-[11px] text-[var(--text-muted)]">You owe suppliers</div>
+                <div className="text-lg font-bold text-rose-600 dark:text-rose-400 font-num mt-0.5">
+                  {fmtNum(summaryData?.totals.total_supplier_payable || 0)}
+                </div>
               </div>
-            </div>
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-              <div className="text-[11px] text-[var(--text-muted)]">Supplier Payables</div>
-              <div className="text-lg font-bold text-amber-600 dark:text-amber-400 font-num mt-1">
-                ৳{fmtNum(summaryData?.totals.total_supplier_payable || 0)}
+
+              <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
+                <div className="text-[11px] text-[var(--text-muted)]">Customer advance</div>
+                <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 font-num mt-0.5">
+                  {fmtNum(summaryData?.totals.total_customer_advance || 0)}
+                </div>
               </div>
-              <div className="text-[10px] text-[var(--text-muted)] mt-0.5 font-num">
-                {summaryData?.totals.suppliers_with_due_count || 0} suppliers with payable
-              </div>
-            </div>
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-              <div className="text-[11px] text-[var(--text-muted)]">Supplier Advances</div>
-              <div className="text-lg font-bold text-cyan-600 dark:text-cyan-400 font-num mt-1">
-                ৳{fmtNum(summaryData?.totals.total_supplier_advance || 0)}
-              </div>
-              <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                Prepaid supplier deposits
+
+              <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Net (receivable − payable)
+                </div>
+                <div
+                  className={`text-lg font-bold font-num mt-0.5 ${
+                    netReceivablePayable < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {fmtNum(netReceivablePayable)}
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+          {/* Card 2: Customers & Suppliers Aging Tables (Stacked Vertically) */}
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-[var(--text)]">Party Balances Overview</h2>
-              <div className="relative w-full sm:w-64">
+              <div className="relative w-full sm:w-72">
                 <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={summarySearch}
                   onChange={(e) => setSummarySearch(e.target.value)}
-                  placeholder="Search customer or supplier..."
+                  placeholder="Search name or phone..."
                   className="erp-input w-full pl-8 py-1.5 text-xs"
                 />
               </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlyWithDueOrAdvance}
+                  onChange={(e) => setOnlyWithDueOrAdvance(e.target.checked)}
+                  className="rounded border-[var(--border)] text-blue-600 focus:ring-blue-500 w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>Only with due / advance</span>
+              </label>
             </div>
 
             {loadingSummary && !summaryData ? (
               <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                Loading party summary...
+                Loading summary...
               </div>
             ) : (
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                {/* Customers Summary Table */}
-                <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                  <div className="px-3.5 py-2.5 bg-[var(--surface-sunken)] border-b border-[var(--border)] flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--text)]">
-                      Customers ({filteredSummaryCustomers.length})
-                    </span>
-                    <span className="text-[10px] text-[var(--text-muted)]">
+              <>
+                {/* Customers Table */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[var(--text)]">
+                      Customers{' '}
+                      <span className="font-normal text-[var(--text-muted)] font-num">
+                        ({filteredSummaryCustomers.length})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-muted)]">
                       Direct sales only (Courier COD excluded)
                     </span>
                   </div>
-                  <div className="overflow-x-auto max-h-96">
+
+                  <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
-                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface)]">
-                          <th className="py-2 px-3 font-medium">Customer</th>
-                          <th className="py-2 px-3 font-medium text-right">Due</th>
-                          <th className="py-2 px-3 font-medium text-right">Advance</th>
-                          <th className="py-2 px-3 font-medium text-right">Action</th>
+                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                          <th className="py-2 pr-3 font-semibold">Name</th>
+                          <th className="py-2 px-3 font-semibold">Phone</th>
+                          <th className="py-2 px-3 font-semibold text-right">Sales</th>
+                          <th className="py-2 px-3 font-semibold text-right">Paid / returned</th>
+                          <th className="py-2 px-3 font-semibold text-right">Due</th>
+                          <th className="py-2 px-3 font-semibold text-right">Advance</th>
+                          <th className="py-2 px-3 font-semibold text-right">0-30 days</th>
+                          <th className="py-2 px-3 font-semibold text-right">31-60 days</th>
+                          <th className="py-2 pl-3 font-semibold text-right">60+ days</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border)]">
+                      <tbody className="divide-y divide-[var(--border)]/60">
                         {filteredSummaryCustomers.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="py-6 text-center text-[var(--text-muted)]">
+                            <td colSpan={9} className="py-6 text-center text-[var(--text-muted)]">
                               No customer balances found
                             </td>
                           </tr>
                         ) : (
                           filteredSummaryCustomers.map((c) => (
-                            <tr key={c.party_id} className="hover:bg-[var(--surface-hover)]/50">
-                              <td className="py-2 px-3">
-                                <div className="font-medium text-[var(--text)]">{c.name}</div>
-                                <div className="text-[10px] text-[var(--text-muted)] font-num">
-                                  {c.phone} · Sales ৳{fmtNum(c.total_billed)}
-                                </div>
-                              </td>
-                              <td className="py-2 px-3 text-right font-num font-semibold text-rose-600 dark:text-rose-400">
-                                {fmtNum(c.outstanding_due)}
-                              </td>
-                              <td className="py-2 px-3 text-right font-num font-semibold text-emerald-600 dark:text-emerald-400">
-                                {fmtNum(c.advance_balance)}
-                              </td>
-                              <td className="py-2 px-3 text-right">
+                            <tr
+                              key={c.party_id}
+                              className="hover:bg-[var(--surface-hover)]/40 transition-colors"
+                            >
+                              <td className="py-2.5 pr-3 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setSelectedCustomerId(c.party_id);
                                     setActiveTab('customer');
                                   }}
-                                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-medium cursor-pointer"
+                                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer text-left"
                                 >
-                                  Open
+                                  {c.name}
                                 </button>
+                              </td>
+                              <td className="py-2.5 px-3 font-num text-[var(--text)] whitespace-nowrap">
+                                {c.phone || 'Not configured'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text)] whitespace-nowrap">
+                                {fmtNum(c.total_billed)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text)] whitespace-nowrap">
+                                {fmtNum(c.paid_or_returned)}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-num font-semibold whitespace-nowrap ${
+                                  c.outstanding_due > 0.005
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-[var(--text)]'
+                                }`}
+                              >
+                                {fmtNum(c.outstanding_due)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text)] whitespace-nowrap">
+                                {fmtNum(c.advance_balance)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(c.age_0_30)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(c.age_31_60)}
+                              </td>
+                              <td className="py-2.5 pl-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(c.age_60_plus)}
                               </td>
                             </tr>
                           ))
                         )}
                       </tbody>
+                      {filteredSummaryCustomers.length > 0 && (
+                        <tfoot>
+                          <tr className="border-t border-[var(--border)] font-bold text-[var(--text)]">
+                            <td className="py-2.5 pr-3">Total</td>
+                            <td className="py-2.5 px-3"></td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(customerSummaryTotals.sales)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(customerSummaryTotals.paid)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(customerSummaryTotals.due)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(customerSummaryTotals.advance)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(customerSummaryTotals.age0_30)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(customerSummaryTotals.age31_60)}
+                            </td>
+                            <td className="py-2.5 pl-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(customerSummaryTotals.age60_plus)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      )}
                     </table>
                   </div>
                 </div>
 
-                {/* Suppliers Summary Table */}
-                <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                  <div className="px-3.5 py-2.5 bg-[var(--surface-sunken)] border-b border-[var(--border)] flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--text)]">
-                      Suppliers ({filteredSummarySuppliers.length})
-                    </span>
-                    <span className="text-[10px] text-[var(--text-muted)]">
-                      Purchase orders &amp; opening payable
+                {/* Suppliers Table */}
+                <div className="space-y-2 pt-2">
+                  <div className="text-xs font-semibold text-[var(--text)]">
+                    Suppliers{' '}
+                    <span className="font-normal text-[var(--text-muted)] font-num">
+                      ({filteredSummarySuppliers.length})
                     </span>
                   </div>
-                  <div className="overflow-x-auto max-h-96">
+
+                  <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
-                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface)]">
-                          <th className="py-2 px-3 font-medium">Supplier</th>
-                          <th className="py-2 px-3 font-medium text-right">Payable</th>
-                          <th className="py-2 px-3 font-medium text-right">Advance</th>
-                          <th className="py-2 px-3 font-medium text-right">Action</th>
+                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                          <th className="py-2 pr-3 font-semibold">Name</th>
+                          <th className="py-2 px-3 font-semibold">Phone</th>
+                          <th className="py-2 px-3 font-semibold text-right">Purchases</th>
+                          <th className="py-2 px-3 font-semibold text-right">Paid / returned</th>
+                          <th className="py-2 px-3 font-semibold text-right">Due</th>
+                          <th className="py-2 px-3 font-semibold text-right">0-30 days</th>
+                          <th className="py-2 px-3 font-semibold text-right">31-60 days</th>
+                          <th className="py-2 pl-3 font-semibold text-right">60+ days</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border)]">
+                      <tbody className="divide-y divide-[var(--border)]/60">
                         {filteredSummarySuppliers.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="py-6 text-center text-[var(--text-muted)]">
+                            <td colSpan={8} className="py-6 text-center text-[var(--text-muted)]">
                               No supplier balances found
                             </td>
                           </tr>
                         ) : (
                           filteredSummarySuppliers.map((s) => (
-                            <tr key={s.party_id} className="hover:bg-[var(--surface-hover)]/50">
-                              <td className="py-2 px-3">
-                                <div className="font-medium text-[var(--text)]">{s.name}</div>
-                                <div className="text-[10px] text-[var(--text-muted)] font-num">
-                                  {s.phone || 'No phone'} · Purchases ৳{fmtNum(s.total_billed)}
-                                </div>
-                              </td>
-                              <td className="py-2 px-3 text-right font-num font-semibold text-rose-600 dark:text-rose-400">
-                                {fmtNum(s.outstanding_due)}
-                              </td>
-                              <td className="py-2 px-3 text-right font-num font-semibold text-cyan-600 dark:text-cyan-400">
-                                {fmtNum(s.advance_balance)}
-                              </td>
-                              <td className="py-2 px-3 text-right">
+                            <tr
+                              key={s.party_id}
+                              className="hover:bg-[var(--surface-hover)]/40 transition-colors"
+                            >
+                              <td className="py-2.5 pr-3 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setSelectedSupplierId(s.party_id);
                                     setActiveTab('supplier');
                                   }}
-                                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-medium cursor-pointer"
+                                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer text-left"
                                 >
-                                  Open
+                                  {s.name}
                                 </button>
+                                {s.advance_balance > 0.005 && (
+                                  <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-num">
+                                    Adv {fmtNum(s.advance_balance)}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 font-num text-[var(--text)] whitespace-nowrap">
+                                {s.phone || '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text)] whitespace-nowrap">
+                                {fmtNum(s.total_billed)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text)] whitespace-nowrap">
+                                {fmtNum(s.paid_or_returned)}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-num font-semibold whitespace-nowrap ${
+                                  s.outstanding_due > 0.005
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-[var(--text)]'
+                                }`}
+                              >
+                                {fmtNum(s.outstanding_due)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(s.age_0_30)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(s.age_31_60)}
+                              </td>
+                              <td className="py-2.5 pl-3 text-right font-num text-[var(--text-muted)] whitespace-nowrap">
+                                {fmtBucket(s.age_60_plus)}
                               </td>
                             </tr>
                           ))
                         )}
                       </tbody>
+                      {filteredSummarySuppliers.length > 0 && (
+                        <tfoot>
+                          <tr className="border-t border-[var(--border)] font-bold text-[var(--text)]">
+                            <td className="py-2.5 pr-3">Total</td>
+                            <td className="py-2.5 px-3"></td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(supplierSummaryTotals.purchases)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(supplierSummaryTotals.paid)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtNum(supplierSummaryTotals.due)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(supplierSummaryTotals.age0_30)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(supplierSummaryTotals.age31_60)}
+                            </td>
+                            <td className="py-2.5 pl-3 text-right font-num whitespace-nowrap">
+                              {fmtBucket(supplierSummaryTotals.age60_plus)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      )}
                     </table>
                   </div>
                 </div>
-              </div>
+              </>
             )}
+          </div>
+
+          {/* Card 3: Money received from customers */}
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text)]">
+                  Money received from customers{' '}
+                  <span className="font-normal text-[var(--text-muted)] font-num">
+                    ({moneyReceivedRows.length})
+                  </span>
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Payments on invoices and advances taken in the selected dates. Money used from a
+                  customer&apos;s advance is not counted again.
+                </p>
+              </div>
+              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 font-num">
+                {fmtNum(totalMoneyReceived)}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                    <th className="py-2 pr-3 font-semibold">Date</th>
+                    <th className="py-2 px-3 font-semibold">Customer</th>
+                    <th className="py-2 px-3 font-semibold">Reference</th>
+                    <th className="py-2 px-3 font-semibold">Type</th>
+                    <th className="py-2 px-3 font-semibold">Method / Account</th>
+                    <th className="py-2 pl-3 font-semibold text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]/60">
+                  {moneyReceivedRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">
+                        No customer receipts in the selected dates
+                      </td>
+                    </tr>
+                  ) : (
+                    moneyReceivedRows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="hover:bg-[var(--surface-hover)]/40 transition-colors"
+                      >
+                        <td className="py-2.5 pr-3 font-num whitespace-nowrap text-[var(--text)]">
+                          {row.date}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {!row.is_anonymous && row.customer_id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCustomerId(row.customer_id);
+                                setActiveTab('customer');
+                              }}
+                              className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer text-left"
+                            >
+                              {row.customer_name}
+                            </button>
+                          ) : (
+                            <span className="text-blue-600 dark:text-blue-400 font-medium">
+                              {row.customer_name}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-num text-[var(--text)] whitespace-nowrap">
+                          {row.reference}
+                        </td>
+                        <td className="py-2.5 px-3 text-[var(--text)] whitespace-nowrap">
+                          {row.type_label}
+                        </td>
+                        <td className="py-2.5 px-3 text-[var(--text)] whitespace-nowrap">
+                          {row.method_account}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-num font-bold text-[var(--text)] whitespace-nowrap">
+                          {fmtNum(row.amount)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Card 4: Money paid to suppliers */}
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text)]">
+                  Money paid to suppliers{' '}
+                  <span className="font-normal text-[var(--text-muted)] font-num">
+                    ({moneyPaidRows.length})
+                  </span>
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Payments made on purchases in the selected dates.
+                </p>
+              </div>
+              <div className="text-lg font-bold text-rose-600 dark:text-rose-400 font-num">
+                {fmtNum(totalMoneyPaid)}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                    <th className="py-2 pr-3 font-semibold">Date</th>
+                    <th className="py-2 px-3 font-semibold">Supplier</th>
+                    <th className="py-2 px-3 font-semibold">Purchase</th>
+                    <th className="py-2 px-3 font-semibold">Method / Account</th>
+                    <th className="py-2 pl-3 font-semibold text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]/60">
+                  {moneyPaidRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-[var(--text-muted)]">
+                        No supplier payments in the selected dates
+                      </td>
+                    </tr>
+                  ) : (
+                    moneyPaidRows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="hover:bg-[var(--surface-hover)]/40 transition-colors"
+                      >
+                        <td className="py-2.5 pr-3 font-num whitespace-nowrap text-[var(--text)]">
+                          {row.date}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSupplierId(row.supplier_id);
+                              setActiveTab('supplier');
+                            }}
+                            className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer text-left"
+                          >
+                            {row.supplier_name}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 font-num text-[var(--text)] whitespace-nowrap">
+                          {row.reference}
+                        </td>
+                        <td className="py-2.5 px-3 text-[var(--text)] whitespace-nowrap">
+                          {row.method_account}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-num font-bold text-[var(--text)] whitespace-nowrap">
+                          {fmtNum(row.amount)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -736,19 +1173,19 @@ export const ReceivePayMoneyView: React.FC = () => {
       {activeTab !== 'summary' && (
         <>
           {!currentPartyId ? (
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-10 text-center text-xs text-[var(--text-muted)]">
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-10 text-center text-xs text-[var(--text-muted)]">
               Select a {activeTab} above or click <span className="font-semibold">+ New</span> to begin.
             </div>
           ) : loadingStatement && !statement ? (
-            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-10 text-center text-xs text-[var(--text-muted)]">
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-10 text-center text-xs text-[var(--text-muted)]">
               Loading ledger...
             </div>
           ) : statement ? (
             <>
               {/* Selected Party Header + Date Filter + 4 KPI Cards */}
-              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[var(--text)]">
                         {statement.party.name}
@@ -764,7 +1201,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                           </span>
                         )}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] font-num">
+                    <div className="text-xs text-[var(--text-muted)] font-num">
                       {statement.party.phone || 'No phone on record'}
                       {statement.party.address ? ` · ${statement.party.address}` : ''}
                     </div>
@@ -807,7 +1244,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => generatePartyStatementPdf(statement)}
-                      className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      className="px-3.5 py-1.5 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       Print Statement
@@ -817,40 +1254,40 @@ export const ReceivePayMoneyView: React.FC = () => {
 
                 {/* 4 Financial KPI Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                  <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
                     <div className="text-[11px] text-[var(--text-muted)]">
                       {activeTab === 'supplier' ? 'Total purchases' : 'Total sales'}
                     </div>
-                    <div className="text-base font-bold text-[var(--text)] font-num mt-1">
+                    <div className="text-base sm:text-[17px] font-bold text-[var(--text)] font-num mt-0.5">
                       {fmtNum(statement.summary.total_billed)}
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                  <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
                     <div className="text-[11px] text-[var(--text-muted)]">Paid / returned</div>
-                    <div className="text-base font-bold text-[var(--text)] font-num mt-1">
+                    <div className="text-base sm:text-[17px] font-bold text-[var(--text)] font-num mt-0.5">
                       {fmtNum(statement.summary.paid_or_returned)}
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                  <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3">
                     <div className="text-[11px] text-[var(--text-muted)]">
                       {activeTab === 'supplier' ? 'Due (you owe them)' : 'Due (they owe you)'}
                     </div>
-                    <div className="text-base font-bold text-rose-600 dark:text-rose-400 font-num mt-1">
+                    <div className="text-base sm:text-[17px] font-bold text-rose-600 dark:text-rose-400 font-num mt-0.5">
                       {fmtNum(statement.summary.outstanding_due)}
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5 flex flex-col justify-between gap-2">
+                  <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--card)] shadow-2xs px-4 py-3 flex flex-col justify-between gap-2">
                     <div>
                       <div className="text-[11px] text-[var(--text-muted)]">Advance balance</div>
-                      <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 font-num mt-1">
+                      <div className="text-base sm:text-[17px] font-bold text-emerald-600 dark:text-emerald-400 font-num mt-0.5">
                         {fmtNum(statement.summary.advance_balance)}
                       </div>
                     </div>
                     {canManageAccounts && statement.summary.advance_balance > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {statement.summary.outstanding_due > 0 && (
                           <button
                             type="button"
@@ -881,7 +1318,7 @@ export const ReceivePayMoneyView: React.FC = () => {
               </div>
 
               {/* Unpaid Invoices Card */}
-              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs">
                     <span className="font-semibold text-[var(--text)]">Unpaid invoices</span>{' '}
@@ -900,20 +1337,19 @@ export const ReceivePayMoneyView: React.FC = () => {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
-                        <th className="py-2 pr-3 font-medium">Date</th>
-                        <th className="py-2 px-3 font-medium">Reference</th>
-                        <th className="py-2 px-3 font-medium text-right">Total</th>
-                        <th className="py-2 pl-3 font-medium text-right">Due</th>
-                        {canManageAccounts && <th className="py-2 pl-3 font-medium text-right w-20"></th>}
+                        <th className="py-2 pr-3 font-semibold">Date</th>
+                        <th className="py-2 px-3 font-semibold">Reference</th>
+                        <th className="py-2 px-3 font-semibold text-right">Total</th>
+                        <th className="py-2 pl-3 font-semibold text-right">Due</th>
+                        {canManageAccounts && statement.unpaid_invoices.length > 0 && (
+                          <th className="py-2 pl-3 font-semibold text-right w-20"></th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]/70">
                       {statement.unpaid_invoices.length === 0 ? (
                         <tr>
-                          <td
-                            colSpan={canManageAccounts ? 5 : 4}
-                            className="py-4 text-center text-[var(--text-muted)]"
-                          >
+                          <td colSpan={4} className="py-4 text-center text-[var(--text-muted)]">
                             Nothing due ✓
                           </td>
                         </tr>
@@ -957,7 +1393,7 @@ export const ReceivePayMoneyView: React.FC = () => {
               </div>
 
               {/* All Transactions Table Card */}
-              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-semibold text-[var(--text)]">All transactions</h3>
@@ -1008,14 +1444,14 @@ export const ReceivePayMoneyView: React.FC = () => {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
-                        <th className="py-2 pr-3 font-medium">Date</th>
-                        <th className="py-2 px-3 font-medium">Type</th>
-                        <th className="py-2 px-3 font-medium">Reference</th>
-                        <th className="py-2 px-3 font-medium">Details</th>
-                        <th className="py-2 px-3 font-medium text-right">Bill</th>
-                        <th className="py-2 px-3 font-medium text-right">Paid</th>
-                        <th className="py-2 px-3 font-medium text-right">Balance</th>
-                        <th className="py-2 pl-3 font-medium text-right">Action</th>
+                        <th className="py-2 pr-3 font-semibold">Date</th>
+                        <th className="py-2 px-3 font-semibold">Type</th>
+                        <th className="py-2 px-3 font-semibold">Reference</th>
+                        <th className="py-2 px-3 font-semibold">Details</th>
+                        <th className="py-2 px-3 font-semibold text-right">Bill</th>
+                        <th className="py-2 px-3 font-semibold text-right">Paid</th>
+                        <th className="py-2 px-3 font-semibold text-right">Balance</th>
+                        <th className="py-2 pl-3 font-semibold text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]/70">
@@ -1082,13 +1518,13 @@ export const ReceivePayMoneyView: React.FC = () => {
                                 {fmtNum(row.balance)}
                               </td>
                               <td className="py-2.5 pl-3 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1">
+                                <div className="inline-flex items-center gap-1.5">
                                   {row.can_print_voucher && (
                                     <button
                                       type="button"
                                       title="Print Voucher"
                                       onClick={() => handlePrintVoucherRow(row)}
-                                      className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                      className="w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center justify-center cursor-pointer transition-colors"
                                     >
                                       <Printer className="w-3.5 h-3.5" />
                                     </button>
@@ -1097,7 +1533,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                                     type="button"
                                     title="View Details"
                                     onClick={() => openDetailModal(row, 'view')}
-                                    className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                    className="w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center justify-center cursor-pointer transition-colors"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
                                   </button>
@@ -1106,7 +1542,7 @@ export const ReceivePayMoneyView: React.FC = () => {
                                       type="button"
                                       title="Edit / Reverse"
                                       onClick={() => openDetailModal(row, 'edit')}
-                                      className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                      className="w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center justify-center cursor-pointer transition-colors"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
                                     </button>
