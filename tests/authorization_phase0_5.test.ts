@@ -164,10 +164,10 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
     }
   });
 
-  it('2. Defines 59 valid capabilities and 6 canonical role templates cleanly', () => {
-    expect(ALL_CAPABILITIES.length).toBe(59);
-    expect(new Set(ALL_CAPABILITIES).size).toBe(59);
-    expect(ROLE_TEMPLATES.owner.length).toBe(59);
+  it('2. Defines 61 valid capabilities and 6 canonical role templates cleanly', () => {
+    expect(ALL_CAPABILITIES.length).toBe(61);
+    expect(new Set(ALL_CAPABILITIES).size).toBe(61);
+    expect(ROLE_TEMPLATES.owner.length).toBe(61);
 
     const roleKeys: RoleKey[] = ['owner', 'manager', 'accountant', 'sales', 'packing', 'inventory'];
     for (const rk of roleKeys) {

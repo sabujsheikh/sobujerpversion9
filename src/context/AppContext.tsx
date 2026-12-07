@@ -56,6 +56,10 @@ import {
   MembershipDashboardResponse,
   MembershipPointTransaction,
   MembershipSettings,
+  CourierProviderDescriptor,
+  CourierPricingAgreement,
+  CustomerRfmBreakdown,
+  OrderFinancialAdjustment,
 } from '../types';
 import { useAuth } from './AuthContext';
 import { sound } from '../lib/audio';
@@ -209,7 +213,34 @@ export interface AppContextType {
   recordLabelPrinted: (orderId: string) => Promise<Order>;
   verifyTrackingBarcode: (orderId: string, scannedBarcode: string) => Promise<Order>;
   dispatchOrder: (orderId: string) => Promise<Order>;
-  cancelOrder: (orderId: string, reason: string) => Promise<Order>;
+  deliverOrder: (
+    orderId: string,
+    data?: {
+      collect_amount?: number;
+      payment_method?: string;
+      payment_account_id?: string;
+      transaction_ref?: string;
+      notes?: string;
+    }
+  ) => Promise<Order>;
+  createOrderFinancialAdjustment: (
+    orderId: string,
+    data: {
+      adjustment_type: OrderFinancialAdjustment['adjustment_type'];
+      direction: 'increase_profit' | 'decrease_profit';
+      amount: number;
+      offset_account_id?: string;
+      reason: string;
+    }
+  ) => Promise<{ adjustment: OrderFinancialAdjustment; order: Order; journal_entry: JournalEntry }>;
+  fetchCustomerRfm: (
+    customerId: string
+  ) => Promise<{ customer: Customer; rfm: CustomerRfmBreakdown; recent_orders: Order[] }>;
+  fetchCourierProviders: () => Promise<CourierProviderDescriptor[]>;
+  fetchCourierPricingAgreements: (provider?: string) => Promise<CourierPricingAgreement[]>;
+  createCourierPricingAgreement: (data: any) => Promise<CourierPricingAgreement>;
+  updateCourierPricingAgreement: (id: string, data: any) => Promise<CourierPricingAgreement>;
+  cancelOrder: (orderId: string, reason: string, refundAccountId?: string) => Promise<Order>;
   syncCourierStatus: (bookingId: string, newStatus: CourierBookingStatus, actualChargeOverride?: number, notes?: string) => Promise<CourierBooking>;
   reconcileCourierPayout: (bookingId: string, actualPayout?: number, paymentAccountId?: string, notes?: string) => Promise<CourierBooking>;
   updateCourierActualChargeManual: (bookingId: string, actualCharge: number, notes?: string) => Promise<CourierBooking>;
@@ -980,14 +1011,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return result;
   };
 
-  const cancelOrder = async (orderId: string, reason: string): Promise<Order> => {
+  const cancelOrder = async (orderId: string, reason: string, refundAccountId?: string): Promise<Order> => {
     const res = await authFetch(`/api/orders/${orderId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({ reason, refund_account_id: refundAccountId || undefined }),
     });
     const updated = await parseJsonResponse<Order>(res, 'Failed to cancel order');
     await fetchAllData();
+    return updated;
+  };
+
+  const deliverOrder = async (
+    orderId: string,
+    data?: {
+      collect_amount?: number;
+      payment_method?: string;
+      payment_account_id?: string;
+      transaction_ref?: string;
+      notes?: string;
+    }
+  ): Promise<Order> => {
+    const res = await authFetch(`/api/orders/${orderId}/deliver`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data || {}),
+    });
+    const updated = await parseJsonResponse<Order>(res, 'Failed to mark order as delivered');
+    await fetchAllData();
+    return updated;
+  };
+
+  const createOrderFinancialAdjustment = async (
+    orderId: string,
+    data: {
+      adjustment_type: OrderFinancialAdjustment['adjustment_type'];
+      direction: 'increase_profit' | 'decrease_profit';
+      amount: number;
+      offset_account_id?: string;
+      reason: string;
+    }
+  ): Promise<{ adjustment: OrderFinancialAdjustment; order: Order; journal_entry: JournalEntry }> => {
+    const res = await authFetch(`/api/orders/${orderId}/financial-adjustments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const result = await parseJsonResponse<{
+      adjustment: OrderFinancialAdjustment;
+      order: Order;
+      journal_entry: JournalEntry;
+    }>(res, 'Failed to post order financial adjustment');
+    await fetchAllData();
+    return result;
+  };
+
+  const fetchCustomerRfm = async (
+    customerId: string
+  ): Promise<{ customer: Customer; rfm: CustomerRfmBreakdown; recent_orders: Order[] }> => {
+    const res = await authFetch(`/api/customers/${encodeURIComponent(customerId)}/rfm`);
+    return parseJsonResponse(res, 'Failed to load customer RFM profile');
+  };
+
+  const fetchCourierProviders = async (): Promise<CourierProviderDescriptor[]> => {
+    const res = await authFetch('/api/courier/providers');
+    return parseJsonResponse(res, 'Failed to fetch courier providers');
+  };
+
+  const fetchCourierPricingAgreements = async (provider?: string): Promise<CourierPricingAgreement[]> => {
+    const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+    const res = await authFetch(`/api/courier/pricing-agreements${qs}`);
+    return parseJsonResponse(res, 'Failed to fetch pricing agreements');
+  };
+
+  const createCourierPricingAgreement = async (data: any): Promise<CourierPricingAgreement> => {
+    const res = await authFetch('/api/courier/pricing-agreements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const created = await parseJsonResponse<CourierPricingAgreement>(res, 'Failed to create tariff agreement');
+    return created;
+  };
+
+  const updateCourierPricingAgreement = async (id: string, data: any): Promise<CourierPricingAgreement> => {
+    const res = await authFetch(`/api/courier/pricing-agreements/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const updated = await parseJsonResponse<CourierPricingAgreement>(res, 'Failed to update tariff agreement');
     return updated;
   };
 
@@ -3155,6 +3268,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recordLabelPrinted,
         verifyTrackingBarcode,
         dispatchOrder,
+        deliverOrder,
+        createOrderFinancialAdjustment,
+        fetchCustomerRfm,
+        fetchCourierProviders,
+        fetchCourierPricingAgreements,
+        createCourierPricingAgreement,
+        updateCourierPricingAgreement,
         syncCourierStatus,
         reconcileCourierPayout,
         updateCourierActualChargeManual,

@@ -89,7 +89,7 @@ export const TaxView: React.FC<{ hideNavTabs?: boolean }> = ({ hideNavTabs = fal
   const [depositAmount, setDepositAmount] = useState<string>('');
   const [depositChalanNumber, setDepositChalanNumber] = useState<string>('');
   const [depositDate, setDepositDate] = useState<string>(new Date().toISOString().slice(0, 10));
-  const [depositAccountId, setDepositAccountId] = useState<string>('pacc_bank_brac');
+  const [depositAccountId, setDepositAccountId] = useState<string>('pmt_bank_city');
   const [depositNotes, setDepositNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);

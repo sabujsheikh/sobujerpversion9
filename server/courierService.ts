@@ -1,5 +1,5 @@
 import { db } from './db';
-import { Order, CourierBookingStatus } from '../src/types';
+import { Order, CourierProviderId } from '../src/types';
 
 export interface CourierConsignmentResult {
   consignment_id: number | string;
@@ -19,6 +19,7 @@ export interface CourierConsignmentResult {
   updated_at?: string;
   weight?: number;
   note?: string;
+  provider?: CourierProviderId;
 }
 
 export interface CourierBalanceResult {
@@ -37,6 +38,15 @@ export interface CourierStatusResult {
   updated_at?: string;
 }
 
+export interface CourierConnectionTestResult {
+  success: boolean;
+  message: string;
+  baseUrl: string;
+  carrier: string;
+  balance?: number;
+  status: string;
+}
+
 export class CourierApiUnavailableError extends Error {
   public readonly retryable = true;
   public readonly statusCode?: number;
@@ -47,16 +57,48 @@ export class CourierApiUnavailableError extends Error {
   }
 }
 
-export class CourierService {
-  /**
-   * Get active courier credentials and base URL from database config or environment
-   */
+export class CourierProviderNotConfiguredError extends Error {
+  public readonly provider: CourierProviderId;
+  public readonly retryable = false;
+  constructor(provider: CourierProviderId, message: string) {
+    super(message);
+    this.name = 'CourierProviderNotConfiguredError';
+    this.provider = provider;
+  }
+}
+
+export interface CourierProviderAdapter {
+  readonly id: CourierProviderId;
+  readonly name: string;
+  readonly integration_mode: 'live_api' | 'manual_tariff_ready';
+  readonly supports_live_booking: boolean;
+  readonly supports_webhooks: boolean;
+  isConfigured(): boolean;
+  createConsignment(
+    order: Order,
+    options?: {
+      note?: string;
+      weightGrams?: number;
+    }
+  ): Promise<CourierConsignmentResult>;
+  queryStatus(
+    identifier: { consignmentId?: string | number; trackingCode?: string; invoice?: string } | string
+  ): Promise<CourierStatusResult | null>;
+  testConnection(): Promise<CourierConnectionTestResult>;
+}
+
+export class SteadfastAdapter implements CourierProviderAdapter {
+  public readonly id: CourierProviderId = 'steadfast';
+  public readonly name = 'Steadfast Courier';
+  public readonly integration_mode = 'live_api' as const;
+  public readonly supports_live_booking = true;
+  public readonly supports_webhooks = true;
+
   private getConfig() {
     const rawApiKey = db.getCourierPlaintextSecret('api_key') || process.env.STEADFAST_API_KEY || 'demo-api-key';
     const rawSecretKey = db.getCourierPlaintextSecret('secret_key') || process.env.STEADFAST_SECRET_KEY || 'demo-secret-key';
     let rawBaseUrl = (db.courierApiConfig.base_url || process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1').replace(/\/+$/, '');
 
-    // Sanitize any legacy 127.0.0.1:4000 or localhost:4000 URLs to Steadfast's production portal
     if (rawBaseUrl.includes('127.0.0.1:4000') || rawBaseUrl.includes('localhost:4000') || !rawBaseUrl.startsWith('http')) {
       rawBaseUrl = 'https://portal.steadfast.com.bd/api/v1';
       db.courierApiConfig.base_url = rawBaseUrl;
@@ -77,9 +119,11 @@ export class CourierService {
     };
   }
 
-  /**
-   * Helper to build authenticated headers for Steadfast API
-   */
+  public isConfigured(): boolean {
+    const cfg = this.getConfig();
+    return Boolean(cfg.apiKey && cfg.secretKey);
+  }
+
   private getHeaders() {
     const { apiKey, secretKey } = this.getConfig();
     return {
@@ -90,9 +134,6 @@ export class CourierService {
     };
   }
 
-  /**
-   * Create a consignment booking on the Steadfast / Demo API
-   */
   public async createConsignment(
     order: Order,
     options?: {
@@ -103,7 +144,7 @@ export class CourierService {
     const { baseUrl, apiKey, isLive, isDemoKey } = this.getConfig();
 
     if (!apiKey) {
-      throw new Error('Courier API Key is not configured. Please check Settings \u2192 Courier Configuration.');
+      throw new Error('Courier API Key is not configured. Please check Settings -> Courier Configuration.');
     }
 
     const weightKg = options?.weightGrams
@@ -127,13 +168,12 @@ export class CourierService {
       note: options?.note || order.notes || order.qa_notes || 'Fragile Perfume Product',
     };
 
-    // If running in simulation/demo mode (or with demo credentials before live keys are entered):
-    // Directly generate a realistic Steadfast consignment and tracking number without throwing network errors
     if (!isLive || isDemoKey) {
       const mockConsignmentId = Math.floor(100000 + Math.random() * 900000);
       const mockTracking = `ST${Date.now().toString().slice(-6)}${mockConsignmentId.toString().slice(-4)}`;
       const calc = db.calculateSteadfastCharge(order.delivery_address_text || '', order.package_weight_grams);
       return {
+        provider: 'steadfast',
         consignment_id: mockConsignmentId,
         invoice: order.invoice_number,
         tracking_code: mockTracking,
@@ -153,9 +193,6 @@ export class CourierService {
 
     const targetUrl = `${baseUrl}/create_order`;
 
-    console.log(`[Steadfast API] Initiating live booking request to ${targetUrl} for Order ${order.invoice_number}`);
-    console.log(`[Steadfast API] Request Payload:`, JSON.stringify(payload, null, 2));
-
     let response: Response;
     try {
       response = await fetch(targetUrl, {
@@ -164,7 +201,6 @@ export class CourierService {
         body: JSON.stringify(payload),
       });
     } catch (networkErr: any) {
-      console.error(`[Steadfast API] Live courier API unreachable (${networkErr.message}). Queuing for retry / manual backup.`);
       throw new CourierApiUnavailableError(
         `Steadfast API unreachable: ${networkErr?.message || 'Network timeout/failure'}`
       );
@@ -175,14 +211,11 @@ export class CourierService {
     try {
       responseData = JSON.parse(responseText);
     } catch {
-      console.error(`[Steadfast API] Non-JSON response received (HTTP ${response.status}):`, responseText);
       throw new CourierApiUnavailableError(
         `Courier API unavailable or returned non-JSON response (HTTP ${response.status})`,
         response.status
       );
     }
-
-    console.log(`[Steadfast API] Response (HTTP ${response.status}):`, JSON.stringify(responseData, null, 2));
 
     if (response.status >= 500 || response.status === 429) {
       throw new CourierApiUnavailableError(
@@ -199,9 +232,7 @@ export class CourierService {
       throw new Error(`Steadfast Courier Booking Error: ${errorMessage}`);
     }
 
-    // Map response structure (handles both nested .consignment and flat response formats)
     const rawConsignment = responseData.consignment || responseData;
-
     const consignmentId = rawConsignment.consignment_id || rawConsignment.id || responseData.consignment_id;
     if (!consignmentId) {
       throw new Error(`Steadfast API succeeded but returned no consignment_id: ${JSON.stringify(responseData)}`);
@@ -217,6 +248,7 @@ export class CourierService {
     const carrierStatus = String(rawConsignment.status || 'in_review');
 
     return {
+      provider: 'steadfast',
       consignment_id: consignmentId,
       invoice: rawConsignment.invoice || order.invoice_number,
       tracking_code: trackingCode,
@@ -237,17 +269,7 @@ export class CourierService {
     };
   }
 
-  /**
-   * Test API connectivity and fetch current account balance
-   */
-  public async testConnection(): Promise<{
-    success: boolean;
-    message: string;
-    baseUrl: string;
-    carrier: string;
-    balance?: number;
-    status: string;
-  }> {
+  public async testConnection(): Promise<CourierConnectionTestResult> {
     const { baseUrl, apiKey, secretKey, isLive, isDemoKey } = this.getConfig();
 
     if (!apiKey || !secretKey) {
@@ -272,8 +294,6 @@ export class CourierService {
     }
 
     const targetUrl = `${baseUrl}/get_balance`;
-    console.log(`[Steadfast API] Testing connection against ${targetUrl}...`);
-
     try {
       const response = await fetch(targetUrl, {
         method: 'GET',
@@ -315,7 +335,6 @@ export class CourierService {
         status: 'connected',
       };
     } catch (err: any) {
-      console.info(`[Steadfast API] Connection test note:`, err.message);
       return {
         success: false,
         message: `Could not connect to ${baseUrl}: ${err.message}`,
@@ -326,9 +345,6 @@ export class CourierService {
     }
   }
 
-  /**
-   * Query status for a specific consignment, tracking code, or invoice
-   */
   public async queryStatus(
     identifier: { consignmentId?: string | number; trackingCode?: string; invoice?: string } | string
   ): Promise<CourierStatusResult | null> {
@@ -403,4 +419,92 @@ export class CourierService {
   }
 }
 
-export const courierService = new CourierService();
+export class PathaoAdapter implements CourierProviderAdapter {
+  public readonly id: CourierProviderId = 'pathao';
+  public readonly name = 'Pathao Courier';
+  public readonly integration_mode = 'manual_tariff_ready' as const;
+  public readonly supports_live_booking = false;
+  public readonly supports_webhooks = false;
+
+  public isConfigured(): boolean {
+    return false;
+  }
+
+  public async createConsignment(): Promise<CourierConsignmentResult> {
+    throw new CourierProviderNotConfiguredError(
+      'pathao',
+      'Pathao Courier live API credentials are not connected yet. Use Manual Portal Booking with your Pathao Consignment ID & Tracking Code — Pathao pricing agreements and settlement reconciliation remain active.'
+    );
+  }
+
+  public async queryStatus(): Promise<CourierStatusResult | null> {
+    return null;
+  }
+
+  public async testConnection(): Promise<CourierConnectionTestResult> {
+    return {
+      success: false,
+      message: 'Pathao Courier API credentials are not configured yet. Pricing tariffs and manual portal settlement are ready.',
+      baseUrl: 'https://api-hermes.pathao.com',
+      carrier: this.name,
+      status: 'unconfigured',
+    };
+  }
+}
+
+export class CarryBeeAdapter implements CourierProviderAdapter {
+  public readonly id: CourierProviderId = 'carrybee';
+  public readonly name = 'CarryBee Courier';
+  public readonly integration_mode = 'manual_tariff_ready' as const;
+  public readonly supports_live_booking = false;
+  public readonly supports_webhooks = false;
+
+  public isConfigured(): boolean {
+    return false;
+  }
+
+  public async createConsignment(): Promise<CourierConsignmentResult> {
+    throw new CourierProviderNotConfiguredError(
+      'carrybee',
+      'CarryBee Courier live API credentials are not connected yet. Use Manual Portal Booking with your CarryBee Consignment ID & Tracking Code — CarryBee pricing agreements and settlement reconciliation remain active.'
+    );
+  }
+
+  public async queryStatus(): Promise<CourierStatusResult | null> {
+    return null;
+  }
+
+  public async testConnection(): Promise<CourierConnectionTestResult> {
+    return {
+      success: false,
+      message: 'CarryBee Courier API credentials are not configured yet. Pricing tariffs and manual portal settlement are ready.',
+      baseUrl: 'https://api.carrybee.com',
+      carrier: this.name,
+      status: 'unconfigured',
+    };
+  }
+}
+
+const ADAPTER_REGISTRY: Record<CourierProviderId, CourierProviderAdapter> = {
+  steadfast: new SteadfastAdapter(),
+  pathao: new PathaoAdapter(),
+  carrybee: new CarryBeeAdapter(),
+};
+
+export function getCourierAdapter(provider?: string | null): CourierProviderAdapter {
+  const key = String(provider || 'steadfast').toLowerCase().trim() as CourierProviderId;
+  const adapter = ADAPTER_REGISTRY[key];
+  if (!adapter) {
+    throw new Error(`Unsupported courier provider "${provider}". Supported couriers are Steadfast, Pathao, and CarryBee.`);
+  }
+  return adapter;
+}
+
+export function listCourierAdapters(): CourierProviderAdapter[] {
+  return [ADAPTER_REGISTRY.steadfast, ADAPTER_REGISTRY.pathao, ADAPTER_REGISTRY.carrybee];
+}
+
+export class CourierService extends SteadfastAdapter {}
+
+export const courierService = ADAPTER_REGISTRY.steadfast as SteadfastAdapter;
+

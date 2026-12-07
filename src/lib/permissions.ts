@@ -67,6 +67,8 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   'view_payment_inbox',
   'view_payment_needs_review',
   'manage_payment_email_sync',
+  'view_order_financials',
+  'adjust_order_financials',
 ] as const;
 
 const CAPABILITY_SET = new Set<string>(ALL_CAPABILITIES);

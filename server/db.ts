@@ -136,6 +136,12 @@ import {
   MembershipSettings,
   MembershipPointTransaction,
   MembershipDashboardResponse,
+  OrderChannel,
+  CourierProviderId,
+  CourierChargeBreakdown,
+  CourierPricingAgreement,
+  CourierProviderDescriptor,
+  OrderFinancialAdjustment,
 } from '../src/types';
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSettings = {
@@ -424,6 +430,9 @@ export class MirageDB {
   private nextWithdrawalSeq = 1001;
   private nextAdjustmentSeq = 1001;
   public settlementBatches: Map<string, CourierSettlementBatch> = new Map();
+  public courierPricingAgreements: Map<string, CourierPricingAgreement> = new Map();
+  public orderFinancialAdjustments: Map<string, OrderFinancialAdjustment> = new Map();
+  private nextFinancialAdjSeq = 1001;
 
   public journalEntries: JournalEntry[] = [];
   public journalIdempotencyKeys: Map<string, string> = new Map();
@@ -559,6 +568,8 @@ export class MirageDB {
         accountWithdrawals: Array.from(this.accountWithdrawals.entries()),
         manualAdjustments: Array.from(this.manualAdjustments.entries()),
         settlementBatches: Array.from(this.settlementBatches.entries()),
+        courierPricingAgreements: Array.from(this.courierPricingAgreements.entries()),
+        orderFinancialAdjustments: Array.from(this.orderFinancialAdjustments.entries()),
         journalIdempotencyKeys: Array.from(this.journalIdempotencyKeys.entries()),
         users: Array.from(this.users.entries()),
         sessions: Array.from(this.sessions.entries()),
@@ -592,6 +603,7 @@ export class MirageDB {
         nextDepositSeq: this.nextDepositSeq,
         nextWithdrawalSeq: this.nextWithdrawalSeq,
         nextAdjustmentSeq: this.nextAdjustmentSeq,
+        nextFinancialAdjSeq: this.nextFinancialAdjSeq,
         nextInvoiceNumber: this.nextInvoiceNumber,
         nextPONumber: this.nextPONumber,
         nextPRNumber: this.nextPRNumber,
@@ -660,12 +672,44 @@ export class MirageDB {
     restoreMap(this.packagingMonthCloses, m.packagingMonthCloses);
     restoreMap(this.backupPayloads, m.backupPayloads);
     restoreMap(this.accounts, m.accounts);
+    if (!this.accounts.has('acc_cust_rec')) {
+      this.accounts.set('acc_cust_rec', {
+        id: 'acc_cust_rec',
+        code: '1110',
+        name: 'Customer Accounts Receivable',
+        type: 'asset',
+        balance: 0,
+      });
+    }
+    if (!this.accounts.has('acc_cust_adv')) {
+      this.accounts.set('acc_cust_adv', {
+        id: 'acc_cust_adv',
+        code: '2020',
+        name: 'Customer Advances & Unearned Revenue',
+        type: 'liability',
+        balance: 0,
+      });
+    }
+    if (!this.accounts.has('acc_gain_loss_adj')) {
+      this.accounts.set('acc_gain_loss_adj', {
+        id: 'acc_gain_loss_adj',
+        code: '6120',
+        name: 'Reconciliation & Rounding Adjustments',
+        type: 'expense',
+        balance: 0,
+      });
+    }
     restoreMap(this.paymentAccounts, m.paymentAccounts);
     restoreMap(this.fundTransfers, m.fundTransfers);
     restoreMap(this.accountDeposits, m.accountDeposits);
     restoreMap(this.accountWithdrawals, m.accountWithdrawals);
     restoreMap(this.manualAdjustments, m.manualAdjustments);
     restoreMap(this.settlementBatches, m.settlementBatches);
+    restoreMap(this.courierPricingAgreements, m.courierPricingAgreements);
+    if (this.courierPricingAgreements.size === 0) {
+      this.seedDefaultCourierPricingAgreements();
+    }
+    restoreMap(this.orderFinancialAdjustments, m.orderFinancialAdjustments);
     restoreMap(this.journalIdempotencyKeys, m.journalIdempotencyKeys);
     restoreMap(this.users, m.users);
     restoreMap(this.sessions, m.sessions);
@@ -719,6 +763,7 @@ export class MirageDB {
     this.nextDepositSeq = numOr(c.nextDepositSeq, this.nextDepositSeq);
     this.nextWithdrawalSeq = numOr(c.nextWithdrawalSeq, this.nextWithdrawalSeq);
     this.nextAdjustmentSeq = numOr(c.nextAdjustmentSeq, this.nextAdjustmentSeq);
+    this.nextFinancialAdjSeq = numOr(c.nextFinancialAdjSeq, this.nextFinancialAdjSeq);
     this.nextInvoiceNumber = numOr(c.nextInvoiceNumber, this.nextInvoiceNumber);
     this.nextPONumber = numOr(c.nextPONumber, this.nextPONumber);
     this.nextPRNumber = numOr(c.nextPRNumber, this.nextPRNumber);
@@ -1599,13 +1644,15 @@ export class MirageDB {
     customer_name: string;
     customer_phone: string;
     delivery_address?: string;
-    channel: 'messenger' | 'walk-in';
+    channel: OrderChannel;
+    channel_source?: string;
     order_type?: 'direct_sale' | 'merchant_fulfillment';
     merchant_name?: string;
     merchant_id?: string;
     parcel_id?: string;
     end_customer_name?: string;
     fulfillment_method: 'steadfast' | 'instant_delivery' | 'in_house' | 'self_pickup' | 'n_a_walk_in';
+    courier_provider?: CourierProviderId;
     instant_delivery_provider?: 'pathao' | 'uber' | 'other';
     rider_delivery_charge?: number;
     sale_type?: 'retail' | 'wholesale';
@@ -1646,6 +1693,9 @@ export class MirageDB {
     const orderType = params.order_type || 'direct_sale';
     if (orderType === 'merchant_fulfillment' && params.fulfillment_method === 'instant_delivery') {
       throw new Error('Instant Delivery is available only for Direct / Mirage orders.');
+    }
+    if (params.courier_provider && !['steadfast', 'pathao', 'carrybee'].includes(params.courier_provider)) {
+      throw new Error(`Unsupported courier provider: ${params.courier_provider}. Supported couriers are Steadfast, Pathao, and CarryBee.`);
     }
 
     // 0. Mandatory Field Validations (Section 1)
@@ -1963,12 +2013,24 @@ export class MirageDB {
     }
 
     // 6. Payments
+    const isCourierOrder = params.fulfillment_method === 'steadfast';
+    const courierProvider: CourierProviderId | undefined = isCourierOrder
+      ? (params.courier_provider || 'steadfast')
+      : undefined;
+    const courierLabel =
+      courierProvider === 'pathao'
+        ? 'Pathao Courier'
+        : courierProvider === 'carrybee'
+        ? 'CarryBee Courier'
+        : 'Steadfast Courier';
+
     const payments: PaymentTransaction[] = [];
     if (params.payment_info && params.payment_info.length > 0) {
       params.payment_info.forEach(p => {
         if (!Number.isFinite(p.amount) || p.amount <= 0) {
           throw new Error('Each payment amount must be a positive amount.');
         }
+        const resolvedAcc = this.resolveChartAccount(p.account_id || paymentMethodToAccountId(p.method));
         const payDate = p.payment_date ? new Date(p.payment_date).toISOString() : (params.transaction_date ? new Date(params.transaction_date).toISOString() : new Date().toISOString());
         payments.push({
           id: `PAY-${Date.now()}-${payments.length + 1}`,
@@ -1976,7 +2038,7 @@ export class MirageDB {
           amount: p.amount,
           method: p.method,
           transaction_ref: p.transaction_ref,
-          payment_account_id: p.account_id || paymentMethodToAccountId(p.method),
+          payment_account_id: resolvedAcc ? resolvedAcc.id : (p.account_id || paymentMethodToAccountId(p.method)),
           received_by: params.actor_name,
           status: 'completed',
           payment_date: p.payment_date || params.transaction_date,
@@ -1991,14 +2053,14 @@ export class MirageDB {
       if (totalPaid > finalTotal + 0.01) {
         throw new Error('Payment total cannot exceed the order total.');
       }
-      if (finalTotal - totalPaid > 0.01) {
+      if (finalTotal - totalPaid > 0.01 && isCourierOrder) {
         payments.push({
           id: `PAY-${Date.now()}-${payments.length + 1}`,
           order_id: orderId,
           amount: Math.round(finalTotal - totalPaid),
           method: 'cod_pending',
           payment_account_id: 'acc_courier_rec',
-          received_by: params.is_manual_entry ? 'Outstanding Due' : 'Steadfast Courier',
+          received_by: params.is_manual_entry ? 'Outstanding Due' : courierLabel,
           status: 'pending',
           created_at: new Date().toISOString(),
         });
@@ -2016,36 +2078,47 @@ export class MirageDB {
         payment_date: params.transaction_date,
         created_at: params.transaction_date ? new Date(params.transaction_date).toISOString() : new Date().toISOString(),
       });
-    } else {
-      // Online COD pending
+    } else if (isCourierOrder) {
+      // Courier COD pending
       payments.push({
         id: `PAY-${Date.now()}-1`,
         order_id: orderId,
         amount: finalTotal,
         method: 'cod_pending',
         payment_account_id: 'acc_courier_rec',
-        received_by: 'Steadfast Courier',
+        received_by: courierLabel,
         status: 'pending',
         created_at: new Date().toISOString(),
       });
     }
 
-    // 7. Post Double-Entry Journal for Walk-In or Delivered Manual Entry
-    if ((isDelivered || payments.some(p => p.status === 'completed' && p.amount > 0)) && payments.some(p => p.status === 'completed')) {
+    const completedPaid = payments
+      .filter(p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0)
+      .reduce((s, p) => s + p.amount, 0);
+    const remainingBalance = Math.max(0, finalTotal - completedPaid);
+
+    // 7. Post Double-Entry Journal:
+    //    - Delivered orders (Walk-in POS or explicit historical delivered entry): recognize Revenue + COGS + AR/Cash immediately
+    //    - Undelivered orders with advance/prepaid cash: post Customer Advance liability (2020) ONLY; recognize Revenue + COGS upon delivery
+    const journalDate = params.transaction_date ? params.transaction_date.slice(0, 10) : new Date().toISOString().slice(0, 10);
+    if (isDelivered) {
       const lines: { account_id: string; debit: number; credit: number }[] = [];
-      // Payment debits for completed payments
-      payments.filter(p => p.status === 'completed').forEach(p => {
-        lines.push({ account_id: p.payment_account_id, debit: p.amount, credit: 0 });
-      });
-      // If there's unpaid balance on delivered sale, debit Accounts Receivable
-      const completedPaid = payments.filter(p => p.status === 'completed').reduce((s, p) => s + p.amount, 0);
-      const remainingBalance = finalTotal - completedPaid;
+      payments
+        .filter(p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0)
+        .forEach(p => {
+          lines.push({ account_id: p.payment_account_id, debit: p.amount, credit: 0 });
+        });
       if (remainingBalance > 0.01) {
-        lines.push({ account_id: 'acc_courier_rec', debit: remainingBalance, credit: 0 });
+        lines.push({
+          account_id: isCourierOrder ? 'acc_courier_rec' : 'acc_cust_rec',
+          debit: remainingBalance,
+          credit: 0,
+        });
       }
-      // Revenue credits
       const productRev = Math.max(0, subtotal - orderDiscount);
-      lines.push({ account_id: 'acc_sales_rev', debit: 0, credit: productRev });
+      if (productRev > 0) {
+        lines.push({ account_id: 'acc_sales_rev', debit: 0, credit: productRev });
+      }
       if (deliveryCharge > 0) {
         lines.push({ account_id: 'acc_deliv_inc', debit: 0, credit: deliveryCharge });
       }
@@ -2053,31 +2126,57 @@ export class MirageDB {
         lines.push({ account_id: this.getServiceIncomeAccountId(), debit: 0, credit: extraFeeTotal });
       }
 
-      // COGS & Inventory
-      let totalCogs = 0;
-      for (const comp of expanded) {
-        const prod = this.products.get(comp.product_id);
-        const cost = prod ? prod.avg_cost : 0;
-        totalCogs += cost * comp.quantity;
-      }
+      const totalCogs = orderItems.reduce((sum, item) => sum + item.unit_cost_at_sale * item.quantity, 0);
       if (totalCogs > 0) {
         lines.push({ account_id: 'acc_cogs', debit: totalCogs, credit: 0 });
         lines.push({ account_id: 'acc_inventory', debit: 0, credit: totalCogs });
       }
 
-      const journalDate = params.transaction_date ? params.transaction_date.slice(0, 10) : new Date().toISOString().slice(0, 10);
+      if (lines.length > 0) {
+        this.postJournal(
+          journalDate,
+          'sale',
+          orderId,
+          `${params.is_manual_entry ? 'Manual' : (isWalkIn ? 'Walk-in' : 'Delivered')} Sale Invoice ${invoiceNum} - Customer ${orderCustomerName}`,
+          lines,
+          params.actor_name,
+          params.actor_id,
+          'pos_sale',
+          'order',
+          orderId,
+          'sale'
+        );
+      }
+    } else if (completedPaid > 0.01) {
+      const advLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
+      payments
+        .filter(p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0)
+        .forEach(p => {
+          advLines.push({
+            account_id: p.payment_account_id,
+            debit: p.amount,
+            credit: 0,
+            line_desc: `Pre-delivery advance collected for ${invoiceNum}`,
+          });
+        });
+      advLines.push({
+        account_id: 'acc_cust_adv',
+        debit: 0,
+        credit: completedPaid,
+        line_desc: `Customer unearned advance liability for ${invoiceNum}`,
+      });
       this.postJournal(
         journalDate,
-        'sale',
+        'customer_advance',
         orderId,
-        `${params.is_manual_entry ? 'Manual' : (isWalkIn ? 'Walk-in' : 'Online')} Sale Invoice ${invoiceNum} - Customer ${orderCustomerName}`,
-        lines,
+        `Pre-Delivery Advance for ${invoiceNum} - Customer ${orderCustomerName}`,
+        advLines,
         params.actor_name,
-        undefined,
-        'pos_sale',
+        params.actor_id,
+        'deposit',
         'order',
         orderId,
-        'sale'
+        'customer_advance'
       );
     }
 
@@ -2091,12 +2190,14 @@ export class MirageDB {
       customer_name: orderCustomerName,
       customer_phone: orderCustomerPhone,
       channel: params.channel,
+      channel_source: params.channel_source?.trim() || undefined,
       order_type: params.order_type || 'direct_sale',
       merchant_name: params.merchant_name,
       merchant_id: params.merchant_id,
       parcel_id: params.parcel_id,
       end_customer_name: params.end_customer_name,
       fulfillment_method: params.fulfillment_method,
+      courier_provider: courierProvider,
       instant_delivery_provider: isInstantDelivery ? params.instant_delivery_provider : undefined,
       sale_type: params.sale_type || 'retail',
       delivery_address_id: selectedAddr ? selectedAddr.id : undefined,
@@ -2118,6 +2219,9 @@ export class MirageDB {
       rider_delivery_charge: isInstantDelivery ? Math.max(0, Number(params.rider_delivery_charge ?? params.delivery_charge ?? 0)) : undefined,
       discount_amount: orderDiscount,
       total: finalTotal,
+      paid_amount: completedPaid,
+      due_amount: remainingBalance,
+      courier_cod_amount: isCourierOrder ? remainingBalance : undefined,
       membership_discount_amount: memberDiscountAmount > 0 ? memberDiscountAmount : undefined,
       membership_points_redeemed: pointsRedeemed > 0 ? pointsRedeemed : undefined,
       membership_tier_at_sale: tierAtSale,
@@ -2130,7 +2234,8 @@ export class MirageDB {
       transaction_date: params.transaction_date,
       business_date: params.business_date || params.transaction_date?.slice(0, 10) || orderCreatedAt.slice(0, 10),
       entry_timestamp: new Date().toISOString(),
-      delivery_date: params.delivery_date,
+      delivery_date: params.delivery_date || (isDelivered ? orderCreatedAt.slice(0, 10) : undefined),
+      delivered_at: isDelivered ? orderCreatedAt : undefined,
       created_by: params.actor_id,
       created_by_name: params.actor_name,
       created_at: orderCreatedAt,
@@ -3096,11 +3201,102 @@ export class MirageDB {
     return order;
   }
 
-  // Steadfast Actual Charge Calculator (Section 12.1, 41)
-  public calculateSteadfastCharge(
-    address: string,
-    weightGrams?: number
-  ): { zone: 'inside_dhaka' | 'outside_dhaka' | 'sub_dhaka'; actualFee: number } {
+  private getCourierProviderLabel(provider?: string | null): string {
+    const p = String(provider || 'steadfast').toLowerCase().trim();
+    if (p === 'pathao') return 'Pathao';
+    if (p === 'carrybee') return 'CarryBee';
+    return 'Steadfast';
+  }
+
+  private assertValidCourierProvider(provider?: string | null): CourierProviderId {
+    const p = String(provider || 'steadfast').toLowerCase().trim();
+    if (p === 'steadfast' || p === 'pathao' || p === 'carrybee') {
+      return p;
+    }
+    throw new Error(`Unsupported courier provider "${provider}". Supported providers are Steadfast, Pathao, and CarryBee.`);
+  }
+
+  public seedDefaultCourierPricingAgreements(): void {
+    const now = '2026-01-01T00:00:00.000Z';
+    const defaults: CourierPricingAgreement[] = [
+      {
+        id: 'cpa_steadfast_v1',
+        provider: 'steadfast',
+        provider_label: 'Steadfast Courier',
+        version: 1,
+        effective_from: '2025-01-01',
+        effective_to: null,
+        inside_dhaka_base: 60,
+        sub_dhaka_base: 100,
+        outside_dhaka_base: 110,
+        base_weight_grams: 1000,
+        extra_kg_fee_inside: 15,
+        extra_kg_fee_outside: 25,
+        cod_fee_percent: 0,
+        vat_percent: 0,
+        rto_charge_percent: 100,
+        active: true,
+        notes: 'Default Steadfast merchant tariff agreement',
+        created_by_id: 'usr_owner',
+        created_by_name: 'System Seed',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'cpa_pathao_v1',
+        provider: 'pathao',
+        provider_label: 'Pathao Courier',
+        version: 1,
+        effective_from: '2025-01-01',
+        effective_to: null,
+        inside_dhaka_base: 65,
+        sub_dhaka_base: 105,
+        outside_dhaka_base: 120,
+        base_weight_grams: 1000,
+        extra_kg_fee_inside: 20,
+        extra_kg_fee_outside: 30,
+        cod_fee_percent: 1,
+        vat_percent: 0,
+        rto_charge_percent: 50,
+        active: true,
+        notes: 'Pathao tariff template (ready for portal booking & settlement)',
+        created_by_id: 'usr_owner',
+        created_by_name: 'System Seed',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'cpa_carrybee_v1',
+        provider: 'carrybee',
+        provider_label: 'CarryBee Courier',
+        version: 1,
+        effective_from: '2025-01-01',
+        effective_to: null,
+        inside_dhaka_base: 55,
+        sub_dhaka_base: 95,
+        outside_dhaka_base: 115,
+        base_weight_grams: 1000,
+        extra_kg_fee_inside: 15,
+        extra_kg_fee_outside: 25,
+        cod_fee_percent: 0,
+        vat_percent: 0,
+        rto_charge_percent: 50,
+        active: true,
+        notes: 'CarryBee tariff template (ready for portal booking & settlement)',
+        created_by_id: 'usr_owner',
+        created_by_name: 'System Seed',
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+    for (const agr of defaults) {
+      if (!this.courierPricingAgreements.has(agr.id)) {
+        this.courierPricingAgreements.set(agr.id, agr);
+      }
+    }
+  }
+
+  public detectDeliveryZone(address: string): 'inside_dhaka' | 'outside_dhaka' | 'sub_dhaka' {
     const norm = (address || '').toLowerCase();
     const isDhaka =
       norm.includes('dhaka') ||
@@ -3125,39 +3321,288 @@ export class MirageDB {
       norm.includes('keraniganj') ||
       norm.includes('tongi');
 
-    let zone: 'inside_dhaka' | 'outside_dhaka' | 'sub_dhaka' = 'outside_dhaka';
-    let baseFee = 110; // Steadfast standard base fee outside Dhaka
+    if (isDhaka) return 'inside_dhaka';
+    if (isSubDhaka) return 'sub_dhaka';
+    return 'outside_dhaka';
+  }
 
-    if (isDhaka) {
-      zone = 'inside_dhaka';
-      baseFee = 60; // Steadfast standard base fee inside Dhaka
-    } else if (isSubDhaka) {
-      zone = 'sub_dhaka';
-      baseFee = 100; // Steadfast sub-dhaka fee
+  public resolveActivePricingAgreement(
+    provider: CourierProviderId = 'steadfast',
+    asOfDate?: string
+  ): CourierPricingAgreement | null {
+    if (this.courierPricingAgreements.size === 0) {
+      this.seedDefaultCourierPricingAgreements();
     }
+    const validProvider = this.assertValidCourierProvider(provider);
+    const targetDate = (asOfDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const candidates = Array.from(this.courierPricingAgreements.values()).filter(
+      (a) => a.provider === validProvider && a.active !== false
+    );
+    const dateMatched = candidates.filter(
+      (a) => a.effective_from <= targetDate && (!a.effective_to || targetDate <= a.effective_to)
+    );
+    const pool = dateMatched.length > 0 ? dateMatched : candidates;
+    pool.sort((a, b) => {
+      if (b.version !== a.version) return b.version - a.version;
+      return b.effective_from.localeCompare(a.effective_from);
+    });
+    return pool[0] || null;
+  }
 
-    const weight = weightGrams || 500;
+  public calculateCourierChargeBreakdown(params: {
+    provider?: CourierProviderId;
+    address?: string;
+    weight_grams?: number;
+    cod_amount?: number;
+    is_rto?: boolean;
+    as_of_date?: string;
+  }): CourierChargeBreakdown {
+    const provider = this.assertValidCourierProvider(params.provider || 'steadfast');
+    const agreement = this.resolveActivePricingAgreement(provider, params.as_of_date);
+    const zone = this.detectDeliveryZone(params.address || '');
+    const weightGrams = Math.max(100, Number(params.weight_grams || 500));
+
+    const baseFee = agreement
+      ? zone === 'inside_dhaka'
+        ? Number(agreement.inside_dhaka_base)
+        : zone === 'sub_dhaka'
+        ? Number(agreement.sub_dhaka_base)
+        : Number(agreement.outside_dhaka_base)
+      : zone === 'inside_dhaka'
+      ? 60
+      : zone === 'sub_dhaka'
+      ? 100
+      : 110;
+
+    const baseWeight = agreement ? Math.max(100, Number(agreement.base_weight_grams || 1000)) : 1000;
     let weightSurcharge = 0;
-    if (weight > 1000) {
-      const extraKgs = Math.ceil((weight - 1000) / 1000);
-      weightSurcharge = extraKgs * (zone === 'inside_dhaka' ? 15 : 25);
+    if (weightGrams > baseWeight) {
+      const extraKgs = Math.ceil((weightGrams - baseWeight) / 1000);
+      const perKg = agreement
+        ? zone === 'inside_dhaka'
+          ? Number(agreement.extra_kg_fee_inside)
+          : Number(agreement.extra_kg_fee_outside)
+        : zone === 'inside_dhaka'
+        ? 15
+        : 25;
+      weightSurcharge = Math.round(extraKgs * perKg * 100) / 100;
     }
+
+    const codAmt = Math.max(0, Number(params.cod_amount || 0));
+    const codPct = agreement ? Number(agreement.cod_fee_percent || 0) : 0;
+    const codFee = !params.is_rto && codPct > 0 && codAmt > 0
+      ? Math.round((codAmt * codPct / 100) * 100) / 100
+      : 0;
+
+    const returnPct = agreement ? Number(agreement.rto_charge_percent ?? 100) : 100;
+    const returnFee = params.is_rto
+      ? Math.round(((baseFee + weightSurcharge) * returnPct / 100) * 100) / 100
+      : 0;
+
+    const taxableSubtotal = params.is_rto ? returnFee : baseFee + weightSurcharge + codFee;
+    const vatPct = agreement ? Number(agreement.vat_percent || 0) : 0;
+    const vatFee = vatPct > 0 ? Math.round((taxableSubtotal * vatPct / 100) * 100) / 100 : 0;
+    const estimatedTotal = Math.round((taxableSubtotal + vatFee) * 100) / 100;
 
     return {
+      provider,
+      agreement_id: agreement?.id,
+      agreement_version: agreement?.version,
       zone,
-      actualFee: baseFee + weightSurcharge,
+      weight_grams: weightGrams,
+      base_fee: baseFee,
+      weight_surcharge: weightSurcharge,
+      cod_fee: codFee,
+      vat_fee: vatFee,
+      return_fee: returnFee,
+      discount_or_adjustment: 0,
+      estimated_total: estimatedTotal,
+      confirmed_total: null,
     };
   }
 
-  // Courier Booking with Steadfast (Section 11, 12, 12.1, 40.2)
-  // IMPORTANT: Booking is NOT dispatch. This only records the Steadfast
-  // booking (consignment/tracking) and marks the order as "booked / label
-  // pending". It keeps order.status unchanged ('confirmed' or 'packed') so
-  // the order REMAINS in the operational work queue until the thermal label
-  // is printed + verified and the final physical Dispatch step runs.
-  // Confirmed orders may be booked BEFORE packing (book-before-pack).
+  public listCourierProviders(): CourierProviderDescriptor[] {
+    if (this.courierPricingAgreements.size === 0) {
+      this.seedDefaultCourierPricingAgreements();
+    }
+    const steadfastKey = this.getCourierPlaintextSecret('api_key').trim();
+    const steadfastSecret = this.getCourierPlaintextSecret('secret_key').trim();
+    const steadfastConfigured = Boolean(steadfastKey && steadfastSecret);
+    return [
+      {
+        id: 'steadfast',
+        name: 'Steadfast Courier',
+        integration_mode: 'live_api',
+        api_configured: steadfastConfigured,
+        supports_live_booking: true,
+        supports_webhooks: true,
+        active_agreement: this.resolveActivePricingAgreement('steadfast'),
+        status_note: this.courierApiConfig.is_live && steadfastConfigured
+          ? 'Live Steadfast API & webhooks active'
+          : 'Steadfast simulation mode active (enter live keys in Settings for production)',
+      },
+      {
+        id: 'pathao',
+        name: 'Pathao Courier',
+        integration_mode: 'manual_tariff_ready',
+        api_configured: false,
+        supports_live_booking: false,
+        supports_webhooks: false,
+        active_agreement: this.resolveActivePricingAgreement('pathao'),
+        status_note: 'Tariff & settlement ready; live API credentials not configured (use Manual Portal Booking)',
+      },
+      {
+        id: 'carrybee',
+        name: 'CarryBee Courier',
+        integration_mode: 'manual_tariff_ready',
+        api_configured: false,
+        supports_live_booking: false,
+        supports_webhooks: false,
+        active_agreement: this.resolveActivePricingAgreement('carrybee'),
+        status_note: 'Tariff & settlement ready; live API credentials not configured (use Manual Portal Booking)',
+      },
+    ];
+  }
+
+  public getCourierPricingAgreements(provider?: CourierProviderId): CourierPricingAgreement[] {
+    if (this.courierPricingAgreements.size === 0) {
+      this.seedDefaultCourierPricingAgreements();
+    }
+    const all = Array.from(this.courierPricingAgreements.values());
+    const filtered = provider ? all.filter((a) => a.provider === this.assertValidCourierProvider(provider)) : all;
+    return filtered.sort((a, b) => {
+      if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
+      return b.version - a.version;
+    });
+  }
+
+  public createCourierPricingAgreement(params: {
+    provider: CourierProviderId;
+    effective_from: string;
+    effective_to?: string | null;
+    inside_dhaka_base: number;
+    sub_dhaka_base: number;
+    outside_dhaka_base: number;
+    base_weight_grams?: number;
+    extra_kg_fee_inside: number;
+    extra_kg_fee_outside: number;
+    cod_fee_percent?: number;
+    vat_percent?: number;
+    rto_charge_percent?: number;
+    notes?: string;
+    actor_id: string;
+    actor_name: string;
+  }): CourierPricingAgreement {
+    const provider = this.assertValidCourierProvider(params.provider);
+    const effectiveFrom = String(params.effective_from || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const existing = Array.from(this.courierPricingAgreements.values()).filter((a) => a.provider === provider);
+    const nextVersion = existing.reduce((m, a) => Math.max(m, a.version), 0) + 1;
+
+    const effFromMs = Date.parse(effectiveFrom);
+    if (Number.isFinite(effFromMs)) {
+      const prevDay = new Date(effFromMs - 86400000).toISOString().slice(0, 10);
+      for (const prev of existing) {
+        if (prev.active && !prev.effective_to && prev.effective_from < effectiveFrom) {
+          prev.effective_to = prevDay;
+          prev.updated_at = new Date().toISOString();
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const id = `cpa_${provider}_v${nextVersion}_${Date.now()}`;
+    const agreement: CourierPricingAgreement = {
+      id,
+      provider,
+      provider_label: `${this.getCourierProviderLabel(provider)} Courier`,
+      version: nextVersion,
+      effective_from: effectiveFrom,
+      effective_to: params.effective_to || null,
+      inside_dhaka_base: Math.max(0, Number(params.inside_dhaka_base)),
+      sub_dhaka_base: Math.max(0, Number(params.sub_dhaka_base)),
+      outside_dhaka_base: Math.max(0, Number(params.outside_dhaka_base)),
+      base_weight_grams: Math.max(100, Number(params.base_weight_grams || 1000)),
+      extra_kg_fee_inside: Math.max(0, Number(params.extra_kg_fee_inside)),
+      extra_kg_fee_outside: Math.max(0, Number(params.extra_kg_fee_outside)),
+      cod_fee_percent: Math.max(0, Number(params.cod_fee_percent || 0)),
+      vat_percent: Math.max(0, Number(params.vat_percent || 0)),
+      rto_charge_percent: Math.max(0, Number(params.rto_charge_percent ?? 100)),
+      active: true,
+      notes: params.notes,
+      created_by_id: params.actor_id,
+      created_by_name: params.actor_name,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    this.courierPricingAgreements.set(agreement.id, agreement);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'courier_pricing_agreement_created',
+      'courier_pricing_agreement',
+      agreement.id,
+      `Created ${agreement.provider_label} Tariff v${agreement.version} effective ${agreement.effective_from} (Dhaka ৳${agreement.inside_dhaka_base}, Sub ৳${agreement.sub_dhaka_base}, Outside ৳${agreement.outside_dhaka_base})`
+    );
+    return agreement;
+  }
+
+  public updateCourierPricingAgreement(
+    id: string,
+    updates: Partial<CourierPricingAgreement>,
+    actor_id: string,
+    actor_name: string
+  ): CourierPricingAgreement {
+    const existing = this.courierPricingAgreements.get(id);
+    if (!existing) throw new Error('Courier pricing agreement not found');
+
+    if (updates.effective_from !== undefined) existing.effective_from = String(updates.effective_from).slice(0, 10);
+    if (updates.effective_to !== undefined) existing.effective_to = updates.effective_to ? String(updates.effective_to).slice(0, 10) : null;
+    if (updates.inside_dhaka_base !== undefined) existing.inside_dhaka_base = Math.max(0, Number(updates.inside_dhaka_base));
+    if (updates.sub_dhaka_base !== undefined) existing.sub_dhaka_base = Math.max(0, Number(updates.sub_dhaka_base));
+    if (updates.outside_dhaka_base !== undefined) existing.outside_dhaka_base = Math.max(0, Number(updates.outside_dhaka_base));
+    if (updates.base_weight_grams !== undefined) existing.base_weight_grams = Math.max(100, Number(updates.base_weight_grams));
+    if (updates.extra_kg_fee_inside !== undefined) existing.extra_kg_fee_inside = Math.max(0, Number(updates.extra_kg_fee_inside));
+    if (updates.extra_kg_fee_outside !== undefined) existing.extra_kg_fee_outside = Math.max(0, Number(updates.extra_kg_fee_outside));
+    if (updates.cod_fee_percent !== undefined) existing.cod_fee_percent = Math.max(0, Number(updates.cod_fee_percent));
+    if (updates.vat_percent !== undefined) existing.vat_percent = Math.max(0, Number(updates.vat_percent));
+    if (updates.rto_charge_percent !== undefined) existing.rto_charge_percent = Math.max(0, Number(updates.rto_charge_percent));
+    if (updates.active !== undefined) existing.active = Boolean(updates.active);
+    if (updates.notes !== undefined) existing.notes = updates.notes;
+    existing.updated_at = new Date().toISOString();
+
+    this.logAudit(
+      actor_id,
+      actor_name,
+      'courier_pricing_agreement_updated',
+      'courier_pricing_agreement',
+      existing.id,
+      `Updated ${existing.provider_label} Tariff v${existing.version} (historical booking snapshots preserved)`
+    );
+    return existing;
+  }
+
+  // Steadfast Actual Charge Calculator (Section 12.1, 41)
+  public calculateSteadfastCharge(
+    address: string,
+    weightGrams?: number
+  ): { zone: 'inside_dhaka' | 'outside_dhaka' | 'sub_dhaka'; actualFee: number; breakdown: CourierChargeBreakdown } {
+    const breakdown = this.calculateCourierChargeBreakdown({
+      provider: 'steadfast',
+      address,
+      weight_grams: weightGrams,
+    });
+    return {
+      zone: breakdown.zone,
+      actualFee: breakdown.estimated_total,
+      breakdown,
+    };
+  }
+
+  // Courier Booking with Steadfast / Pathao / CarryBee (Section 11, 12, 12.1, 40.2)
   public recordCourierBooking(params: {
     order_id: string;
+    provider?: CourierProviderId;
     consignment_id: number | string;
     tracking_code: string;
     actual_charge?: number;
@@ -3171,44 +3616,67 @@ export class MirageDB {
   }): Order {
     const order = this.orders.get(params.order_id);
     if (!order) throw new Error('Order not found');
-    if (order.fulfillment_method === 'instant_delivery') {
-      throw new Error('Instant Delivery orders cannot be booked with Steadfast.');
+    if (order.fulfillment_method === 'instant_delivery' || order.fulfillment_method === 'n_a_walk_in' || order.fulfillment_method === 'in_house' || order.fulfillment_method === 'self_pickup') {
+      throw new Error(`Orders with fulfillment method "${order.fulfillment_method}" cannot be booked with an external courier.`);
     }
 
     if (order.status !== 'confirmed' && order.status !== 'packed') {
-      throw new Error(`Cannot book courier for order in status "${order.status}". Only Confirmed or Packed orders can be booked with Steadfast.`);
+      throw new Error(`Cannot book courier for order in status "${order.status}". Only Confirmed or Packed orders can be booked with a courier.`);
     }
+
+    const provider = this.assertValidCourierProvider(params.provider || order.courier_provider || 'steadfast');
+    const providerLabel = this.getCourierProviderLabel(provider);
 
     // Idempotency (Section 32.3): if already booked with the same consignment, return as-is
     if (order.courier_booked && order.courier_consignment_id && String(order.courier_consignment_id) === String(params.consignment_id)) {
       return order;
     }
 
+    const completedDirectPaid = (order.payments || [])
+      .filter(p => p.status === 'completed' && p.method !== 'cod_pending')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const derivedRemainingCod = Math.max(0, order.total - completedDirectPaid);
+    const codForTariff = order.courier_cod_amount !== undefined
+      ? order.courier_cod_amount
+      : (order.due_amount !== undefined ? order.due_amount : derivedRemainingCod);
+
     const tracking = params.tracking_code;
     const consignmentIdStr = String(params.consignment_id);
-    const calc = this.calculateSteadfastCharge(
-      order.delivery_address_text || '',
-      order.package_weight_grams
-    );
-    // Estimated charge is ONLY the booking/system estimation, never treated as confirmed actual
-    const estimatedCharge = calc.actualFee;
+    const breakdown = this.calculateCourierChargeBreakdown({
+      provider,
+      address: order.delivery_address_text || '',
+      weight_grams: order.package_weight_grams,
+      cod_amount: codForTariff,
+      as_of_date: order.transaction_date || order.created_at.slice(0, 10),
+    });
+
+    const estimatedCharge = breakdown.estimated_total;
     const hasActual = params.actual_charge !== undefined && params.actual_charge !== null && !isNaN(Number(params.actual_charge)) && Number(params.actual_charge) > 0;
     const actualCharge = hasActual ? Number(params.actual_charge) : null;
     const customerCharge = params.customer_delivery_charge !== undefined ? params.customer_delivery_charge : order.delivery_charge;
     const variance = actualCharge !== null ? (customerCharge - actualCharge) : null;
+    const chargeSource: CourierChargeSource | undefined = hasActual
+      ? (params.manual ? 'manual' : 'steadfast_api')
+      : undefined;
 
-    // Booking recorded — status intentionally stays 'packed' / 'confirmed'.
+    const snapshottedBreakdown: CourierChargeBreakdown = {
+      ...breakdown,
+      confirmed_total: actualCharge,
+    };
+
     order.courier_booked = true;
+    order.courier_provider = provider;
     order.courier_booking_at = new Date().toISOString();
     order.courier_consignment_id = consignmentIdStr;
     order.courier_tracking_code = tracking;
     order.courier_estimated_charge = estimatedCharge;
+    order.courier_pricing_agreement_id = breakdown.agreement_id;
+    order.courier_charge_breakdown = snapshottedBreakdown;
     order.actual_courier_charge = actualCharge;
-    order.courier_charge_source = hasActual ? (params.manual ? 'manual' : 'steadfast_api') : undefined;
+    order.courier_charge_source = chargeSource;
     order.courier_rebook_required = false;
     order.courier_booking_state = params.manual ? 'manual_booked' : 'booked';
     order.courier_last_error = undefined;
-    // Reset downstream physical-dispatch markers when re-booking
     order.label_printed = false;
     order.tracking_verified = false;
     order.updated_at = new Date().toISOString();
@@ -3227,12 +3695,6 @@ export class MirageDB {
     else if (rawStatus.includes('rto') || rawStatus === 'returned') bookingStatus = 'rto';
     else if (rawStatus === 'in_review' || rawStatus === 'pending') bookingStatus = 'booked';
 
-    const completedDirectPaid = (order.payments || [])
-      .filter(p => p.status === 'completed' && p.method !== 'cod_pending')
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const derivedRemainingCod = Math.max(0, order.total - completedDirectPaid);
-
-    // Create / Update Courier Booking Record (Section 12.1 & 41)
     const bookingId = `BK-${order.id}`;
     const booking: CourierBooking = {
       id: bookingId,
@@ -3243,34 +3705,40 @@ export class MirageDB {
       delivery_address: order.delivery_address_text || '',
       booking_id: consignmentIdStr,
       consignment_no: tracking,
+      courier_provider: provider,
+      pricing_agreement_id: breakdown.agreement_id,
+      charge_breakdown: snapshottedBreakdown,
       status: bookingStatus,
-      cod_amount: order.courier_cod_amount !== undefined ? order.courier_cod_amount : (order.due_amount !== undefined ? order.due_amount : derivedRemainingCod),
+      cod_amount: codForTariff,
       delivery_charge: customerCharge,
       estimated_charge: estimatedCharge,
       actual_charge: actualCharge,
       variance,
-      courier_charge_source: hasActual ? 'steadfast_api' : undefined,
+      courier_charge_source: chargeSource,
       charge_synced_at: hasActual ? new Date().toISOString() : undefined,
       charge_history: hasActual ? [{
         id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         timestamp: new Date().toISOString(),
-        source: 'steadfast_api',
+        source: params.manual ? 'manual' : 'steadfast_api',
         previous_charge: null,
         new_charge: actualCharge!,
         actor_id: params.actor_id,
         actor_name: params.actor_name,
-        notes: 'Initial confirmed charge from Steadfast booking response'
+        notes: params.manual
+          ? `Initial confirmed charge entered from ${providerLabel} portal`
+          : `Initial confirmed charge from ${providerLabel} booking response`
       }] : [],
       customer_delivery_charge: customerCharge,
       actual_courier_cost: actualCharge,
       package_weight_grams: order.package_weight_grams || 500,
-      destination_zone: calc.zone,
-      delivery_zone: calc.zone,
+      destination_zone: breakdown.zone,
+      delivery_zone: breakdown.zone,
       booked_at: new Date().toISOString(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       payout_status: 'pending',
       payout_amount: params.merchant_payout !== undefined ? params.merchant_payout : (actualCharge !== null ? order.total - actualCharge : order.total),
+      notes: params.notes,
     };
     this.courierBookings.set(bookingId, booking);
 
@@ -3280,13 +3748,13 @@ export class MirageDB {
       'courier_booking_created',
       'order',
       order.id,
-      `Order ${order.invoice_number} booked with Steadfast (Consignment #${consignmentIdStr}, Tracking: ${tracking}). Estimated Fee: \u09F3${estimatedCharge}, Actual Fee: ${actualCharge !== null ? '\u09F3' + actualCharge : 'Pending Confirmation'}, Customer Delivery: \u09F3${customerCharge}, Variance: ${variance !== null ? '\u09F3' + variance : 'Pending'}. Awaiting thermal label print + physical dispatch.`
+      `Order ${order.invoice_number} booked with ${providerLabel} (Consignment #${consignmentIdStr}, Tracking: ${tracking}, Tariff: ${breakdown.agreement_id || 'default'}). Estimated Fee: ৳${estimatedCharge}, Actual Fee: ${actualCharge !== null ? '৳' + actualCharge : 'Pending Confirmation'}, Customer Delivery: ৳${customerCharge}, Variance: ${variance !== null ? '৳' + variance : 'Pending'}. Awaiting thermal label print + physical dispatch.`
     );
 
     this.notifications.unshift({
       id: `NOTIF-${Date.now()}`,
       type: 'system',
-      message: `Order ${order.invoice_number} booked with Steadfast (${tracking}) [Consignment #${consignmentIdStr}] \u2014 awaiting label print & dispatch`,
+      message: `Order ${order.invoice_number} booked with ${providerLabel} (${tracking}) [Consignment #${consignmentIdStr}] — awaiting label print & dispatch`,
       ref_type: 'order',
       ref_id: order.id,
       read: false,
@@ -3358,6 +3826,7 @@ export class MirageDB {
 
   public recordManualCourierBooking(params: {
     order_id: string;
+    provider?: CourierProviderId;
     consignment_id: string;
     tracking_code: string;
     actual_charge?: number;
@@ -3365,13 +3834,16 @@ export class MirageDB {
     actor_id: string;
     actor_name: string;
   }): Order {
+    const provider = this.assertValidCourierProvider(params.provider || 'steadfast');
+    const providerLabel = this.getCourierProviderLabel(provider);
     const cid = String(params.consignment_id || '').trim();
     const tracking = String(params.tracking_code || '').trim();
     if (!cid || !tracking) {
-      throw new Error('Both Steadfast Portal Consignment ID and Tracking Code are required for manual entry.');
+      throw new Error(`Both ${providerLabel} Portal Consignment ID and Tracking Code are required for manual entry.`);
     }
     const order = this.recordCourierBooking({
       order_id: params.order_id,
+      provider,
       consignment_id: cid,
       tracking_code: tracking,
       actual_charge: params.actual_charge,
@@ -3386,7 +3858,7 @@ export class MirageDB {
       'courier_manual_booking_recorded',
       'order',
       order.id,
-      `Manual Steadfast portal booking recorded for ${order.invoice_number} (CID: ${cid}, Tracking: ${tracking})${params.notes ? ` — ${params.notes}` : ''}`
+      `Manual ${providerLabel} portal booking recorded for ${order.invoice_number} (CID: ${cid}, Tracking: ${tracking})${params.notes ? ` — ${params.notes}` : ''}`
     );
     this.persistToDisk();
     return order;
@@ -3502,7 +3974,7 @@ export class MirageDB {
       return order;
     }
     if (!order.courier_booked || !order.courier_tracking_code) {
-      throw new Error(`Order ${order.invoice_number} is not booked with Steadfast yet. Book with Steadfast before dispatching.`);
+      throw new Error(`Order ${order.invoice_number} is not booked with a courier yet. Book before dispatching.`);
     }
     if (!order.label_printed) {
       throw new Error(`Order ${order.invoice_number} has no printed courier label. Print & attach the 4x6 thermal label before dispatching.`);
@@ -3511,6 +3983,7 @@ export class MirageDB {
       throw new Error(`Order ${order.invoice_number} label not verified. Scan the consignment/tracking barcode on the printed label before dispatching.`);
     }
 
+    const providerLabel = this.getCourierProviderLabel(order.courier_provider || 'steadfast');
     order.status = 'dispatched';
     order.dispatched_by = params.actor_id;
     order.dispatched_by_name = params.actor_name;
@@ -3523,13 +3996,13 @@ export class MirageDB {
       'order_dispatched',
       'order',
       order.id,
-      `Order ${order.invoice_number} dispatched (booked: ${order.courier_tracking_code}). Left the Packing queue. Further tracking from Steadfast.`
+      `Order ${order.invoice_number} dispatched via ${providerLabel} (booked: ${order.courier_tracking_code}). Left the Packing queue.`
     );
 
     this.notifications.unshift({
       id: `NOTIF-${Date.now()}`,
       type: 'system',
-      message: `Order ${order.invoice_number} dispatched to courier (${order.courier_tracking_code})`,
+      message: `Order ${order.invoice_number} dispatched to ${providerLabel} (${order.courier_tracking_code})`,
       ref_type: 'order',
       ref_id: order.id,
       read: false,
@@ -3539,11 +4012,12 @@ export class MirageDB {
     return order;
   }
 
-  // Legacy booking wrapper \u2014 books with Steadfast (does NOT dispatch).
+  // Legacy booking wrapper — books with courier (does NOT dispatch).
   // Physical dispatch is a separate step (recordDispatch) that requires the
   // label to have been printed and verified. See the Packing section 35/40.
   public bookOrderWithCourier(params: {
     order_id: string;
+    provider?: CourierProviderId;
     consignment_id?: number | string;
     tracking_code?: string;
     actual_charge?: number;
@@ -3555,6 +4029,7 @@ export class MirageDB {
   }): Order {
     return this.recordCourierBooking({
       order_id: params.order_id,
+      provider: params.provider,
       consignment_id: params.consignment_id || `STF-${Date.now().toString().slice(-6)}`,
       tracking_code: params.tracking_code || `STF-${Date.now().toString().slice(-6)}`,
       actual_charge: params.actual_charge,
@@ -3634,30 +4109,70 @@ export class MirageDB {
       // revenue/COGS journal entry \u2014 that would double-count it.
       const alreadyDelivered = order.status === 'delivered';
       if (!alreadyDelivered) {
-        booking.delivered_at = new Date().toISOString();
+        const deliveredIso = new Date().toISOString();
+        booking.delivered_at = deliveredIso;
         order.status = 'delivered';
-        order.updated_at = new Date().toISOString();
+        order.delivered_at = deliveredIso;
+        order.delivery_date = deliveredIso.slice(0, 10);
+        order.updated_at = deliveredIso;
       } else {
         booking.status = params.new_status;
       }
 
       if (!alreadyDelivered) {
         // Post Double-Entry Journal on Delivered (Section 15.0, 15.15)
-        // Dr Courier Receivable (COD total)
-        // Cr Sales Revenue (Net product sale)
-        // Cr Delivery Income (Customer delivery fee)
-        // Dr COGS
-        // Cr Inventory
+        // Clear any pre-delivery Customer Advance (2020) and recognize Courier Receivable (1100) for remaining COD
+        // Credit Sales Revenue (4010), Delivery Income (4020), Service Income (4025)
+        // Dr COGS (5010) / Cr Inventory (1200)
         const totalCOGS = order.items.reduce((s, i) => s + (i.unit_cost_at_sale * i.quantity), 0);
-        const netProductRevenue = order.subtotal - order.discount_amount;
-        const deliveryIncome = order.delivery_charge;
+        const netProductRevenue = Math.max(0, order.subtotal - order.discount_amount);
+        const deliveryIncome = order.delivery_charge || 0;
         const extraServiceIncome = order.extra_fee_total ?? (order.extra_expenses || []).reduce((s, ex) => s + (ex.customer_fee || 0), 0);
 
-        const deliveryJournalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [
-          { account_id: 'acc_courier_rec', debit: order.total, credit: 0, line_desc: `COD collection receivable for ${order.invoice_number}` },
-          { account_id: 'acc_sales_rev', debit: 0, credit: netProductRevenue, line_desc: `Product revenue for ${order.invoice_number}` },
-          { account_id: 'acc_deliv_inc', debit: 0, credit: deliveryIncome, line_desc: `Delivery charge income for ${order.invoice_number}` },
-        ];
+        const priorAdvancePaid = (order.payments || [])
+          .filter(p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0)
+          .reduce((s, p) => s + Number(p.amount || 0), 0);
+        const remainingCodReceivable = Math.max(0, order.total - priorAdvancePaid);
+        const carrierName =
+          (order.courier_provider || booking.courier_provider) === 'pathao'
+            ? 'Pathao'
+            : (order.courier_provider || booking.courier_provider) === 'carrybee'
+            ? 'CarryBee'
+            : 'Steadfast';
+
+        const deliveryJournalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
+        if (priorAdvancePaid > 0.01) {
+          deliveryJournalLines.push({
+            account_id: 'acc_cust_adv',
+            debit: priorAdvancePaid,
+            credit: 0,
+            line_desc: `Apply pre-delivery customer advance for ${order.invoice_number}`,
+          });
+        }
+        if (remainingCodReceivable > 0.01) {
+          deliveryJournalLines.push({
+            account_id: 'acc_courier_rec',
+            debit: remainingCodReceivable,
+            credit: 0,
+            line_desc: `COD collection receivable (${carrierName}) for ${order.invoice_number}`,
+          });
+        }
+        if (netProductRevenue > 0) {
+          deliveryJournalLines.push({
+            account_id: 'acc_sales_rev',
+            debit: 0,
+            credit: netProductRevenue,
+            line_desc: `Product revenue for ${order.invoice_number}`,
+          });
+        }
+        if (deliveryIncome > 0) {
+          deliveryJournalLines.push({
+            account_id: 'acc_deliv_inc',
+            debit: 0,
+            credit: deliveryIncome,
+            line_desc: `Delivery charge income for ${order.invoice_number}`,
+          });
+        }
         if (extraServiceIncome > 0) {
           deliveryJournalLines.push({
             account_id: this.getServiceIncomeAccountId(),
@@ -3666,24 +4181,34 @@ export class MirageDB {
             line_desc: `Extra service / wrapping fee for ${order.invoice_number}`,
           });
         }
-        deliveryJournalLines.push(
-          { account_id: 'acc_cogs', debit: totalCOGS, credit: 0, line_desc: `COGS for ${order.invoice_number}` },
-          { account_id: 'acc_inventory', debit: 0, credit: totalCOGS, line_desc: `Inventory reduction for ${order.invoice_number}` }
-        );
+        if (totalCOGS > 0) {
+          deliveryJournalLines.push(
+            { account_id: 'acc_cogs', debit: totalCOGS, credit: 0, line_desc: `COGS for ${order.invoice_number}` },
+            { account_id: 'acc_inventory', debit: 0, credit: totalCOGS, line_desc: `Inventory reduction for ${order.invoice_number}` }
+          );
+        }
 
-        this.postJournal(
-          new Date().toISOString().slice(0, 10),
-          'courier_delivered',
-          order.id,
-          `Steadfast COD Delivered: ${order.invoice_number} (${order.customer_name})`,
-          deliveryJournalLines,
-          params.actor_name || 'System',
-          undefined,
-          'pos_sale',
-          'order',
-          order.id,
-          'courier_delivered'
-        );
+        if (deliveryJournalLines.length > 0) {
+          this.postJournal(
+            new Date().toISOString().slice(0, 10),
+            'courier_delivered',
+            order.id,
+            `${carrierName} COD Delivered: ${order.invoice_number} (${order.customer_name})`,
+            deliveryJournalLines,
+            params.actor_name || 'System',
+            params.actor_id,
+            'pos_sale',
+            'order',
+            order.id,
+            'courier_delivered'
+          );
+        }
+
+        const custForStats = this.customers.get(order.customer_id);
+        if (custForStats && !custForStats.is_anonymous && custForStats.id !== ANON_WALKIN_CUSTOMER_ID) {
+          custForStats.completed_count = (custForStats.completed_count || 0) + 1;
+          custForStats.total_spent = (custForStats.total_spent || 0) + order.total;
+        }
 
         this.logAudit(
           params.actor_id,
@@ -3691,7 +4216,7 @@ export class MirageDB {
           'courier_delivered',
           'order',
           order.id,
-          `Order ${order.invoice_number} marked Delivered by Steadfast. Revenue \u09F3${netProductRevenue} & COGS \u09F3${totalCOGS} recognized.`
+          `Order ${order.invoice_number} marked Delivered by ${carrierName}. Revenue ৳${netProductRevenue} & COGS ৳${totalCOGS} recognized.`
         );
 
         const custForLoyalty = this.customers.get(order.customer_id);
@@ -4008,7 +4533,7 @@ export class MirageDB {
       throw new Error(`Payment amount (৳${amt}) cannot exceed remaining balance due (৳${remainingReceivable})`);
     }
 
-    const acc = this.resolveChartAccount(params.payment_account_id || 'acc_bkash');
+    const acc = this.resolveChartAccount(params.payment_account_id || paymentMethodToAccountId(params.method));
     if (!acc) throw new Error('Payment account not found');
     const targetAccount = acc.id;
 
@@ -4026,24 +4551,31 @@ export class MirageDB {
     order.payments.push(paymentTxn);
 
     const newTotalDirect = completedDirectPaid + amt;
-    const remainingCod = Math.max(0, order.total - newTotalDirect);
+    const remainingBalance = Math.max(0, order.total - newTotalDirect);
 
     const pendingCodIdx = order.payments.findIndex(p => p.method === 'cod_pending');
     if (pendingCodIdx >= 0) {
-      if (remainingCod === 0) {
+      if (remainingBalance === 0) {
         order.payments.splice(pendingCodIdx, 1);
       } else {
-        order.payments[pendingCodIdx].amount = remainingCod;
+        order.payments[pendingCodIdx].amount = remainingBalance;
       }
     }
+
+    const isCourierOrder =
+      order.fulfillment_method === 'steadfast' ||
+      Boolean(order.courier_provider && ['steadfast', 'pathao', 'carrybee'].includes(order.courier_provider));
 
     const booking = Array.from(this.courierBookings.values()).find(
       b => b.order_id === order.id || b.invoice_number === order.invoice_number
     );
-    order.due_amount = remainingCod;
-    order.courier_cod_amount = remainingCod;
+    order.paid_amount = newTotalDirect;
+    order.due_amount = remainingBalance;
+    if (isCourierOrder || booking) {
+      order.courier_cod_amount = remainingBalance;
+    }
     if (booking) {
-      booking.cod_amount = remainingCod;
+      booking.cod_amount = remainingBalance;
       booking.updated_at = new Date().toISOString();
     }
 
@@ -4052,22 +4584,40 @@ export class MirageDB {
       order.notes = (order.notes ? order.notes + '\n' : '') + params.notes;
     }
 
-    // Post Double-Entry Journal for customer direct payment (Section 15.0 & 15.5)
+    // Determine canonical GL credit account:
+    // - Pre-delivery (not delivered yet): Credit Customer Advances & Unearned Revenue (2020)
+    // - Delivered Courier COD order: Credit Courier Receivable (1100)
+    // - Delivered Walk-in / In-house / Self-pickup: Credit Customer Accounts Receivable (1110)
+    const isOrderDelivered = order.status === 'delivered';
+    const creditAccountId = !isOrderDelivered
+      ? 'acc_cust_adv'
+      : isCourierOrder
+      ? 'acc_courier_rec'
+      : 'acc_cust_rec';
+    const journalTxType: JournalTransactionType = !isOrderDelivered ? 'deposit' : 'pos_sale';
+
     this.postJournal(
       new Date().toISOString().slice(0, 10),
       'customer_direct_payment',
       order.id,
-      `Direct Customer Payment for ${order.invoice_number} via ${params.method.toUpperCase()} (${params.transaction_ref || 'No Ref'})`,
+      `Customer Payment (${!isOrderDelivered ? 'Advance' : 'Settlement'}) for ${order.invoice_number} via ${params.method.toUpperCase()} (${params.transaction_ref || 'No Ref'})`,
       [
         { account_id: targetAccount, debit: amt, credit: 0, line_desc: `Payment received in ${acc.name}` },
-        { account_id: 'acc_courier_rec', debit: 0, credit: amt, line_desc: `Receivable reduction for ${order.invoice_number}` },
+        {
+          account_id: creditAccountId,
+          debit: 0,
+          credit: amt,
+          line_desc: !isOrderDelivered
+            ? `Pre-delivery advance recorded for ${order.invoice_number}`
+            : `Receivable reduction for ${order.invoice_number}`,
+        },
       ],
       params.actor_name,
-      undefined,
-      'pos_sale',
+      params.actor_id,
+      journalTxType,
       'order',
       order.id,
-      `direct_payment_${params.method}_${params.transaction_ref || completedDirectPaid + amt}`
+      `direct_payment_${params.method}_${params.transaction_ref || newTotalDirect}`
     );
 
     this.logAudit(
@@ -4076,10 +4626,293 @@ export class MirageDB {
       'order_payment_recorded',
       'order',
       order.id,
-      `Recorded direct customer payment of ৳${amt} for ${order.invoice_number} via ${params.method.toUpperCase()}. Remaining COD: ৳${remainingCod}.`
+      `Recorded customer ${!isOrderDelivered ? 'advance' : 'payment'} of ৳${amt} for ${order.invoice_number} via ${params.method.toUpperCase()}. Remaining balance: ৳${remainingBalance}.`
     );
 
     return order;
+  }
+
+  public markOrderDelivered(params: {
+    order_id: string;
+    actor_id: string;
+    actor_name: string;
+    collect_amount?: number;
+    payment_method?: 'cash' | 'bkash' | 'nagad' | 'bank' | 'card';
+    payment_account_id?: string;
+    transaction_ref?: string;
+    notes?: string;
+  }): Order {
+    const order = this.orders.get(params.order_id);
+    if (!order) throw new Error('Order not found');
+    if (order.status === 'cancelled' || order.status === 'returned' || order.status === 'rto') {
+      throw new Error(`Cannot mark order ${order.invoice_number} delivered from status "${order.status}".`);
+    }
+    if (order.fulfillment_method === 'steadfast') {
+      throw new Error('Courier orders must be marked delivered via Courier Status Sync or Courier Webhook.');
+    }
+
+    // Idempotent return if already delivered
+    if (order.status === 'delivered') {
+      return order;
+    }
+
+    // If still in confirmed state (e.g. direct handoff / self-pickup without separate pack click), pack now to deduct Shop Floor inventory & snapshot COGS
+    if (order.status === 'confirmed') {
+      this.packOrder({
+        order_id: order.id,
+        actor_id: params.actor_id,
+        actor_name: params.actor_name,
+        qa_notes: params.notes,
+      });
+    }
+
+    const priorAdvancePaid = (order.payments || [])
+      .filter(p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0)
+      .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+    const collectAmount = params.collect_amount !== undefined ? Number(params.collect_amount) : 0;
+    if (!Number.isFinite(collectAmount) || collectAmount < 0) {
+      throw new Error('Collected payment amount must be a valid non-negative number.');
+    }
+    const maxCollectible = Math.max(0, order.total - priorAdvancePaid);
+    if (collectAmount > maxCollectible + 0.01) {
+      throw new Error(`Collected amount (৳${collectAmount}) exceeds remaining order due (৳${maxCollectible}).`);
+    }
+
+    let collectedNowAccId: string | null = null;
+    if (collectAmount > 0.01) {
+      const payMethod = params.payment_method || 'cash';
+      const resolvedAcc = this.resolveChartAccount(params.payment_account_id || paymentMethodToAccountId(payMethod));
+      if (!resolvedAcc) throw new Error('Collection payment account not found.');
+      collectedNowAccId = resolvedAcc.id;
+      order.payments.push({
+        id: `PAY-${Date.now()}-${this.nextPayNumber++}`,
+        order_id: order.id,
+        amount: collectAmount,
+        method: payMethod,
+        payment_account_id: resolvedAcc.id,
+        transaction_ref: params.transaction_ref,
+        received_by: params.actor_name,
+        status: 'completed',
+        payment_date: new Date().toISOString().slice(0, 10),
+        notes: params.notes || 'Collected on hand-delivery / pickup',
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    const totalPaid = priorAdvancePaid + collectAmount;
+    const remainingCustomerDue = Math.max(0, order.total - totalPaid);
+    const pendingIdx = order.payments.findIndex(p => p.method === 'cod_pending');
+    if (pendingIdx >= 0) {
+      if (remainingCustomerDue <= 0.01) {
+        order.payments.splice(pendingIdx, 1);
+      } else {
+        order.payments[pendingIdx].amount = remainingCustomerDue;
+        order.payments[pendingIdx].payment_account_id = 'acc_cust_rec';
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = 'delivered';
+    order.delivered_at = nowIso;
+    order.delivery_date = nowIso.slice(0, 10);
+    order.paid_amount = totalPaid;
+    order.due_amount = remainingCustomerDue;
+    if (!order.delivered_by_user_id) {
+      order.delivered_by_user_id = params.actor_id;
+      order.delivered_by_name = params.actor_name;
+    }
+    order.updated_at = nowIso;
+
+    // Recognize Revenue, Delivery, Service Income, COGS, Clear Pre-delivery Advances (2020), Book Cash/AR (1110)
+    const totalCOGS = order.items.reduce((s, i) => s + (i.unit_cost_at_sale * i.quantity), 0);
+    const netProductRevenue = Math.max(0, order.subtotal - order.discount_amount);
+    const deliveryIncome = order.delivery_charge || 0;
+    const extraServiceIncome = order.extra_fee_total ?? (order.extra_expenses || []).reduce((s, ex) => s + (ex.customer_fee || 0), 0);
+
+    const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
+    if (priorAdvancePaid > 0.01) {
+      journalLines.push({
+        account_id: 'acc_cust_adv',
+        debit: priorAdvancePaid,
+        credit: 0,
+        line_desc: `Clear customer advance for ${order.invoice_number}`,
+      });
+    }
+    if (collectAmount > 0.01 && collectedNowAccId) {
+      journalLines.push({
+        account_id: collectedNowAccId,
+        debit: collectAmount,
+        credit: 0,
+        line_desc: `Delivery/pickup collection for ${order.invoice_number}`,
+      });
+    }
+    if (remainingCustomerDue > 0.01) {
+      journalLines.push({
+        account_id: 'acc_cust_rec',
+        debit: remainingCustomerDue,
+        credit: 0,
+        line_desc: `Customer accounts receivable for ${order.invoice_number}`,
+      });
+    }
+    if (netProductRevenue > 0) {
+      journalLines.push({
+        account_id: 'acc_sales_rev',
+        debit: 0,
+        credit: netProductRevenue,
+        line_desc: `Product revenue for ${order.invoice_number}`,
+      });
+    }
+    if (deliveryIncome > 0) {
+      journalLines.push({
+        account_id: 'acc_deliv_inc',
+        debit: 0,
+        credit: deliveryIncome,
+        line_desc: `Delivery income for ${order.invoice_number}`,
+      });
+    }
+    if (extraServiceIncome > 0) {
+      journalLines.push({
+        account_id: this.getServiceIncomeAccountId(),
+        debit: 0,
+        credit: extraServiceIncome,
+        line_desc: `Service income for ${order.invoice_number}`,
+      });
+    }
+    if (totalCOGS > 0) {
+      journalLines.push(
+        { account_id: 'acc_cogs', debit: totalCOGS, credit: 0, line_desc: `COGS for ${order.invoice_number}` },
+        { account_id: 'acc_inventory', debit: 0, credit: totalCOGS, line_desc: `Inventory reduction for ${order.invoice_number}` }
+      );
+    }
+
+    if (journalLines.length > 0) {
+      this.postJournal(
+        nowIso.slice(0, 10),
+        'order_delivered',
+        order.id,
+        `Order Delivered (${order.fulfillment_method}): ${order.invoice_number} (${order.customer_name})`,
+        journalLines,
+        params.actor_name,
+        params.actor_id,
+        'pos_sale',
+        'order',
+        order.id,
+        'order_delivered'
+      );
+    }
+
+    const cust = this.customers.get(order.customer_id);
+    if (cust && !cust.is_anonymous && cust.id !== ANON_WALKIN_CUSTOMER_ID) {
+      cust.completed_count = (cust.completed_count || 0) + 1;
+      cust.total_spent = (cust.total_spent || 0) + order.total;
+      if (cust.membership_enrolled) {
+        this.awardMembershipPointsForCompletedOrder(order, cust, params.actor_id, params.actor_name);
+      }
+    }
+
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'order_delivered',
+      'order',
+      order.id,
+      `Order ${order.invoice_number} marked Delivered (${order.fulfillment_method}). Collected ৳${collectAmount}, Customer Due ৳${remainingCustomerDue}.`
+    );
+
+    return order;
+  }
+
+  public createOrderFinancialAdjustment(params: {
+    order_id: string;
+    adjustment_type: OrderFinancialAdjustment['adjustment_type'];
+    direction: 'increase_profit' | 'decrease_profit';
+    amount: number;
+    offset_account_id?: string;
+    reason: string;
+    actor_id: string;
+    actor_name: string;
+  }): { adjustment: OrderFinancialAdjustment; order: Order; journal_entry: JournalEntry } {
+    const order = this.orders.get(params.order_id);
+    if (!order) throw new Error('Order not found');
+    const amt = Math.round(Number(params.amount || 0) * 100) / 100;
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error('Adjustment amount must be a positive number.');
+    }
+    const reason = String(params.reason || '').trim();
+    if (!reason) {
+      throw new Error('Adjustment reason is required for the audit log.');
+    }
+
+    const offsetAcc = this.resolveChartAccount(params.offset_account_id || 'acc_courier_rec') || this.accounts.get('acc_gain_loss_adj')!;
+    const adjAccId =
+      params.adjustment_type === 'courier_variance' && this.accounts.has('acc_courier_discrepancy')
+        ? 'acc_courier_discrepancy'
+        : this.accounts.has('acc_gain_loss_adj')
+        ? 'acc_gain_loss_adj'
+        : 'acc_office_exp';
+
+    if (offsetAcc.id === adjAccId) {
+      throw new Error('Offset account must be different from the adjustment GL account.');
+    }
+
+    const lines =
+      params.direction === 'decrease_profit'
+        ? [
+            { account_id: adjAccId, debit: amt, credit: 0, line_desc: `${order.invoice_number} adjustment: ${reason}` },
+            { account_id: offsetAcc.id, debit: 0, credit: amt, line_desc: `Order financial adjustment offset (${order.invoice_number})` },
+          ]
+        : [
+            { account_id: offsetAcc.id, debit: amt, credit: 0, line_desc: `Order financial adjustment recovery (${order.invoice_number})` },
+            { account_id: adjAccId, debit: 0, credit: amt, line_desc: `${order.invoice_number} adjustment: ${reason}` },
+          ];
+
+    const adjId = `OFA-${Date.now()}-${this.nextFinancialAdjSeq++}`;
+    const je = this.postJournal(
+      new Date().toISOString().slice(0, 10),
+      'order_financial_adjustment',
+      order.id,
+      `Order Financial Adjustment (${order.invoice_number}): ${reason}`,
+      lines,
+      params.actor_name,
+      params.actor_id,
+      'manual_adjustment',
+      'order',
+      order.id,
+      `order_fin_adj_${adjId}`
+    );
+
+    const adj: OrderFinancialAdjustment = {
+      id: adjId,
+      order_id: order.id,
+      invoice_number: order.invoice_number,
+      adjustment_type: params.adjustment_type,
+      direction: params.direction,
+      amount: amt,
+      offset_account_id: offsetAcc.id,
+      offset_account_name: offsetAcc.name,
+      reason,
+      journal_entry_id: je.id,
+      created_by_id: params.actor_id,
+      created_by_name: params.actor_name,
+      created_at: new Date().toISOString(),
+    };
+
+    order.financial_adjustments = order.financial_adjustments || [];
+    order.financial_adjustments.push(adj);
+    order.updated_at = new Date().toISOString();
+    this.orderFinancialAdjustments.set(adj.id, adj);
+
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'order_financial_adjustment_posted',
+      'order',
+      order.id,
+      `Posted ${params.direction} financial adjustment of ৳${amt} on ${order.invoice_number} (${params.adjustment_type}): ${reason}. Journal: ${je.entry_number}`
+    );
+
+    return { adjustment: adj, order, journal_entry: je };
   }
 
   public getSettlementBatches(): CourierSettlementBatch[] {
@@ -4097,7 +4930,7 @@ export class MirageDB {
   public createSettlementBatch(params: {
     date_from: string;
     date_to: string;
-    carrier?: 'steadfast' | 'other';
+    carrier?: CourierProviderId | 'other';
     booking_ids?: string[];
     deposit_account_id?: string;
     deposit_reference?: string;
@@ -4108,12 +4941,22 @@ export class MirageDB {
       booking_id: string;
       actual_cod_collected?: number;
       actual_courier_charge?: number;
+      base_fee?: number;
+      weight_surcharge?: number;
+      cod_fee?: number;
+      vat_fee?: number;
+      return_fee?: number;
+      adjustment_amount?: number;
       notes?: string;
     }>;
     actor_id: string;
     actor_name: string;
   }): CourierSettlementBatch {
-    const carrier = params.carrier || 'steadfast';
+    const rawCarrier = String(params.carrier || 'steadfast').toLowerCase().trim();
+    if (rawCarrier !== 'steadfast' && rawCarrier !== 'pathao' && rawCarrier !== 'carrybee' && rawCarrier !== 'other') {
+      throw new Error(`Unsupported settlement carrier "${params.carrier}". Supported couriers are Steadfast, Pathao, CarryBee, or Other.`);
+    }
+    const carrier = rawCarrier as CourierProviderId | 'other';
     const dateFrom = params.date_from;
     const dateTo = params.date_to;
 
@@ -4134,6 +4977,8 @@ export class MirageDB {
       bookingsToInclude = Array.from(this.courierBookings.values()).filter(b => {
         if (b.payout_status === 'reconciled') return false;
         if (b.status !== 'delivered' && b.status !== 'rto') return false;
+        const bProvider = b.courier_provider || 'steadfast';
+        if (carrier !== 'other' && bProvider !== carrier) return false;
         const bDate = b.delivered_at || b.updated_at || b.booked_at || b.created_at;
         if (!bDate) return false;
         const ts = new Date(bDate).getTime();
@@ -4145,7 +4990,7 @@ export class MirageDB {
       throw new Error('No eligible unsettled courier bookings found for the selected date range and criteria.');
     }
 
-    const overridesMap = new Map<string, { actual_cod_collected?: number; actual_courier_charge?: number; notes?: string }>();
+    const overridesMap = new Map<string, NonNullable<typeof params.item_overrides>[number]>();
     if (params.item_overrides) {
       params.item_overrides.forEach(o => overridesMap.set(o.booking_id, o));
     }
@@ -4153,6 +4998,7 @@ export class MirageDB {
     const items: SettlementBatchItem[] = bookingsToInclude.map(b => {
       const isRTO = b.status === 'rto';
       const override = overridesMap.get(b.id);
+      const bProvider = b.courier_provider || (carrier !== 'other' ? carrier : 'steadfast');
 
       const expectedCod = isRTO ? 0 : Number(b.cod_amount || 0);
       const actualCodCollected = override?.actual_cod_collected !== undefined
@@ -4160,10 +5006,52 @@ export class MirageDB {
         : expectedCod;
 
       const customerDeliveryCharge = Number(b.delivery_charge || 0);
-      const defaultCarrierCharge = isRTO ? (b.actual_charge ?? 100) : (b.actual_charge ?? b.estimated_charge ?? 70);
+      const computedBreakdown = b.charge_breakdown || this.calculateCourierChargeBreakdown({
+        provider: bProvider,
+        address: b.delivery_address || '',
+        weight_grams: b.package_weight_grams,
+        cod_amount: expectedCod,
+        is_rto: isRTO,
+        as_of_date: (b.booked_at || b.created_at || new Date().toISOString()).slice(0, 10),
+      });
+
+      const baseFee = override?.base_fee !== undefined
+        ? Number(override.base_fee)
+        : isRTO
+        ? 0
+        : Number(computedBreakdown.base_fee || 0);
+      const weightSurcharge = override?.weight_surcharge !== undefined
+        ? Number(override.weight_surcharge)
+        : isRTO
+        ? 0
+        : Number(computedBreakdown.weight_surcharge || 0);
+      const codFee = override?.cod_fee !== undefined
+        ? Number(override.cod_fee)
+        : isRTO
+        ? 0
+        : Number(computedBreakdown.cod_fee || 0);
+      const vatFee = override?.vat_fee !== undefined
+        ? Number(override.vat_fee)
+        : Number(computedBreakdown.vat_fee || 0);
+      const returnFee = override?.return_fee !== undefined
+        ? Number(override.return_fee)
+        : isRTO
+        ? Number(computedBreakdown.return_fee || computedBreakdown.estimated_total || 100)
+        : 0;
+
+      const itemizedSum = baseFee + weightSurcharge + codFee + vatFee + returnFee;
+      const defaultCarrierCharge =
+        b.actual_charge !== undefined && b.actual_charge !== null
+          ? Number(b.actual_charge)
+          : (itemizedSum > 0 ? itemizedSum : (b.estimated_charge ?? 70));
+
       const actualCourierCharge = override?.actual_courier_charge !== undefined
         ? Number(override.actual_courier_charge)
         : defaultCarrierCharge;
+
+      const adjustmentAmount = override?.adjustment_amount !== undefined
+        ? Number(override.adjustment_amount)
+        : Math.round((actualCourierCharge - itemizedSum) * 100) / 100;
 
       const variance = customerDeliveryCharge - actualCourierCharge;
       const netPayout = actualCodCollected - actualCourierCharge;
@@ -4175,10 +5063,17 @@ export class MirageDB {
         consignment_no: b.consignment_no,
         customer_name: b.customer_name,
         customer_phone: b.customer_phone,
+        courier_provider: bProvider,
         status: b.status,
         expected_cod: expectedCod,
         actual_cod_collected: actualCodCollected,
         customer_delivery_charge: customerDeliveryCharge,
+        base_fee: baseFee,
+        weight_surcharge: weightSurcharge,
+        cod_fee: codFee,
+        vat_fee: vatFee,
+        return_fee: returnFee,
+        adjustment_amount: adjustmentAmount,
         actual_courier_charge: actualCourierCharge,
         variance,
         net_payout: netPayout,
@@ -4193,6 +5088,12 @@ export class MirageDB {
     const totalExpectedCod = items.reduce((s, i) => s + i.expected_cod, 0);
     const totalCodCollected = items.reduce((s, i) => s + i.actual_cod_collected, 0);
     const totalCustomerDelivery = items.reduce((s, i) => s + i.customer_delivery_charge, 0);
+    const totalBaseFee = items.reduce((s, i) => s + Number(i.base_fee || 0), 0);
+    const totalWeightSurcharge = items.reduce((s, i) => s + Number(i.weight_surcharge || 0), 0);
+    const totalCodFee = items.reduce((s, i) => s + Number(i.cod_fee || 0), 0);
+    const totalVatFee = items.reduce((s, i) => s + Number(i.vat_fee || 0), 0);
+    const totalReturnFee = items.reduce((s, i) => s + Number(i.return_fee || 0), 0);
+    const totalManualAdjustment = items.reduce((s, i) => s + Number(i.adjustment_amount || 0), 0);
     const totalActualCourierCharges = items.reduce((s, i) => s + i.actual_courier_charge, 0);
     const netCalculatedPayout = totalCodCollected - totalActualCourierCharges;
 
@@ -4204,8 +5105,9 @@ export class MirageDB {
     const acc = this.resolveChartAccount(params.deposit_account_id || 'acc_bank');
     const targetAccount = acc ? acc.id : 'acc_bank';
 
+    const prefix = carrier === 'pathao' ? 'PT' : carrier === 'carrybee' ? 'CB' : carrier === 'other' ? 'CR' : 'ST';
     const batchId = `BATCH-${Date.now()}`;
-    const batchNumber = `ST-BATCH-${new Date().getFullYear()}-${String(this.nextSettlementBatchNumber++).padStart(4, '0')}`;
+    const batchNumber = `${prefix}-BATCH-${new Date().getFullYear()}-${String(this.nextSettlementBatchNumber++).padStart(4, '0')}`;
 
     const batch: CourierSettlementBatch = {
       id: batchId,
@@ -4220,10 +5122,17 @@ export class MirageDB {
       total_expected_cod: totalExpectedCod,
       total_cod_collected: totalCodCollected,
       total_customer_delivery_charge: totalCustomerDelivery,
+      total_base_fee: totalBaseFee,
+      total_weight_surcharge: totalWeightSurcharge,
+      total_cod_fee: totalCodFee,
+      total_vat_fee: totalVatFee,
+      total_return_fee: totalReturnFee,
+      total_manual_adjustment: totalManualAdjustment,
       total_actual_courier_charges: totalActualCourierCharges,
       net_calculated_payout: netCalculatedPayout,
       actual_bank_payout: actualBankPayout,
       discrepancy_amount: discrepancyAmount,
+      discrepancy_acknowledged: Math.abs(discrepancyAmount) <= 0.01,
       deposit_account_id: targetAccount,
       deposit_account_name: acc?.name || 'City Bank Account',
       deposit_reference: params.deposit_reference,
@@ -4249,7 +5158,7 @@ export class MirageDB {
       'courier_settlement_batch_created',
       'settlement_batch',
       batch.id,
-      `Created draft courier settlement batch ${batch.batch_number} with ${totalOrders} orders (Delivered: ${totalDelivered}, RTO: ${totalRTO}). Calculated Net: ৳${netCalculatedPayout}.`
+      `Created draft ${this.getCourierProviderLabel(carrier)} settlement batch ${batch.batch_number} with ${totalOrders} orders (Delivered: ${totalDelivered}, RTO: ${totalRTO}). Calculated Net: ৳${netCalculatedPayout}.`
     );
 
     return batch;
@@ -4277,10 +5186,26 @@ export class MirageDB {
 
     if (params.items) {
       batch.items = params.items.map(item => {
-        const variance = Number(item.customer_delivery_charge) - Number(item.actual_courier_charge);
-        const netPayout = Number(item.actual_cod_collected) - Number(item.actual_courier_charge);
+        const baseFee = Number(item.base_fee || 0);
+        const weightSurcharge = Number(item.weight_surcharge || 0);
+        const codFee = Number(item.cod_fee || 0);
+        const vatFee = Number(item.vat_fee || 0);
+        const returnFee = Number(item.return_fee || 0);
+        const itemized = baseFee + weightSurcharge + codFee + vatFee + returnFee;
+        const actualCourierCharge = Number(item.actual_courier_charge || 0);
+        const adjustmentAmount = item.adjustment_amount !== undefined
+          ? Number(item.adjustment_amount)
+          : Math.round((actualCourierCharge - itemized) * 100) / 100;
+        const variance = Number(item.customer_delivery_charge) - actualCourierCharge;
+        const netPayout = Number(item.actual_cod_collected) - actualCourierCharge;
         return {
           ...item,
+          base_fee: baseFee,
+          weight_surcharge: weightSurcharge,
+          cod_fee: codFee,
+          vat_fee: vatFee,
+          return_fee: returnFee,
+          adjustment_amount: adjustmentAmount,
           variance,
           net_payout: netPayout,
         };
@@ -4302,6 +5227,12 @@ export class MirageDB {
     batch.total_expected_cod = batch.items.reduce((s, i) => s + Number(i.expected_cod || 0), 0);
     batch.total_cod_collected = batch.items.reduce((s, i) => s + Number(i.actual_cod_collected || 0), 0);
     batch.total_customer_delivery_charge = batch.items.reduce((s, i) => s + Number(i.customer_delivery_charge || 0), 0);
+    batch.total_base_fee = batch.items.reduce((s, i) => s + Number(i.base_fee || 0), 0);
+    batch.total_weight_surcharge = batch.items.reduce((s, i) => s + Number(i.weight_surcharge || 0), 0);
+    batch.total_cod_fee = batch.items.reduce((s, i) => s + Number(i.cod_fee || 0), 0);
+    batch.total_vat_fee = batch.items.reduce((s, i) => s + Number(i.vat_fee || 0), 0);
+    batch.total_return_fee = batch.items.reduce((s, i) => s + Number(i.return_fee || 0), 0);
+    batch.total_manual_adjustment = batch.items.reduce((s, i) => s + Number(i.adjustment_amount || 0), 0);
     batch.total_actual_courier_charges = batch.items.reduce((s, i) => s + Number(i.actual_courier_charge || 0), 0);
     batch.net_calculated_payout = batch.total_cod_collected - batch.total_actual_courier_charges;
 
@@ -4309,6 +5240,7 @@ export class MirageDB {
       batch.actual_bank_payout = Number(params.actual_bank_payout);
     }
     batch.discrepancy_amount = batch.actual_bank_payout - batch.net_calculated_payout;
+    batch.discrepancy_acknowledged = Math.abs(batch.discrepancy_amount) <= 0.01;
     batch.updated_at = new Date().toISOString();
 
     return batch;
@@ -4321,6 +5253,7 @@ export class MirageDB {
       deposit_reference?: string;
       actual_bank_payout?: number;
       discrepancy_notes?: string;
+      confirm_discrepancy?: boolean;
       actor_id: string;
       actor_name: string;
     }
@@ -4348,9 +5281,16 @@ export class MirageDB {
       batch.discrepancy_amount = batch.actual_bank_payout - batch.net_calculated_payout;
     }
 
+    const hasDiscrepancy = Math.abs(batch.discrepancy_amount) > 0.01;
+    if (hasDiscrepancy && params.confirm_discrepancy === false) {
+      throw new Error(`Settlement discrepancy of ৳${Math.abs(batch.discrepancy_amount)} must be explicitly confirmed before posting to GL 6035.`);
+    }
+    batch.discrepancy_acknowledged = hasDiscrepancy ? Boolean(params.confirm_discrepancy ?? true) : true;
+
     const acc = this.resolveChartAccount(batch.deposit_account_id || 'acc_bank');
     if (!acc) throw new Error(`Target payout account '${batch.deposit_account_id}' not found in Chart of Accounts.`);
     const targetAccount = acc.id;
+    const carrierLabel = this.getCourierProviderLabel(batch.carrier);
 
     // Safeguard against duplicate reconciliation
     for (const item of batch.items) {
@@ -4363,20 +5303,20 @@ export class MirageDB {
     // Build Atomic Double-Entry Journal Entry
     const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
 
-    // 1. Debit (or Credit when net-negative RTO) Cash/Bank deposit account
+    // 1. Debit (or Credit when net-negative RTO) Cash/Bank/MFS deposit account
     if (batch.actual_bank_payout > 0) {
       journalLines.push({
         account_id: targetAccount,
         debit: batch.actual_bank_payout,
         credit: 0,
-        line_desc: `Net Steadfast payout deposited (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
+        line_desc: `Net ${carrierLabel} payout deposited (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
       });
     } else if (batch.actual_bank_payout < 0) {
       journalLines.push({
         account_id: targetAccount,
         debit: 0,
         credit: Math.abs(batch.actual_bank_payout),
-        line_desc: `Net Steadfast RTO fee settlement outflow (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
+        line_desc: `Net ${carrierLabel} RTO fee settlement outflow (${batch.batch_number}${batch.deposit_reference ? ' - ' + batch.deposit_reference : ''})`,
       });
     }
 
@@ -4386,7 +5326,7 @@ export class MirageDB {
         account_id: 'acc_courier_exp',
         debit: batch.total_actual_courier_charges,
         credit: 0,
-        line_desc: `Steadfast courier freight & RTO fees for ${batch.total_orders} orders (${batch.batch_number})`,
+        line_desc: `${carrierLabel} courier freight & RTO fees for ${batch.total_orders} orders (${batch.batch_number})`,
       });
     }
 
@@ -4425,7 +5365,7 @@ export class MirageDB {
       new Date().toISOString().slice(0, 10),
       'courier_batch_settlement',
       batch.id,
-      `Steadfast Weekly Settlement Batch: ${batch.batch_number} (${batch.total_orders} orders settled)`,
+      `${carrierLabel} Settlement Batch: ${batch.batch_number} (${batch.total_orders} orders settled)`,
       journalLines,
       params.actor_name || 'Accountant',
       undefined,
@@ -4434,6 +5374,15 @@ export class MirageDB {
       batch.id,
       'batch_settled'
     );
+
+    const settledMethod: PaymentTransaction['method'] =
+      targetAccount === 'acc_bkash'
+        ? 'bkash'
+        : targetAccount === 'acc_nagad'
+        ? 'nagad'
+        : targetAccount === 'acc_cash'
+        ? 'cash'
+        : 'bank';
 
     const nowIso = new Date().toISOString();
     for (const item of batch.items) {
@@ -4448,6 +5397,9 @@ export class MirageDB {
         b.settled_at = nowIso;
         b.settlement_batch_id = batch.id;
         b.updated_at = nowIso;
+        if (b.charge_breakdown) {
+          b.charge_breakdown.confirmed_total = item.actual_courier_charge;
+        }
 
         if (b.pending_api_conflict) {
           b.pending_api_conflict = null;
@@ -4456,11 +5408,16 @@ export class MirageDB {
 
       const o = this.orders.get(item.order_id);
       if (o) {
+        o.actual_courier_charge = item.actual_courier_charge;
+        if (o.courier_charge_breakdown) {
+          o.courier_charge_breakdown.confirmed_total = item.actual_courier_charge;
+        }
         const codTxn = o.payments.find(p => p.method === 'cod_pending');
         if (codTxn) {
           codTxn.status = 'completed';
-          codTxn.method = 'cash';
-          codTxn.received_by = 'Steadfast Courier (Settled)';
+          codTxn.method = settledMethod;
+          codTxn.payment_account_id = targetAccount;
+          codTxn.received_by = `${carrierLabel} Courier (Settled)`;
           codTxn.transaction_ref = batch.batch_number;
         }
         o.updated_at = nowIso;
@@ -4480,7 +5437,7 @@ export class MirageDB {
       'courier_settlement_batch_posted',
       'settlement_batch',
       batch.id,
-      `Posted courier settlement batch ${batch.batch_number}: Deposited ৳${batch.actual_bank_payout} in ${acc.name}, cleared ৳${batch.total_cod_collected} COD, booked ৳${batch.total_actual_courier_charges} courier expenses.`
+      `Posted ${carrierLabel} settlement batch ${batch.batch_number}: Deposited ৳${batch.actual_bank_payout} in ${acc.name} (${settledMethod}), cleared ৳${batch.total_cod_collected} COD, booked ৳${batch.total_actual_courier_charges} courier expenses.`
     );
 
     return batch;
@@ -7167,16 +8124,16 @@ export class MirageDB {
     } else if (variance > 0) {
       const overageAmt = variance;
       this.postJournal(
-        params.session_date,
+        sessionDate,
         'cash_reconciliation',
         logId,
-        `Daily Cash Till Overage Surplus for ${params.session_date}`,
+        `Daily Cash Till Overage Surplus for ${sessionDate}`,
         [
           { account_id: 'acc_cash', debit: overageAmt, credit: 0, line_desc: `Adjust till cash balance up to physical count` },
           { account_id: 'acc_other_inc', debit: 0, credit: overageAmt, line_desc: `Cash till overage surplus recognized` },
         ],
         params.actor_name,
-        undefined,
+        params.actor_id,
         'cashier_closing'
       );
     }
@@ -7189,13 +8146,13 @@ export class MirageDB {
       'cash_register_reconciled',
       'cash_register',
       logId,
-      `Reconciled cash register for ${params.session_date}: Actual \u09F3${actualCashCount.toLocaleString()} vs Expected \u09F3${expectedClosingCash.toLocaleString()} (Variance: \u09F3${variance.toLocaleString()})`
+      `Reconciled cash register for ${sessionDate}: Actual ৳${actualCashCount.toLocaleString()} vs Expected ৳${expectedClosingCash.toLocaleString()} (Variance: ৳${variance.toLocaleString()})`
     );
 
     this.notifications.unshift({
       id: `NOTIF-${Date.now()}`,
       type: variance === 0 ? 'system' : 'alert',
-      message: `Daily cash till for ${params.session_date} closed by ${params.actor_name}. Physical Cash: \u09F3${actualCashCount.toLocaleString()} (Variance: \u09F3${variance})`,
+      message: `Daily cash till for ${sessionDate} closed by ${params.actor_name}. Physical Cash: ৳${actualCashCount.toLocaleString()} (Variance: ৳${variance})`,
       ref_type: 'cash_register',
       ref_id: logId,
       read: false,
@@ -8058,7 +9015,12 @@ export class MirageDB {
       });
     });
 
-    // Apply date range filters
+    // Apply date range filters with accurate period opening and closing balances
+    const hasInitJournal = fullStatement.some(i => i.journal_entry_id === 'je_init_001');
+    const baseOpening = hasInitJournal ? 0 : (acc.opening_balance || 0);
+    const priorEntries = startDate ? fullStatement.filter(item => item.date < startDate) : [];
+    const periodOpening = baseOpening + priorEntries.reduce((s, i) => s + i.money_in - i.money_out, 0);
+
     let filtered = fullStatement;
     if (startDate) {
       filtered = filtered.filter(item => item.date >= startDate);
@@ -8067,16 +9029,26 @@ export class MirageDB {
       filtered = filtered.filter(item => item.date <= endDate);
     }
 
-    const totalInflow = filtered.reduce((s, i) => s + i.money_in, 0);
-    const totalOutflow = filtered.reduce((s, i) => s + i.money_out, 0);
+    let periodRunning = periodOpening;
+    const filteredWithRunning = filtered.map(item => {
+      periodRunning += item.money_in - item.money_out;
+      return {
+        ...item,
+        running_balance: periodRunning,
+      };
+    });
+
+    const totalInflow = filteredWithRunning.reduce((s, i) => s + i.money_in, 0);
+    const totalOutflow = filteredWithRunning.reduce((s, i) => s + i.money_out, 0);
+    const periodClosing = periodOpening + totalInflow - totalOutflow;
 
     return {
       account: acc,
-      statement: filtered.reverse(), // most recent on top for display
-      opening_balance: acc.opening_balance,
-      total_inflow: totalInflow,
-      total_outflow: totalOutflow,
-      closing_balance: runningBal,
+      statement: filteredWithRunning.reverse(), // most recent on top for display
+      opening_balance: Math.round(periodOpening * 100) / 100,
+      total_inflow: Math.round(totalInflow * 100) / 100,
+      total_outflow: Math.round(totalOutflow * 100) / 100,
+      closing_balance: Math.round(periodClosing * 100) / 100,
     };
   }
 
@@ -10319,7 +11291,8 @@ export class MirageDB {
     orderId: string,
     reason: string,
     actorId?: string,
-    actorName?: string
+    actorName?: string,
+    refundAccountId?: string
   ): Order {
     const cancellationCategories = [
       'Customer changed their mind',
@@ -10388,30 +11361,67 @@ export class MirageDB {
     order.physical_recovery_required = oldStatus !== 'confirmed';
 
     // Refund any advance/partial payment already taken (Section 11.1 / 15.5).
-    // Follows the established customer-refund journal pattern (Dr Sales Returns,
-    // Cr refund account) and the payment status field already used elsewhere.
+    // If revenue was already recognized (delivered), debit Sales Returns (4030);
+    // otherwise (pre-delivery advance), debit Customer Advances (2020).
+    // Credit the original payment account(s) (or caller-specified refundAccountId).
     const completedPayments = (order.payments || []).filter(
-      p => p.status === 'completed' && p.amount > 0
+      p => p.status === 'completed' && p.method !== 'cod_pending' && p.amount > 0
     );
     let refundedAmount = 0;
     if (completedPayments.length > 0) {
-      const refundAcc = this.accounts.get('acc_bkash') || this.accounts.get('acc_bank')!;
+      const hasRecognizedRevenue =
+        oldStatus === 'delivered' ||
+        this.journalEntries.some(
+          j =>
+            j.reference_id === orderId &&
+            !j.is_reversed &&
+            j.lines.some(l => l.account_id === 'acc_sales_rev' && l.credit > 0)
+        );
+      const debitAccountId = hasRecognizedRevenue ? 'acc_sales_ret' : 'acc_cust_adv';
+      const refundByAcc = new Map<string, number>();
+
+      const explicitRefundAcc = refundAccountId
+        ? this.resolveChartAccount(refundAccountId)
+        : undefined;
+
       for (const pay of completedPayments) {
         pay.status = 'refunded';
         refundedAmount += pay.amount;
+        const targetCreditAcc =
+          explicitRefundAcc?.id ||
+          this.resolveChartAccount(pay.payment_account_id)?.id ||
+          'acc_bkash';
+        refundByAcc.set(targetCreditAcc, (refundByAcc.get(targetCreditAcc) || 0) + pay.amount);
       }
       if (refundedAmount > 0) {
+        const refundLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [
+          {
+            account_id: debitAccountId,
+            debit: refundedAmount,
+            credit: 0,
+            line_desc: hasRecognizedRevenue
+              ? `Sales return refund for cancelled order ${order.invoice_number}`
+              : `Reverse customer advance for cancelled order ${order.invoice_number}`,
+          },
+        ];
+        for (const [accId, amt] of refundByAcc.entries()) {
+          const accObj = this.accounts.get(accId);
+          refundLines.push({
+            account_id: accId,
+            debit: 0,
+            credit: amt,
+            line_desc: `Advance/order refund disbursed from ${accObj?.name || accId}`,
+          });
+        }
+
         this.postJournal(
           new Date().toISOString().slice(0, 10),
           'order_cancel_refund',
           orderId,
           `Refund for cancelled order ${order.invoice_number} (${reason})`,
-          [
-            { account_id: 'acc_sales_ret', debit: refundedAmount, credit: 0, line_desc: `Refund of advance payment for ${order.invoice_number}` },
-            { account_id: refundAcc.id, debit: 0, credit: refundedAmount, line_desc: `Advance refund disbursed from ${refundAcc.name}` },
-          ],
+          refundLines,
           whoName,
-          undefined,
+          whoId,
           'customer_return',
           'order',
           orderId,
@@ -11720,8 +12730,10 @@ export class MirageDB {
       { id: 'acc_bkash', code: '1030', name: 'bKash Merchant Wallet', type: 'asset', balance: 82500 },
       { id: 'acc_nagad', code: '1040', name: 'Nagad Merchant Wallet', type: 'asset', balance: 31000 },
       { id: 'acc_courier_rec', code: '1100', name: 'Courier Receivable (Steadfast Clearing)', type: 'asset', balance: 145000 },
+      { id: 'acc_cust_rec', code: '1110', name: 'Customer Accounts Receivable', type: 'asset', balance: 0 },
       { id: 'acc_inventory', code: '1200', name: 'Perfume Stock Inventory', type: 'asset', balance: 1250000 },
       { id: 'acc_supp_pay', code: '2010', name: 'Dubai Supplier Payables', type: 'liability', balance: 420000 },
+      { id: 'acc_cust_adv', code: '2020', name: 'Customer Advances & Unearned Revenue', type: 'liability', balance: 0 },
       { id: 'acc_sales_rev', code: '4010', name: 'Product Sales Revenue', type: 'income', balance: 0 },
       { id: 'acc_deliv_inc', code: '4020', name: 'Delivery Charge Income', type: 'income', balance: 0 },
       { id: 'acc_service_inc', code: '4025', name: 'Extra Service & Gift Wrapping Income', type: 'income', balance: 0 },
@@ -11746,6 +12758,7 @@ export class MirageDB {
       { id: 'acc_office_exp', code: '6090', name: 'Office Tea, Snacks & Supplies', type: 'expense', balance: 0 },
       { id: 'acc_cash_shortage', code: '6100', name: 'Cash Till Shortage Expense', type: 'expense', balance: 0 },
       { id: 'acc_bank_charges', code: '6110', name: 'Bank Fees & Mobile Money Gateway Charges', type: 'expense', balance: 0 },
+      { id: 'acc_gain_loss_adj', code: '6120', name: 'Reconciliation & Rounding Adjustments', type: 'expense', balance: 0 },
       { id: 'acc_drawings', code: '3020', name: 'Owner Drawings & Personal Withdrawals', type: 'equity', balance: 0 },
       { id: 'acc_equity', code: '3010', name: 'Owner Capital & Opening Balance Equity', type: 'equity', balance: 1483500 },
     ];
@@ -12043,6 +13056,7 @@ export class MirageDB {
 
     // 5. Seed Real Perfume Catalog into Inventory (130 SKUs)
     this.seedPerfumeCatalog();
+    this.seedDefaultCourierPricingAgreements();
     this.seedSampleOrdersAndBookings();
     this.seedPackagingMaterials();
     this.seedInitialJournalEntries();

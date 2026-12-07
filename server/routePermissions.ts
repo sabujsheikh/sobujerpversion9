@@ -103,6 +103,8 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/orders/:id/label-printed': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders'], description: 'Mark courier label printed' },
   'POST /api/orders/:id/verify-tracking': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders'], description: 'Verify scanned courier tracking barcode' },
   'POST /api/orders/:id/dispatch': { kind: 'any', capabilities: ['dispatch_orders'], description: 'Dispatch verified parcel' },
+  'POST /api/orders/:id/deliver': { kind: 'any', capabilities: ['dispatch_orders', 'pack_orders', 'create_edit_orders', 'record_order_payment'], description: 'Mark in-house, instant delivery, or self-pickup order as delivered and recognize revenue/COGS' },
+  'POST /api/orders/:id/financial-adjustments': { kind: 'any', capabilities: ['adjust_order_financials'], description: 'Post Owner-authorized audited financial adjustment on an order' },
 
   // Walk-in POS Drafts & Counter Verification
   'GET /api/pos/drafts': { kind: 'any', capabilities: ['view_sales_orders', 'create_edit_orders'], description: 'List walk-in POS drafts and stock holds' },
@@ -141,6 +143,10 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'GET /api/courier/webhooks/logs': { kind: 'any', capabilities: ['view_courier', 'manage_courier'], description: 'View courier webhook logs' },
   'POST /api/courier/webhooks/simulate': { kind: 'owner_only', description: 'Simulate Steadfast webhook (Owner only)' },
   'POST /api/courier/sync-all': { kind: 'any', capabilities: ['manage_courier', 'dispatch_orders'], description: 'Batch sync active consignments' },
+  'GET /api/courier/providers': { kind: 'any', capabilities: ['view_courier', 'create_edit_orders', 'pack_orders', 'reconcile_courier'], description: 'List configured courier providers (Steadfast active; Pathao & CarryBee tariff-ready)' },
+  'GET /api/courier/pricing-agreements': { kind: 'any', capabilities: ['view_courier', 'reconcile_courier', 'view_accounts'], description: 'List effective-dated courier pricing agreements' },
+  'POST /api/courier/pricing-agreements': { kind: 'any', capabilities: ['manage_courier', 'reconcile_courier', 'manage_accounting'], description: 'Create effective-dated courier pricing agreement' },
+  'PUT /api/courier/pricing-agreements/:id': { kind: 'any', capabilities: ['manage_courier', 'reconcile_courier', 'manage_accounting'], description: 'Update effective-dated courier pricing agreement' },
   'GET /api/courier/config': { kind: 'owner_only', description: 'Read masked Steadfast API config (Owner only)' },
   'PUT /api/courier/config': { kind: 'owner_only', description: 'Update Steadfast API credentials (Owner only)' },
   'POST /api/courier/config/test': { kind: 'owner_only', description: 'Test Steadfast API credentials (Owner only)' },
@@ -148,6 +154,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   // Customers & Outlet Membership (Mirage Scent Club)
   'GET /api/customers': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'List customers' },
   'GET /api/customers/:id': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'Read customer profile' },
+  'GET /api/customers/:id/rfm': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'Read deterministic Customer RFM & reliability breakdown' },
   'PUT /api/customers/:id/type': { kind: 'any', capabilities: ['manage_customers'], description: 'Update customer retail/wholesale type' },
   'PUT /api/customers/:id/rating': { kind: 'any', capabilities: ['manage_customers'], description: 'Update customer rating' },
   'GET /api/customers/:id/item-history': { kind: 'any', capabilities: ['view_customers', 'view_crm'], description: 'Read customer item purchase history' },

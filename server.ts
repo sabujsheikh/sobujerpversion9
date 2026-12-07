@@ -6,7 +6,12 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { db, hashPassword, verifyPassword, validateStartupSecurityEnv } from './server/db';
-import { courierService, CourierApiUnavailableError } from './server/courierService';
+import {
+  courierService,
+  getCourierAdapter,
+  CourierApiUnavailableError,
+  CourierProviderNotConfiguredError,
+} from './server/courierService';
 import { hrService } from './server/hrService';
 import { crmService } from './server/crmService';
 import { parseMessengerOrder } from './server/parser';
@@ -20,7 +25,15 @@ import {
   RoleKey,
   PermissionOverride,
   PermissionOverrideMap,
+  Order,
+  CourierProviderId,
 } from './src/types';
+import {
+  computeOrderFinancialMetrics,
+  computeOrderPaymentSummary,
+  normalizeOrderChannel,
+} from './src/lib/orderFinancials';
+import { computeCustomerRfm } from './src/lib/customerRfm';
 import {
   ALL_CAPABILITIES,
   ROLE_KEY_TO_TIER,
@@ -290,6 +303,60 @@ export function createApp() {
       roleKey: resolveUserRoleKey(user),
       capabilities: user.effective_capabilities || [],
       user,
+    };
+  };
+
+  const sanitizeOrderForViewer = (order: Order, viewer?: User | null): Order => {
+    const canViewFinancials = Boolean(
+      viewer && hasEffectiveCapability(viewer, 'view_order_financials')
+    );
+
+    if (canViewFinancials) {
+      const booking =
+        db.courierBookings.get(`BK-${order.id}`) ||
+        Array.from(db.courierBookings.values()).find((b) => b.order_id === order.id);
+      const settlementBatch = booking?.settlement_batch_id
+        ? db.settlementBatches.get(booking.settlement_batch_id)
+        : undefined;
+      const orderReturns = Array.from(db.customerReturns.values()).filter(
+        (r) => r.order_id === order.id
+      );
+      return {
+        ...order,
+        financial_summary: computeOrderFinancialMetrics(
+          order,
+          booking,
+          orderReturns,
+          settlementBatch
+        ),
+      };
+    }
+
+    const {
+      actual_courier_charge: _acc,
+      courier_estimated_charge: _est,
+      courier_charge_breakdown: _brk,
+      courier_pricing_agreement_id: _agr,
+      financial_adjustments: _adj,
+      financial_summary: _fin,
+      ...rest
+    } = order;
+
+    return {
+      ...rest,
+      items: (order.items || []).map((item) => {
+        const { unit_cost_at_sale: _ucs, allocations, ...itemRest } = item;
+        return {
+          ...itemRest,
+          unit_cost_at_sale: 0,
+          allocations: allocations
+            ? allocations.map(({ unit_cost: _uc, ...allocRest }) => ({
+                ...allocRest,
+                unit_cost: 0,
+              }))
+            : undefined,
+        };
+      }),
     };
   };
 
@@ -1803,13 +1870,14 @@ export function createApp() {
   });
 
   app.get('/api/orders', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
     const requestedPage = Number(req.query.page);
     const requestedPageSize = Number(req.query.page_size);
     const isPagedRequest = Number.isFinite(requestedPage) || Number.isFinite(requestedPageSize) || req.query.view === 'today' || req.query.view === 'pre_orders' || req.query.view === 'scheduled';
     const allOrders = Array.from(db.orders.values()).sort((a, b) => b.created_at.localeCompare(a.created_at));
 
     if (!isPagedRequest) {
-      res.json(allOrders);
+      res.json(allOrders.map((o) => sanitizeOrderForViewer(o, viewer)));
       return;
     }
 
@@ -1819,6 +1887,9 @@ export function createApp() {
     const channel = String(req.query.channel || '').trim();
     const orderType = String(req.query.order_type || '').trim();
     const fulfillmentMethod = String(req.query.fulfillment_method || '').trim();
+    const courierProvider = String(req.query.courier_provider || '').trim().toLowerCase();
+    const paymentStatusFilter = String(req.query.payment_status || '').trim().toLowerCase().replace(/_/g, ' ');
+    const paymentMethodFilter = String(req.query.payment_method || '').trim().toLowerCase();
     const search = String(req.query.search || '').trim().toLowerCase();
     const todayView = req.query.view === 'today';
     const preOrdersView = req.query.view === 'pre_orders';
@@ -1833,11 +1904,20 @@ export function createApp() {
     const dateFrom = todayView ? dhakaDate : String(req.query.date_from || '').trim();
     const dateTo = todayView ? dhakaDate : String(req.query.date_to || '').trim();
 
+    const returnsByOrderId = new Map<string, any[]>();
+    for (const r of db.customerReturns.values()) {
+      const list = returnsByOrderId.get(r.order_id) || [];
+      list.push(r);
+      returnsByOrderId.set(r.order_id, list);
+    }
+
     const baseFiltered = allOrders.filter(order => {
       if (channel) {
-        if (channel === 'walk-in' || channel === 'walk_in') {
-          if (order.channel !== 'walk-in' && order.fulfillment_method !== 'n_a_walk_in') return false;
-        } else if (order.channel !== channel) {
+        const normalizedReq = normalizeOrderChannel(channel);
+        const normalizedOrder = normalizeOrderChannel(order.channel);
+        if (normalizedReq === 'walk-in') {
+          if (normalizedOrder !== 'walk-in' && order.fulfillment_method !== 'n_a_walk_in') return false;
+        } else if (normalizedOrder !== normalizedReq) {
           return false;
         }
       }
@@ -1852,6 +1932,15 @@ export function createApp() {
         } else {
           if (order.fulfillment_method !== fulfillmentMethod) return false;
         }
+      }
+      if (courierProvider) {
+        const effectiveProvider = order.courier_provider || (order.fulfillment_method === 'steadfast' ? 'steadfast' : '');
+        if (effectiveProvider !== courierProvider) return false;
+      }
+      if (paymentStatusFilter || paymentMethodFilter) {
+        const paySummary = computeOrderPaymentSummary(order, returnsByOrderId.get(order.id) || []);
+        if (paymentStatusFilter && paySummary.paymentStatus.toLowerCase() !== paymentStatusFilter) return false;
+        if (paymentMethodFilter && paySummary.paymentMethod.toLowerCase() !== paymentMethodFilter) return false;
       }
 
       // Filter by view/timing
@@ -1909,6 +1998,8 @@ export function createApp() {
           order.customer_name,
           order.customer_phone,
           order.delivery_address_text,
+          order.courier_tracking_code,
+          order.courier_consignment_id,
           order.merchant_name,
           order.merchant_id,
           order.parcel_id,
@@ -1929,7 +2020,9 @@ export function createApp() {
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safePage = Math.min(page, totalPages);
-    const orders = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const orders = filtered
+      .slice((safePage - 1) * pageSize, safePage * pageSize)
+      .map((o) => sanitizeOrderForViewer(o, viewer));
     const statusCounts = baseFiltered.reduce<Record<string, number>>((counts, order) => {
       counts[order.status] = (counts[order.status] || 0) + 1;
       return counts;
@@ -1975,9 +2068,10 @@ export function createApp() {
   });
 
   app.get('/api/orders/:id', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
     const order = db.orders.get(req.params.id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
-    res.json(order);
+    res.json(sanitizeOrderForViewer(order, viewer));
   });
 
   app.post('/api/orders/check-duplicate', (req, res) => {
@@ -2001,7 +2095,7 @@ export function createApp() {
       const actor = getAuthenticatedActor(req);
       const order = db.createOrder({ ...req.body, actor_id: actor.id, actor_name: actor.name });
       broadcastEvent('order_created', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2012,7 +2106,7 @@ export function createApp() {
       const actor = getAuthenticatedActor(req);
       const order = db.acknowledgeInstantOrder(req.params.id, actor.id, actor.name);
       broadcastEvent('order_updated', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2161,7 +2255,7 @@ export function createApp() {
         actor_name: actor.name,
       });
       broadcastEvent('order_updated', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2173,7 +2267,7 @@ export function createApp() {
       const actor = getAuthenticatedActor(req);
       const order = db.movePreOrderToToday(req.params.id, actor.id, actor.name);
       broadcastEvent('order_updated', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2211,7 +2305,55 @@ export function createApp() {
         notes,
       });
       broadcastEvent('order_updated', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Mark non-courier / in-house / self-pickup / instant order as delivered
+  app.post('/api/orders/:id/deliver', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { collect_amount, payment_method, payment_account_id, transaction_ref, notes } = req.body || {};
+      const order = db.markOrderDelivered({
+        order_id: req.params.id,
+        actor_id: actor.id,
+        actor_name: actor.name,
+        collect_amount: collect_amount !== undefined && collect_amount !== '' ? Number(collect_amount) : undefined,
+        payment_method,
+        payment_account_id,
+        transaction_ref,
+        notes,
+      });
+      broadcastEvent('order_delivered', order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Audited Owner-Only Order Financial Adjustment
+  app.post('/api/orders/:id/financial-adjustments', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { adjustment_type, direction, amount, offset_account_id, reason } = req.body || {};
+      const result = db.createOrderFinancialAdjustment({
+        order_id: req.params.id,
+        adjustment_type: adjustment_type || 'other_adjustment',
+        direction: direction === 'increase_profit' ? 'increase_profit' : 'decrease_profit',
+        amount: Number(amount),
+        offset_account_id,
+        reason: String(reason || ''),
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('order_updated', result.order);
+      res.json({
+        adjustment: result.adjustment,
+        journal_entry: result.journal_entry,
+        order: sanitizeOrderForViewer(result.order, actor.user),
+      });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2238,9 +2380,10 @@ export function createApp() {
       if (isOtherReason && reason.slice('Other (please specify):'.length).trim().length === 0) {
         return res.status(400).json({ error: 'Details are required for an Other cancellation reason.' });
       }
-      const order = db.cancelOrder(req.params.id, reason, actor.id, actor.name);
+      const refundAccountId = req.body.refund_account_id ? String(req.body.refund_account_id) : undefined;
+      const order = db.cancelOrder(req.params.id, reason, actor.id, actor.name, refundAccountId);
       broadcastEvent('order_cancelled', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2291,7 +2434,7 @@ export function createApp() {
         scanned_packaging_barcodes: Array.isArray(scanned_packaging_barcodes) ? scanned_packaging_barcodes : undefined,
       });
       broadcastEvent('order_packed', order);
-      res.json(order);
+      res.json(sanitizeOrderForViewer(order, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2306,7 +2449,7 @@ export function createApp() {
   app.post('/api/orders/:id/book-courier', async (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { note, package_weight_grams } = req.body;
+      const { note, package_weight_grams, provider: requestedProvider } = req.body || {};
       const order = db.orders.get(req.params.id);
       if (!order) {
         return res.status(404).json({ error: 'Order not found' });
@@ -2314,7 +2457,7 @@ export function createApp() {
 
       if (order.status !== 'confirmed' && order.status !== 'packed') {
         return res.status(400).json({
-          error: `Order ${order.invoice_number} must be Confirmed or Packed before booking with Steadfast (current status: ${order.status}).`,
+          error: `Order ${order.invoice_number} must be Confirmed or Packed before booking with a courier (current status: ${order.status}).`,
         });
       }
       if (order.fulfillment_method !== 'steadfast') {
@@ -2322,20 +2465,22 @@ export function createApp() {
           order.fulfillment_method = 'steadfast';
           order.updated_at = new Date().toISOString();
         } else {
-          return res.status(400).json({ error: 'Only Steadfast orders can use courier booking.' });
+          return res.status(400).json({ error: 'Only external courier orders can use courier booking.' });
         }
       }
 
-      // Idempotency (Section 32.3/35.6): if already booked with Steadfast, return
-      // the existing booking WITHOUT making a fresh external create_order call \u2014
-      // otherwise a duplicate click/retry would create a second consignment.
-      if (order.courier_booked && order.courier_consignment_id) {
-        return res.json(order);
+      const provider = String(requestedProvider || order.courier_provider || 'steadfast').toLowerCase().trim() as CourierProviderId;
+      if (provider !== 'steadfast' && provider !== 'pathao' && provider !== 'carrybee') {
+        return res.status(400).json({ error: `Unsupported courier provider "${requestedProvider}". Supported couriers are Steadfast, Pathao, and CarryBee.` });
       }
 
-      // If tracking_code and consignment_id are explicitly supplied (e.g. manual import), use them directly; otherwise call API
+      // Idempotency (Section 32.3/35.6): if already booked, return existing booking WITHOUT duplicate create_order call
+      if (order.courier_booked && order.courier_consignment_id) {
+        return res.json(sanitizeOrderForViewer(order, actor.user));
+      }
+
       let bookingResult;
-      if (req.body.tracking_code && req.body.consignment_id) {
+      if (req.body?.tracking_code && req.body?.consignment_id) {
         bookingResult = {
           consignment_id: req.body.consignment_id,
           tracking_code: req.body.tracking_code,
@@ -2345,8 +2490,8 @@ export function createApp() {
           status: req.body.carrier_status || 'in_review',
         };
       } else {
-        // Real call to Steadfast / Demo API
-        bookingResult = await courierService.createConsignment(order, {
+        const adapter = getCourierAdapter(provider);
+        bookingResult = await adapter.createConsignment(order, {
           note: note || order.notes || order.qa_notes,
           weightGrams: package_weight_grams || order.package_weight_grams,
         });
@@ -2354,12 +2499,14 @@ export function createApp() {
 
       const updatedOrder = db.recordCourierBooking({
         order_id: order.id,
+        provider,
         consignment_id: bookingResult.consignment_id,
         tracking_code: bookingResult.tracking_code,
-        actual_charge: bookingResult.actual_charge,
+        actual_charge: bookingResult.actual_charge ?? undefined,
         customer_delivery_charge: bookingResult.customer_delivery_charge,
         merchant_payout: bookingResult.merchant_payout,
         carrier_status: bookingResult.status,
+        manual: Boolean(req.body?.tracking_code && req.body?.consignment_id),
         actor_id: actor.id,
         actor_name: actor.name,
       });
@@ -2370,10 +2517,17 @@ export function createApp() {
         broadcastEvent('courier_status_updated', booking);
       }
 
-      // Booking confirmed — order intentionally stays in the Packing queue.
-      res.json(updatedOrder);
+      res.json(sanitizeOrderForViewer(updatedOrder, actor.user));
     } catch (err: any) {
       console.error('[Courier Booking Error]', err.message);
+      if (err instanceof CourierProviderNotConfiguredError) {
+        return res.status(400).json({
+          error: err.message,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          provider: err.provider,
+          requires_manual_portal: true,
+        });
+      }
       if (err instanceof CourierApiUnavailableError) {
         try {
           const actor = getAuthenticatedActor(req);
@@ -2383,7 +2537,7 @@ export function createApp() {
           return res.status(503).json({
             error: err.message,
             retry_queued: true,
-            order: updated,
+            order: updated ? sanitizeOrderForViewer(updated, actor.user) : undefined,
             retry_entry: entry,
           });
         } catch {
@@ -2404,16 +2558,19 @@ export function createApp() {
       const order = db.orders.get(req.params.id);
       if (!order) return res.status(404).json({ error: 'Order not found' });
       if (order.courier_booked && order.courier_consignment_id) {
-        return res.json(order);
+        return res.json(sanitizeOrderForViewer(order, actor.user));
       }
 
-      const bookingResult = await courierService.createConsignment(order, {
+      const provider = (order.courier_provider || 'steadfast') as CourierProviderId;
+      const adapter = getCourierAdapter(provider);
+      const bookingResult = await adapter.createConsignment(order, {
         note: order.notes || order.qa_notes,
         weightGrams: order.package_weight_grams,
       });
 
       const updatedOrder = db.recordCourierBooking({
         order_id: order.id,
+        provider,
         consignment_id: bookingResult.consignment_id,
         tracking_code: bookingResult.tracking_code,
         actual_charge: bookingResult.actual_charge ?? undefined,
@@ -2425,8 +2582,16 @@ export function createApp() {
       });
 
       broadcastEvent('order_booked', updatedOrder);
-      res.json(updatedOrder);
+      res.json(sanitizeOrderForViewer(updatedOrder, actor.user));
     } catch (err: any) {
+      if (err instanceof CourierProviderNotConfiguredError) {
+        return res.status(400).json({
+          error: err.message,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          provider: err.provider,
+          requires_manual_portal: true,
+        });
+      }
       if (err instanceof CourierApiUnavailableError) {
         try {
           const actor = getAuthenticatedActor(req);
@@ -2436,7 +2601,7 @@ export function createApp() {
           return res.status(503).json({
             error: err.message,
             retry_queued: true,
-            order: updated,
+            order: updated ? sanitizeOrderForViewer(updated, actor.user) : undefined,
             retry_entry: entry,
           });
         } catch {
@@ -2461,12 +2626,15 @@ export function createApp() {
           continue;
         }
         try {
-          const bookingResult = await courierService.createConsignment(order, {
+          const provider = (order.courier_provider || 'steadfast') as CourierProviderId;
+          const adapter = getCourierAdapter(provider);
+          const bookingResult = await adapter.createConsignment(order, {
             note: order.notes || order.qa_notes,
             weightGrams: order.package_weight_grams,
           });
           const updated = db.recordCourierBooking({
             order_id: order.id,
+            provider,
             consignment_id: bookingResult.consignment_id,
             tracking_code: bookingResult.tracking_code,
             actual_charge: bookingResult.actual_charge ?? undefined,
@@ -2494,9 +2662,10 @@ export function createApp() {
   app.post('/api/orders/:id/manual-courier', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { consignment_id, tracking_code, actual_charge, notes } = req.body || {};
+      const { provider, consignment_id, tracking_code, actual_charge, notes } = req.body || {};
       const updated = db.recordManualCourierBooking({
         order_id: req.params.id,
+        provider,
         consignment_id: String(consignment_id || ''),
         tracking_code: String(tracking_code || ''),
         actual_charge: actual_charge !== undefined && actual_charge !== '' ? Number(actual_charge) : undefined,
@@ -2507,7 +2676,7 @@ export function createApp() {
       const booking = db.courierBookings.get(`BK-${updated.id}`);
       broadcastEvent('order_booked', updated);
       if (booking) broadcastEvent('courier_status_updated', booking);
-      res.json(updated);
+      res.json(sanitizeOrderForViewer(updated, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2523,7 +2692,7 @@ export function createApp() {
         actor_name: actor.name,
       });
       broadcastEvent('order_label_printed', updatedOrder);
-      res.json(updatedOrder);
+      res.json(sanitizeOrderForViewer(updatedOrder, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2546,13 +2715,13 @@ export function createApp() {
         actor_name: actor.name,
       });
       broadcastEvent('order_tracking_verified', updatedOrder);
-      res.json(updatedOrder);
+      res.json(sanitizeOrderForViewer(updatedOrder, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
   });
 
-  // Final physical step: Dispatch. Requires Steadfast booking + label printed
+  // Final physical step: Dispatch. Requires booking + label printed
   // + tracking verified. Only here does the order leave the Packing queue.
   app.post('/api/orders/:id/dispatch', (req, res) => {
     try {
@@ -2563,14 +2732,53 @@ export function createApp() {
         actor_name: actor.name,
       });
       broadcastEvent('order_dispatched', updatedOrder);
-      res.json(updatedOrder);
+      res.json(sanitizeOrderForViewer(updatedOrder, actor.user));
     } catch (err: any) {
       console.error('[Courier Dispatch Error]', err.message);
       res.status(400).json({ error: err.message || 'Dispatch failed' });
     }
   });
 
-  // Courier & Steadfast Reconciliation API (Section 12.1, 15.2, 40.2)
+  // Courier & Multi-Courier Reconciliation API (Section 12.1, 15.2, 40.2)
+  app.get('/api/courier/providers', (_req, res) => {
+    res.json(db.listCourierProviders());
+  });
+
+  app.get('/api/courier/pricing-agreements', (req, res) => {
+    try {
+      const provider = req.query.provider ? (String(req.query.provider) as CourierProviderId) : undefined;
+      res.json(db.getCourierPricingAgreements(provider));
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/courier/pricing-agreements', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const agreement = db.createCourierPricingAgreement({
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('courier_pricing_updated', agreement);
+      res.status(201).json(agreement);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/courier/pricing-agreements/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const agreement = db.updateCourierPricingAgreement(req.params.id, req.body || {}, actor.id, actor.name);
+      broadcastEvent('courier_pricing_updated', agreement);
+      res.json(agreement);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.get('/api/courier/bookings', (req, res) => {
     res.json(Array.from(db.courierBookings.values()).sort((a, b) => b.booked_at.localeCompare(a.booked_at)));
   });
@@ -2583,9 +2791,20 @@ export function createApp() {
 
   app.post('/api/courier/calculate-charge', (req, res) => {
     try {
-      const { address, weight_grams } = req.body;
-      const result = db.calculateSteadfastCharge(address || '', weight_grams ? Number(weight_grams) : undefined);
-      res.json(result);
+      const { address, weight_grams, provider, cod_amount, is_rto, as_of_date } = req.body || {};
+      const breakdown = db.calculateCourierChargeBreakdown({
+        provider: provider as CourierProviderId | undefined,
+        address: address || '',
+        weight_grams: weight_grams ? Number(weight_grams) : undefined,
+        cod_amount: cod_amount !== undefined ? Number(cod_amount) : undefined,
+        is_rto: Boolean(is_rto),
+        as_of_date: as_of_date ? String(as_of_date) : undefined,
+      });
+      res.json({
+        zone: breakdown.zone,
+        actualFee: breakdown.estimated_total,
+        breakdown,
+      });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2745,12 +2964,13 @@ export function createApp() {
   app.post('/api/courier/settlement-batches/:id/post', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { deposit_account_id, deposit_reference, actual_bank_payout, discrepancy_notes } = req.body;
+      const { deposit_account_id, deposit_reference, actual_bank_payout, discrepancy_notes, confirm_discrepancy } = req.body;
       const batch = db.postSettlementBatch(req.params.id, {
         deposit_account_id,
         deposit_reference,
         actual_bank_payout,
         discrepancy_notes,
+        confirm_discrepancy,
         actor_id: actor.id,
         actor_name: actor.name,
       });
@@ -3191,6 +3411,31 @@ export function createApp() {
       return res.status(404).json({ error: 'Customer not found' });
     }
     res.json(cust);
+  });
+
+  app.get('/api/customers/:id/rfm', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
+    const cust = db.customers.get(req.params.id);
+    if (!cust || cust.is_anonymous || cust.id === 'cust_walkin_anon') {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const allOrders = Array.from(db.orders.values());
+    const rfm = computeCustomerRfm(cust, allOrders);
+    const normPhone = (cust.phone || '').replace(/\D/g, '').slice(-11);
+    const recentOrders = allOrders
+      .filter((o) => {
+        if (o.customer_id === cust.id) return true;
+        const tail = (o.customer_phone || '').replace(/\D/g, '').slice(-11);
+        return Boolean(normPhone && tail && tail === normPhone);
+      })
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, 15)
+      .map((o) => sanitizeOrderForViewer(o, viewer));
+    res.json({
+      customer: cust,
+      rfm,
+      recent_orders: recentOrders,
+    });
   });
 
   app.put('/api/customers/:id/type', (req, res) => {

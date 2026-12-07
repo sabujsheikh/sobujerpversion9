@@ -52,6 +52,7 @@ import { IncomeSalesView } from './components/accounting/IncomeSalesView';
 import { PaymentsView } from './components/accounting/PaymentsView';
 import { PaymentInboxView } from './components/payments/PaymentInboxView';
 import { PayableReceivableView } from './components/accounting/PayableReceivableView';
+import { ReconciliationView } from './components/accounting/ReconciliationView';
 import { PrintReportsView } from './components/dashboard/PrintReportsView';
 import { PricingEngineView } from './components/pricing/PricingEngineView';
 import { MarketIntelligenceView } from './components/pricing/MarketIntelligenceView';
@@ -209,10 +210,11 @@ const MainLayout: React.FC = () => {
       case '/accounting/daily-till':
       case '/accounting/cash-register':
       case '/accounting/daily-closing':
-      case '/accounting/reconciliation':
-      case '/accounting/courier-reconciliation':
       case '/accounting':
         return <DailyCashView />;
+      case '/accounting/reconciliation':
+      case '/accounting/courier-reconciliation':
+        return <ReconciliationView />;
       case '/accounting/income':
       case '/accounting/sales-payments':
         return <IncomeSalesView />;

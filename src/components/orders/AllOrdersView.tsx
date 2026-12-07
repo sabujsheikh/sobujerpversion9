@@ -2,67 +2,345 @@ import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Search,
   Printer,
-  Phone,
   Truck,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
-  Star,
-  Tag,
   Building2,
   X,
   ChevronDown,
-  MoreVertical,
-  Store,
   FileText,
   Filter,
-  Calendar,
   Send,
   CheckCircle2,
   AlertTriangle,
   Copy,
   Plus,
-  Zap,
+  Download,
+  DollarSign,
+  SlidersHorizontal,
+  PackageCheck,
+  Eye,
+  XCircle,
+  Columns3,
+  ArrowUpDown,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { Order } from '../../types';
-import { StatusBadge } from '../common/StatusBadge';
+import {
+  CourierProviderId,
+  FulfillmentMethod,
+  Order,
+  OrderChannel,
+  OrderPaymentMethodLabel,
+  OrderPaymentStatus,
+} from '../../types';
+import { ROLE_LABELS, hasEffectiveCapability } from '../../lib/permissions';
+import { computeCustomerRfm } from '../../lib/customerRfm';
+import {
+  COURIER_PROVIDER_LABELS,
+  SALES_CHANNEL_LABELS,
+  computeOrderFinancialMetrics,
+  computeOrderPaymentSummary,
+  getFulfillmentDisplayLabel,
+  getSalesChannelLabel,
+  normalizeOrderChannel,
+} from '../../lib/orderFinancials';
+import { Modal } from '../common/Modal';
 import { InvoiceModal } from './InvoiceModal';
 import { EditOrderModal } from './EditOrderModal';
 import { MerchantStickerModal } from '../packing/MerchantStickerModal';
 import { OrderWorkspaceModal } from './OrderWorkspaceModal';
-import { CustomerProfileModal } from './CustomerProfileModal';
 import { CancelOrderModal } from './CancelOrderModal';
 import { ManualSaleModal } from './ManualSaleModal';
+import { CustomerRfmDrawer } from './CustomerRfmDrawer';
+import { OrderFinancialAdjustmentModal } from './OrderFinancialAdjustmentModal';
 import { generateShippingLabelPdf } from '../../lib/labelPdf';
 import { generateInvoicePdf } from '../../lib/invoicePdf';
 import { generateOrderSheetPdf } from '../../lib/orderSheetPdf';
 import { apiFetch, parseJsonResponse } from '../../lib/fetchAuth';
 import {
   PAGE_SIZE_OPTIONS,
-  fulfillmentLabel,
-  orderPaymentState,
-  orderCodStatus,
-  getRelativeTime,
-  getCustomerStats,
   buildOrdersSyncSignature,
 } from './orderHelpers';
+
+const PAYMENT_STATUS_OPTIONS: OrderPaymentStatus[] = [
+  'Paid',
+  'Partially Paid',
+  'Due',
+  'Refunded',
+  'Partially Refunded',
+];
+
+const PAYMENT_METHOD_OPTIONS: OrderPaymentMethodLabel[] = [
+  'Cash',
+  'bKash',
+  'Nagad',
+  'Bank',
+  'Card',
+  'Multiple',
+  'COD',
+];
+
+type OperationalColumnKey =
+  | 'invoice'
+  | 'date'
+  | 'customer'
+  | 'channel'
+  | 'status'
+  | 'items'
+  | 'payment_status'
+  | 'payment_method'
+  | 'payment_summary'
+  | 'cod'
+  | 'consignment'
+  | 'customer_profile'
+  | 'created_by';
+
+interface ColumnDefinition {
+  key: string;
+  label: string;
+  align: 'left' | 'center' | 'right';
+  width: number;
+  stickyLeft?: boolean;
+  sortable?: boolean;
+}
+
+const OPERATIONAL_COLUMNS: (ColumnDefinition & { key: OperationalColumnKey })[] = [
+  { key: 'invoice', label: 'Invoice No.', align: 'left', width: 90, stickyLeft: true, sortable: true },
+  { key: 'date', label: 'Date', align: 'left', width: 100, stickyLeft: true, sortable: true },
+  { key: 'customer', label: 'Customer & Address', align: 'left', width: 160 },
+  { key: 'channel', label: 'Sales Channel', align: 'center', width: 90 },
+  { key: 'status', label: 'Order Status', align: 'center', width: 100 },
+  { key: 'items', label: 'Items', align: 'center', width: 70 },
+  { key: 'payment_status', label: 'Payment Status', align: 'center', width: 95 },
+  { key: 'payment_method', label: 'Payment Method', align: 'left', width: 90 },
+  { key: 'payment_summary', label: 'Payment Summary', align: 'right', width: 115, sortable: true },
+  { key: 'cod', label: 'COD', align: 'right', width: 70, sortable: true },
+  { key: 'consignment', label: 'Consignment', align: 'left', width: 115 },
+  { key: 'customer_profile', label: 'Customer Profile', align: 'left', width: 110 },
+  { key: 'created_by', label: 'Created By', align: 'left', width: 105 },
+];
+
+const FINANCIAL_EXTRA_COLUMNS: ColumnDefinition[] = [
+  { key: 'fin_revenue', label: 'Product Revenue', align: 'right', width: 112 },
+  { key: 'fin_cogs', label: 'COGS', align: 'right', width: 96 },
+  { key: 'fin_shipping_fee', label: 'Customer Shipping Fee', align: 'right', width: 122 },
+  { key: 'fin_actual_courier', label: 'Actual Courier Charge', align: 'right', width: 124 },
+  { key: 'fin_cod_fee', label: 'COD Service Fee', align: 'right', width: 108 },
+  { key: 'fin_vat_tax', label: 'VAT / Tax', align: 'right', width: 92 },
+  { key: 'fin_other_adj', label: 'Other Courier Adj.', align: 'right', width: 128 },
+  { key: 'fin_expected_payout', label: 'Expected Net Payout', align: 'right', width: 126 },
+  { key: 'fin_actual_payout', label: 'Actual Payout Received', align: 'right', width: 128 },
+  { key: 'fin_settlement_variance', label: 'Settlement Variance', align: 'right', width: 118 },
+  { key: 'fin_settlement_status', label: 'Settlement Status', align: 'center', width: 118 },
+  { key: 'fin_net_profit', label: 'Net Profit', align: 'right', width: 106 },
+  { key: 'fin_margin', label: 'Margin %', align: 'right', width: 84 },
+];
+
+const QUICK_ACTIONS_COLUMN: ColumnDefinition = {
+  key: 'quick_actions',
+  label: 'Quick Actions',
+  align: 'center',
+  width: 132,
+};
+
+const COL_VISIBILITY_STORAGE_KEY = 'mirage_all_orders_visible_cols_v2';
+
+const DEFAULT_VISIBLE_COLUMNS: Record<OperationalColumnKey, boolean> = {
+  invoice: true,
+  date: true,
+  customer: true,
+  channel: true,
+  status: true,
+  items: true,
+  payment_status: true,
+  payment_method: true,
+  payment_summary: true,
+  cod: true,
+  consignment: true,
+  customer_profile: true,
+  created_by: true,
+};
+
+const ORDER_STATUS_DISPLAY: Record<string, { label: string; badgeClass: string }> = {
+  confirmed: {
+    label: 'Confirmed',
+    badgeClass:
+      'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE] dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
+  },
+  packed: {
+    label: 'Packed',
+    badgeClass:
+      'bg-[#F3F4F6] text-[#374151] border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  },
+  dispatched: {
+    label: 'Dispatched',
+    badgeClass:
+      'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE] dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
+  },
+  delivered: {
+    label: 'Delivered',
+    badgeClass:
+      'bg-[#ECFDF3] text-[#065F46] border-[#A7F3D0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    badgeClass:
+      'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+  },
+  rto: {
+    label: 'RTO',
+    badgeClass:
+      'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+  },
+  returned: {
+    label: 'RTO',
+    badgeClass:
+      'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+  },
+};
+
+function alignClass(align: 'left' | 'center' | 'right'): string {
+  if (align === 'center') return 'text-center';
+  if (align === 'right') return 'text-right';
+  return 'text-left';
+}
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatTwoLineDate(iso?: string): { primary: string; secondary: string } {
+  if (!iso) return { primary: '—', secondary: '' };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { primary: iso, secondary: '' };
+  const dateParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Dhaka',
+    day: '2-digit',
+    month: 'numeric',
+    year: 'numeric',
+  }).formatToParts(d);
+  const day = dateParts.find((p) => p.type === 'day')?.value || '';
+  const monthIdx = Number(dateParts.find((p) => p.type === 'month')?.value || 1) - 1;
+  const year = dateParts.find((p) => p.type === 'year')?.value || '';
+  const primary = `${day} ${SHORT_MONTHS[monthIdx] || 'Jan'} ${year}`;
+  const secondary = d.toLocaleTimeString('en-US', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return { primary, secondary };
+}
+
+function getOrderAddressDisplay(order: Order): { text: string; isWalkIn: boolean } {
+  const isWalkIn =
+    order.fulfillment_method === 'n_a_walk_in' ||
+    normalizeOrderChannel(order.channel) === 'walk-in';
+  const raw = String(order.delivery_address_text || '').trim();
+  if (raw) {
+    return { text: raw, isWalkIn };
+  }
+  if (isWalkIn) {
+    return { text: 'Mirage Showroom (Walk-in)', isWalkIn: true };
+  }
+  if (order.fulfillment_method === 'self_pickup') {
+    return { text: 'Mirage Showroom (Self-Pickup)', isWalkIn: false };
+  }
+  return { text: '—', isWalkIn: false };
+}
+
+function isCourierFulfillmentOrder(order: Order, hasBooking: boolean): boolean {
+  if (order.order_type === 'merchant_fulfillment') return true;
+  if (order.fulfillment_method === 'steadfast') return true;
+  if (order.courier_booked || hasBooking) return true;
+  if (
+    order.courier_provider &&
+    ['steadfast', 'pathao', 'carrybee'].includes(order.courier_provider)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function formatCourierProviderName(order: Order): string {
+  const provider = (order.courier_provider || 'steadfast') as CourierProviderId;
+  return COURIER_PROVIDER_LABELS[provider] || 'Steadfast';
+}
+
+function getPaymentMethodBreakdownTooltip(order: Order): string {
+  const completed = (order.payments || []).filter(
+    (p) => p.status === 'completed' && p.method !== 'cod_pending' && Number(p.amount || 0) > 0
+  );
+  if (completed.length === 0) return 'Pending collection';
+  return completed
+    .map((p) => `${String(p.method).toUpperCase()}: ৳${Number(p.amount).toLocaleString()}`)
+    .join(' + ');
+}
+
+function formatMoney(val: number): string {
+  const rounded = Math.round(Number(val || 0));
+  if (rounded < 0) return `-৳${Math.abs(rounded).toLocaleString()}`;
+  return `৳${rounded.toLocaleString()}`;
+}
 
 export const AllOrdersView: React.FC = () => {
   const {
     orders,
     customers,
     courierBookings,
+    users = [],
     cancelOrder,
+    deliverOrder,
     refreshAll,
     settings,
     customerReturns,
     bookCourier,
   } = useApp();
-  const { can, currentUser } = useAuth();
+  const { currentUser, can } = useAuth();
 
-  // Page state
+  const canViewFinancials = hasEffectiveCapability(currentUser, 'view_order_financials');
+  const canAdjustFinancials = hasEffectiveCapability(currentUser, 'adjust_order_financials');
+  const canCancelOrders = can('cancel_orders');
+
+  // View mode: Operational vs Owner-only Financial
+  const [viewMode, setViewMode] = useState<'operational' | 'financial'>('operational');
+  const effectiveViewMode = canViewFinancials ? viewMode : 'operational';
+
+  // Column visibility state (persisted locally)
+  const [visibleColumns, setVisibleColumns] = useState<Record<OperationalColumnKey, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(COL_VISIBILITY_STORAGE_KEY);
+      if (saved) {
+        return { ...DEFAULT_VISIBLE_COLUMNS, ...JSON.parse(saved) };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_VISIBLE_COLUMNS;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COL_VISIBILITY_STORAGE_KEY, JSON.stringify(visibleColumns));
+    } catch {
+      // ignore storage errors
+    }
+  }, [visibleColumns]);
+
+  // Server paginated data
   const [pageOrders, setPageOrders] = useState<Order[]>([]);
   const [serverTotal, setServerTotal] = useState(0);
   const [serverTotalPages, setServerTotalPages] = useState(1);
@@ -74,49 +352,60 @@ export const AllOrdersView: React.FC = () => {
   const [pageRefreshKey, setPageRefreshKey] = useState(0);
   const ordersSyncKey = useMemo(() => buildOrdersSyncSignature(orders), [orders]);
 
-  // Tabs for All Orders: all | delivered | dispatched | confirmed | completed
-  const [activeTab, setActiveTab] = useState<'all' | 'delivered' | 'dispatched' | 'confirmed' | 'completed'>('all');
+  // Filters & Sorting
+  const [activeTab, setActiveTab] = useState<
+    'all' | 'confirmed' | 'packed' | 'dispatched' | 'delivered' | 'cancelled' | 'rto'
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [dateRangeFilter, setDateRangeFilter] = useState<'all' | 'today' | 'yesterday' | '7days' | '30days'>('all');
-  const [channelFilter, setChannelFilter] = useState<'all' | 'messenger' | 'walk-in'>('all');
-  const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'direct_sale' | 'merchant_fulfillment'>('all');
-  const [customerTypeFilter, setCustomerTypeFilter] = useState<'all' | 'new' | 'returning' | 'risk'>('all');
+  const [dateRangeFilter, setDateRangeFilter] = useState<
+    'all' | 'today' | 'yesterday' | '7days' | '30days' | 'custom'
+  >('all');
+  const [customDateFrom, setCustomDateFrom] = useState('');
+  const [customDateTo, setCustomDateTo] = useState('');
+  const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
+  const [orderTypeFilter, setOrderTypeFilter] = useState<
+    'all' | 'direct_sale' | 'merchant_fulfillment'
+  >('all');
+  const [fulfillmentFilter, setFulfillmentFilter] = useState<
+    'all' | FulfillmentMethod | 'courier:pathao' | 'courier:carrybee'
+  >('all');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | OrderPaymentStatus>('all');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<
+    'all' | OrderPaymentMethodLabel
+  >('all');
+  const [customerTierFilter, setCustomerTierFilter] = useState<
+    'all' | 'New' | 'Returning' | 'Regular' | 'VIP' | 'High Risk' | 'Review' | 'Unrated'
+  >('all');
+  const [sortBy, setSortBy] = useState<'date' | 'invoice' | 'paid' | 'cod'>('date');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [isProcessingBulk, setIsProcessingBulk] = useState(false);
   const [bookingOrderIds, setBookingOrderIds] = useState<Set<string>>(new Set());
-  const [bookingError, setBookingError] = useState<string | null>(null);
-  const [bookingSuccessMsg, setBookingSuccessMsg] = useState<string | null>(null);
+  const [toastSuccess, setToastSuccess] = useState<string | null>(null);
+  const [toastError, setToastError] = useState<string | null>(null);
   const [isAddSaleModalOpen, setIsAddSaleModalOpen] = useState(false);
 
-  // Column visibility
-  const [visibleColumns, setVisibleColumns] = useState<Set<string>>(() => new Set(['payment', 'items']));
-  const [showColumnsDropdown, setShowColumnsDropdown] = useState(false);
-  const columnsDropdownRef = useRef<HTMLDivElement>(null);
-
-  // Secondary filters popover
+  // Popovers
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
+  const [showColumnsPopover, setShowColumnsPopover] = useState(false);
+  const [openItemsBreakdownOrderId, setOpenItemsBreakdownOrderId] = useState<string | null>(null);
   const filtersPopoverRef = useRef<HTMLDivElement>(null);
+  const columnsPopoverRef = useRef<HTMLDivElement>(null);
 
-  // Table header menu
-  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
-  const headerMenuRef = useRef<HTMLDivElement>(null);
-
-  // Customer profile modal
-  const [customerRatings, setCustomerRatings] = useState<Record<string, number>>({});
-  const [customerProfileData, setCustomerProfileData] = useState<{
-    customerName: string;
-    phone: string;
-    address: string;
-    rating: number;
-    notes: string;
-    stats: any;
-    orders: Order[];
-  } | null>(null);
-
-  // Modals
+  // Drawers & Modals
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [rfmDrawerOrder, setRfmDrawerOrder] = useState<Order | null>(null);
+  const [financialAdjOrder, setFinancialAdjOrder] = useState<Order | null>(null);
+  const [deliverTargetOrder, setDeliverTargetOrder] = useState<Order | null>(null);
+  const [deliverCollectAmount, setDeliverCollectAmount] = useState<string>('0');
+  const [deliverPayMethod, setDeliverPayMethod] = useState<'cash' | 'bkash' | 'nagad' | 'bank'>('cash');
+  const [deliverPayAccount, setDeliverPayAccount] = useState<string>('acc_cash');
+  const [deliverRef, setDeliverRef] = useState<string>('');
+  const [deliverNotes, setDeliverNotes] = useState<string>('');
+  const [isDelivering, setIsDelivering] = useState(false);
+
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -125,24 +414,22 @@ export const AllOrdersView: React.FC = () => {
   const [merchantStickerOrder, setMerchantStickerOrder] = useState<Order | null>(null);
   const [cancellationTarget, setCancellationTarget] = useState<Order | null>(null);
 
-  // Close menus on outside click / escape
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
-      if (columnsDropdownRef.current && !columnsDropdownRef.current.contains(e.target as Node)) {
-        setShowColumnsDropdown(false);
-      }
-      if (filtersPopoverRef.current && !filtersPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (filtersPopoverRef.current && !filtersPopoverRef.current.contains(target)) {
         setShowFiltersPopover(false);
       }
-      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
-        setShowHeaderMenu(false);
+      if (columnsPopoverRef.current && !columnsPopoverRef.current.contains(target)) {
+        setShowColumnsPopover(false);
       }
+      setOpenItemsBreakdownOrderId(null);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowColumnsDropdown(false);
         setShowFiltersPopover(false);
-        setShowHeaderMenu(false);
+        setShowColumnsPopover(false);
+        setOpenItemsBreakdownOrderId(null);
       }
     };
     document.addEventListener('mousedown', handleClick);
@@ -153,7 +440,12 @@ export const AllOrdersView: React.FC = () => {
     };
   }, []);
 
-  // Compute date_from and date_to for dateRangeFilter
+  useEffect(() => {
+    if (!canViewFinancials && viewMode === 'financial') {
+      setViewMode('operational');
+    }
+  }, [canViewFinancials, viewMode]);
+
   const getDateRangeBounds = () => {
     const now = new Date();
     const toDhakaString = (d: Date) =>
@@ -166,9 +458,7 @@ export const AllOrdersView: React.FC = () => {
 
     const todayStr = toDhakaString(now);
 
-    if (dateRangeFilter === 'today') {
-      return { date_from: todayStr, date_to: todayStr };
-    }
+    if (dateRangeFilter === 'today') return { date_from: todayStr, date_to: todayStr };
     if (dateRangeFilter === 'yesterday') {
       const yesterday = new Date(now);
       yesterday.setDate(yesterday.getDate() - 1);
@@ -185,6 +475,9 @@ export const AllOrdersView: React.FC = () => {
       past30.setDate(past30.getDate() - 30);
       return { date_from: toDhakaString(past30), date_to: todayStr };
     }
+    if (dateRangeFilter === 'custom') {
+      return { date_from: customDateFrom, date_to: customDateTo };
+    }
     return { date_from: '', date_to: '' };
   };
 
@@ -199,11 +492,18 @@ export const AllOrdersView: React.FC = () => {
       page_size: String(effectivePageSize),
     });
 
-    if (activeTab === 'delivered' || activeTab === 'dispatched' || activeTab === 'confirmed') {
-      params.set('status', activeTab);
-    }
+    if (activeTab !== 'all') params.set('status', activeTab);
     if (channelFilter !== 'all') params.set('channel', channelFilter);
     if (orderTypeFilter !== 'all') params.set('order_type', orderTypeFilter);
+    if (fulfillmentFilter === 'courier:pathao') {
+      params.set('courier_provider', 'pathao');
+    } else if (fulfillmentFilter === 'courier:carrybee') {
+      params.set('courier_provider', 'carrybee');
+    } else if (fulfillmentFilter !== 'all') {
+      params.set('fulfillment_method', fulfillmentFilter);
+    }
+    if (paymentStatusFilter !== 'all') params.set('payment_status', paymentStatusFilter);
+    if (paymentMethodFilter !== 'all') params.set('payment_method', paymentMethodFilter);
     if (date_from) params.set('date_from', date_from);
     if (date_to) params.set('date_to', date_to);
     if (searchQuery.trim()) params.set('search', searchQuery.trim());
@@ -237,8 +537,13 @@ export const AllOrdersView: React.FC = () => {
     currentUser?.id,
     activeTab,
     dateRangeFilter,
+    customDateFrom,
+    customDateTo,
     channelFilter,
     orderTypeFilter,
+    fulfillmentFilter,
+    paymentStatusFilter,
+    paymentMethodFilter,
     effectivePageSize,
     currentPage,
     searchQuery,
@@ -246,29 +551,163 @@ export const AllOrdersView: React.FC = () => {
     ordersSyncKey,
   ]);
 
+  const bookingsByOrderId = useMemo(() => {
+    const map = new Map<string, (typeof courierBookings)[number]>();
+    for (const b of courierBookings) {
+      map.set(b.order_id, b);
+    }
+    return map;
+  }, [courierBookings]);
+
+  const userRoleLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of users || []) {
+      const roleLabel =
+        (u.role_key && ROLE_LABELS[u.role_key]) || u.role || '';
+      if (roleLabel) map.set(u.id, roleLabel);
+    }
+    return map;
+  }, [users]);
+
+  const rfmByOrderId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeCustomerRfm>>();
+    const customerById = new Map(customers.map((c) => [c.id, c]));
+    for (const ord of pageOrders) {
+      const phoneTail = String(ord.customer_phone || '').replace(/\D/g, '').slice(-11);
+      const cust =
+        (ord.customer_id && customerById.get(ord.customer_id)) ||
+        (phoneTail ? customers.find((c) => c.phone.replace(/\D/g, '').slice(-11) === phoneTail) : undefined) || {
+          id: ord.customer_id,
+          name: ord.customer_name,
+          phone: ord.customer_phone,
+        };
+      map.set(ord.id, computeCustomerRfm(cust, orders));
+    }
+    return map;
+  }, [pageOrders, customers, orders]);
+
+  const displayedOrders = useMemo(() => {
+    const filtered =
+      customerTierFilter === 'all'
+        ? [...pageOrders]
+        : pageOrders.filter((ord) => {
+            const rfm = rfmByOrderId.get(ord.id);
+            if (!rfm) return false;
+            if (
+              customerTierFilter === 'High Risk' ||
+              customerTierFilter === 'Review' ||
+              customerTierFilter === 'Unrated'
+            ) {
+              return rfm.reliability_status === customerTierFilter;
+            }
+            return rfm.relationship_tier === customerTierFilter;
+          });
+
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'invoice') {
+        cmp = String(a.invoice_number || '').localeCompare(String(b.invoice_number || ''));
+      } else if (sortBy === 'paid') {
+        const pa = computeOrderPaymentSummary(a, customerReturns).received;
+        const pb = computeOrderPaymentSummary(b, customerReturns).received;
+        cmp = pa - pb;
+      } else if (sortBy === 'cod') {
+        const ba = bookingsByOrderId.get(a.id);
+        const bb = bookingsByOrderId.get(b.id);
+        const codA = isCourierFulfillmentOrder(a, Boolean(ba)) && a.status !== 'cancelled'
+          ? Number(a.courier_cod_amount ?? ba?.cod_amount ?? computeOrderPaymentSummary(a, customerReturns).dueAmount)
+          : 0;
+        const codB = isCourierFulfillmentOrder(b, Boolean(bb)) && b.status !== 'cancelled'
+          ? Number(b.courier_cod_amount ?? bb?.cod_amount ?? computeOrderPaymentSummary(b, customerReturns).dueAmount)
+          : 0;
+        cmp = codA - codB;
+      } else {
+        cmp = String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      }
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    return filtered;
+  }, [pageOrders, customerTierFilter, rfmByOrderId, sortBy, sortDir, customerReturns, bookingsByOrderId]);
+
+  const financialSummaryTotals = useMemo(() => {
+    if (!canViewFinancials || effectiveViewMode !== 'financial') return null;
+    return displayedOrders.reduce(
+      (acc, ord) => {
+        const booking = bookingsByOrderId.get(ord.id);
+        const m = ord.financial_summary || computeOrderFinancialMetrics(ord, booking, customerReturns);
+        acc.revenue += m.product_sales + m.delivery_income + m.service_income;
+        acc.cogs += m.product_cost_cogs;
+        acc.courierActual += m.courier_fee_confirmed && m.actual_courier_charge !== null ? m.actual_courier_charge : 0;
+        acc.pendingCourierCount += m.courier_fee_confirmed ? 0 : 1;
+        acc.adjustments += m.adjustments_net;
+        acc.netProfit += m.net_contribution_profit;
+        return acc;
+      },
+      { revenue: 0, cogs: 0, courierActual: 0, pendingCourierCount: 0, adjustments: 0, netProfit: 0 }
+    );
+  }, [canViewFinancials, effectiveViewMode, displayedOrders, bookingsByOrderId, customerReturns]);
+
+  const activeOperationalColumns = useMemo(
+    () => OPERATIONAL_COLUMNS.filter((c) => visibleColumns[c.key]),
+    [visibleColumns]
+  );
+
+  const stickyLeftOffsets = useMemo(() => {
+    let acc = 0;
+    const offsets: Record<string, number> = {};
+    for (const col of activeOperationalColumns) {
+      if (col.stickyLeft) {
+        offsets[col.key] = acc;
+        acc += col.width;
+      }
+    }
+    return offsets;
+  }, [activeOperationalColumns]);
+
+  const activeTableColumns = useMemo(() => {
+    const cols: ColumnDefinition[] = [...activeOperationalColumns];
+    if (canViewFinancials && effectiveViewMode === 'financial') {
+      cols.push(...FINANCIAL_EXTRA_COLUMNS);
+    }
+    cols.push(QUICK_ACTIONS_COLUMN);
+    return cols;
+  }, [activeOperationalColumns, canViewFinancials, effectiveViewMode]);
+
+  const totalTableMinWidth = useMemo(
+    () => activeTableColumns.reduce((sum, col) => sum + col.width, 0),
+    [activeTableColumns]
+  );
+
+  const lastStickyKey = useMemo(() => {
+    const stickies = activeOperationalColumns.filter((c) => c.stickyLeft);
+    return stickies.length > 0 ? stickies[stickies.length - 1].key : null;
+  }, [activeOperationalColumns]);
+
+  const counts = {
+    all: Object.values(serverStatusCounts).reduce((s, n) => s + Number(n || 0), 0) || serverTotal,
+    confirmed: serverStatusCounts.confirmed || 0,
+    packed: serverStatusCounts.packed || 0,
+    dispatched: serverStatusCounts.dispatched || 0,
+    delivered: serverStatusCounts.delivered || 0,
+    cancelled: serverStatusCounts.cancelled || 0,
+    rto: (serverStatusCounts.rto || 0) + (serverStatusCounts.returned || 0),
+  };
+
   const isOrderBooked = (order: Order) =>
     Boolean(
       order.courier_booked ||
-      order.courier_tracking_code ||
-      courierBookings.some((b) => b.order_id === order.id && (b.consignment_no || b.booking_id))
+        order.courier_tracking_code ||
+        bookingsByOrderId.has(order.id)
     );
 
-  // Client-side customer type filter if active
-  const displayedOrders = pageOrders.filter((order) => {
-    if (customerTypeFilter !== 'all') {
-      const stats = getCustomerStats(order.customer_phone, order.id, customers, orders, customerRatings);
-      if (customerTypeFilter === 'risk' && !stats.isRisk) return false;
-      if (customerTypeFilter === 'new' && !stats.isNew) return false;
-      if (customerTypeFilter === 'returning' && (stats.isRisk || stats.isNew)) return false;
+  const toggleSort = (key: 'date' | 'invoice' | 'paid' | 'cod') => {
+    if (sortBy === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(key);
+      setSortDir('desc');
     }
-    return true;
-  });
-
-  const counts = {
-    all: serverTotal,
-    delivered: serverStatusCounts.delivered || 0,
-    dispatched: serverStatusCounts.dispatched || 0,
-    confirmed: serverStatusCounts.confirmed || 0,
   };
 
   // Bulk selections
@@ -299,34 +738,37 @@ export const AllOrdersView: React.FC = () => {
     book: selectedOrdersList.filter(
       (o) =>
         (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) &&
+        (!o.courier_provider || o.courier_provider === 'steadfast') &&
         ['confirmed', 'packed'].includes(o.status) &&
         !isOrderBooked(o)
     ).length,
     stickers: selectedOrdersList.filter(
       (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && isOrderBooked(o)
     ).length,
-    invoices: selectedOrdersList.filter(
-      (o) => o.order_type !== 'merchant_fulfillment'
-    ).length,
   };
 
-  // Single order booking with Steadfast
+  const showToast = (msg: string, isError = false) => {
+    if (isError) {
+      setToastError(msg);
+      setTimeout(() => setToastError(null), 5000);
+    } else {
+      setToastSuccess(msg);
+      setTimeout(() => setToastSuccess(null), 4000);
+    }
+  };
+
   const handleBookSingle = async (e: React.MouseEvent, order: Order) => {
     e.stopPropagation();
     if (bookingOrderIds.has(order.id) || isProcessingBulk) return;
     setBookingOrderIds((prev) => new Set(prev).add(order.id));
-    setBookingError(null);
     try {
       const booked = await bookCourier(order.id);
       const tracking = booked.courier_tracking_code || booked.courier_consignment_id || 'booked';
-      setBookingSuccessMsg(`Order #${order.invoice_number.replace('INV-2026-', '')} booked with Steadfast! (Consignment: ${tracking})`);
-      setTimeout(() => setBookingSuccessMsg(null), 4000);
+      showToast(`${order.invoice_number} booked with Steadfast (${tracking}).`);
       await refreshAll();
       setPageRefreshKey((v) => v + 1);
     } catch (err: any) {
-      console.error('Failed to book Steadfast order:', err);
-      setBookingError(`Failed to book #${order.invoice_number.replace('INV-2026-', '')}: ${err.message || 'Courier API error'}`);
-      setTimeout(() => setBookingError(null), 6000);
+      showToast(`Failed to book ${order.invoice_number}: ${err.message || 'Courier API error'}`, true);
     } finally {
       setBookingOrderIds((prev) => {
         const next = new Set(prev);
@@ -336,17 +778,16 @@ export const AllOrdersView: React.FC = () => {
     }
   };
 
-  // Bulk booking for selected orders
   const handleBulkBook = async () => {
     const targets = selectedOrdersList.filter(
       (o) =>
         (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) &&
+        (!o.courier_provider || o.courier_provider === 'steadfast') &&
         ['confirmed', 'packed'].includes(o.status) &&
         !isOrderBooked(o)
     );
     if (targets.length === 0) return;
     setIsProcessingBulk(true);
-    setBookingError(null);
     let successCount = 0;
     const errors: string[] = [];
     try {
@@ -355,20 +796,14 @@ export const AllOrdersView: React.FC = () => {
           await bookCourier(target.id);
           successCount++;
         } catch (err: any) {
-          errors.push(`#${target.invoice_number.replace('INV-2026-', '')}: ${err.message}`);
+          errors.push(`${target.invoice_number}: ${err.message}`);
         }
       }
       await refreshAll();
       setSelectedOrderIds([]);
       setPageRefreshKey((v) => v + 1);
-      if (successCount > 0) {
-        setBookingSuccessMsg(`Successfully booked ${successCount} order(s) to Steadfast Courier.`);
-        setTimeout(() => setBookingSuccessMsg(null), 4000);
-      }
-      if (errors.length > 0) {
-        setBookingError(`Errors on ${errors.length} order(s): ${errors.slice(0, 3).join(', ')}${errors.length > 3 ? '...' : ''}`);
-        setTimeout(() => setBookingError(null), 6000);
-      }
+      if (successCount > 0) showToast(`Booked ${successCount} order(s) to Steadfast Courier.`);
+      if (errors.length > 0) showToast(`Errors on ${errors.length} order(s): ${errors.slice(0, 2).join('; ')}`, true);
     } finally {
       setIsProcessingBulk(false);
     }
@@ -378,7 +813,6 @@ export const AllOrdersView: React.FC = () => {
     const targets = selectedOrdersList.filter(
       (o) => (o.fulfillment_method === 'steadfast' || !o.fulfillment_method) && isOrderBooked(o)
     );
-    if (targets.length === 0) return;
     targets.forEach((target) => {
       generateShippingLabelPdf(target, {
         business_name: settings?.company_name || 'Mirage Perfume Bangladesh',
@@ -388,10 +822,7 @@ export const AllOrdersView: React.FC = () => {
   };
 
   const handleBulkPrintInvoices = () => {
-    const targets = selectedOrdersList.filter(
-      (o) => o.order_type !== 'merchant_fulfillment'
-    );
-    if (targets.length === 0) return;
+    const targets = selectedOrdersList.filter((o) => o.order_type !== 'merchant_fulfillment');
     targets.forEach((target) => {
       generateInvoicePdf(target, {
         business_name: settings?.company_name || 'Mirage Perfume Bangladesh',
@@ -401,51 +832,255 @@ export const AllOrdersView: React.FC = () => {
     });
   };
 
-  const handleOpenCustomerProfile = (e: React.MouseEvent, order: Order) => {
-    e.stopPropagation();
-    const stats = getCustomerStats(order.customer_phone, order.id, customers, orders, customerRatings);
-    const normalizedPhone = order.customer_phone.replace(/[^0-9]/g, '');
-
-    setCustomerProfileData({
-      customerName: order.customer_name,
-      phone: order.customer_phone,
-      address: order.delivery_address_text || 'Showroom In-Store Handoff',
-      rating: customerRatings[normalizedPhone] || stats.currentRating,
-      notes:
-        order.notes ||
-        (stats.isRisk
-          ? 'Requires advance verification before dispatch.'
-          : 'Customer purchase profile record.'),
-      stats,
-      orders: stats.allOrders.length > 0 ? stats.allOrders : [order],
-    });
-  };
-
-  const handleConfirmCancellation = async (orderId: string, reason: string) => {
-    const updated = await cancelOrder(orderId, reason);
+  const handleConfirmCancellation = async (orderId: string, reason: string, refundAccountId?: string) => {
+    const updated = await cancelOrder(orderId, reason, refundAccountId);
     setSelectedOrder(updated);
     await refreshAll();
     setPageRefreshKey((v) => v + 1);
   };
 
+  const openDeliverModal = (e: React.MouseEvent, order: Order) => {
+    e.stopPropagation();
+    const ps = computeOrderPaymentSummary(order, customerReturns);
+    setDeliverTargetOrder(order);
+    setDeliverCollectAmount(String(ps.dueAmount));
+    setDeliverPayMethod('cash');
+    setDeliverPayAccount('acc_cash');
+    setDeliverRef('');
+    setDeliverNotes('');
+  };
+
+  const handleConfirmDeliver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deliverTargetOrder) return;
+    setIsDelivering(true);
+    try {
+      const updated = await deliverOrder(deliverTargetOrder.id, {
+        collect_amount: Number(deliverCollectAmount || 0),
+        payment_method: deliverPayMethod,
+        payment_account_id: deliverPayAccount,
+        transaction_ref: deliverRef.trim() || undefined,
+        notes: deliverNotes.trim() || undefined,
+      });
+      showToast(`${updated.invoice_number} marked as Delivered.`);
+      setDeliverTargetOrder(null);
+      await refreshAll();
+      setPageRefreshKey((v) => v + 1);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to mark order as delivered', true);
+    } finally {
+      setIsDelivering(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (canViewFinancials && effectiveViewMode === 'financial') {
+      const headers = [
+        'Invoice No.',
+        'Date',
+        'Customer',
+        'Sales Channel',
+        'Order Status',
+        'Product Revenue (BDT)',
+        'COGS (BDT)',
+        'Customer Shipping Fee (BDT)',
+        'Actual Courier Charge (BDT)',
+        'COD Service Fee (BDT)',
+        'VAT / Tax (BDT)',
+        'Other Courier Adjustments (BDT)',
+        'Expected Net Payout (BDT)',
+        'Actual Payout Received (BDT)',
+        'Settlement Variance (BDT)',
+        'Settlement Status',
+        'Net Profit (BDT)',
+        'Margin %',
+      ];
+      const rows = displayedOrders.map((order) => {
+        const booking = bookingsByOrderId.get(order.id);
+        const metrics = order.financial_summary || computeOrderFinancialMetrics(order, booking, customerReturns);
+        const { primary, secondary } = formatTwoLineDate(order.created_at);
+        return [
+          order.invoice_number,
+          `${primary} ${secondary}`,
+          order.customer_name,
+          getSalesChannelLabel(order.channel, order.channel_source),
+          order.status,
+          metrics.product_sales.toFixed(2),
+          metrics.product_cost_cogs.toFixed(2),
+          metrics.delivery_income.toFixed(2),
+          metrics.courier_fee_confirmed && metrics.actual_courier_charge !== null
+            ? metrics.actual_courier_charge.toFixed(2)
+            : 'Pending',
+          metrics.courier_cod_fee !== null ? metrics.courier_cod_fee.toFixed(2) : '—',
+          metrics.courier_vat_fee !== null ? metrics.courier_vat_fee.toFixed(2) : '—',
+          metrics.courier_other_adjustments !== null ? metrics.courier_other_adjustments.toFixed(2) : '—',
+          metrics.expected_net_payout !== null ? metrics.expected_net_payout.toFixed(2) : 'Pending',
+          metrics.actual_payout_received !== null ? metrics.actual_payout_received.toFixed(2) : 'Pending',
+          metrics.settlement_variance !== null ? metrics.settlement_variance.toFixed(2) : '—',
+          metrics.settlement_status,
+          metrics.net_contribution_profit.toFixed(2),
+          `${metrics.margin_percent}%`,
+        ];
+      });
+      const csv = [
+        headers.join(','),
+        ...rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')),
+      ].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `orders_financial_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    // Operational CSV export (13 approved business-data columns, no internal profit/cost fields)
+    const headers = [
+      'Invoice No.',
+      'Date',
+      'Customer',
+      'Phone',
+      'Delivery Address',
+      'Sales Channel',
+      'Order Status',
+      'Items Count',
+      'Items Breakdown',
+      'Payment Status',
+      'Payment Method',
+      'Paid (BDT)',
+      'Due (BDT)',
+      'COD (BDT)',
+      'Courier',
+      'Consignment Ref',
+      'Customer Relationship',
+      'Customer Value',
+      'Delivery Reliability',
+      'Created By',
+    ];
+    const rows = displayedOrders.map((ord) => {
+      const rfm = rfmByOrderId.get(ord.id);
+      const pay = computeOrderPaymentSummary(ord, customerReturns);
+      const booking = bookingsByOrderId.get(ord.id);
+      const isCourier = isCourierFulfillmentOrder(ord, Boolean(booking));
+      const consignment = isCourier
+        ? ord.courier_tracking_code || booking?.consignment_no || booking?.booking_id || ord.parcel_id || ''
+        : '';
+      const rawCod = Number(ord.courier_cod_amount ?? booking?.cod_amount ?? pay.dueAmount);
+      const codDisplay = isCourier && ord.status !== 'cancelled' && rawCod > 0 ? rawCod.toFixed(2) : '—';
+      const { primary, secondary } = formatTwoLineDate(ord.created_at);
+      const totalQty = (ord.items || []).reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+      const breakdown = (ord.items || []).map((it) => `${it.product_name} ×${it.quantity}`).join('; ');
+      return [
+        ord.invoice_number,
+        `${primary} ${secondary}`,
+        ord.customer_name,
+        ord.customer_phone,
+        getOrderAddressDisplay(ord).text,
+        getSalesChannelLabel(ord.channel, ord.channel_source),
+        ORDER_STATUS_DISPLAY[ord.status]?.label || ord.status,
+        `${totalQty} ${totalQty === 1 ? 'Item' : 'Items'}`,
+        breakdown,
+        pay.paymentStatus,
+        pay.paymentMethod,
+        pay.received.toFixed(2),
+        pay.dueAmount.toFixed(2),
+        codDisplay,
+        isCourier ? formatCourierProviderName(ord) : '—',
+        consignment || '—',
+        rfm?.relationship_tier || 'New',
+        rfm ? `${rfm.total_score}/100` : '0/100',
+        rfm?.reliability_status || 'Unrated',
+        ord.created_by_name || 'System',
+      ];
+    });
+    const csv = [
+      headers.join(','),
+      ...rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')),
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `orders_operational_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeDetailedFilterCount =
+    (channelFilter !== 'all' ? 1 : 0) +
+    (orderTypeFilter !== 'all' ? 1 : 0) +
+    (fulfillmentFilter !== 'all' ? 1 : 0) +
+    (paymentStatusFilter !== 'all' ? 1 : 0) +
+    (paymentMethodFilter !== 'all' ? 1 : 0) +
+    (customerTierFilter !== 'all' ? 1 : 0);
+
+  const hiddenColumnsCount = OPERATIONAL_COLUMNS.filter((c) => !visibleColumns[c.key]).length;
+
   return (
-    <div className="space-y-4 erp-page-workspace" id="all-orders-view">
+    <div
+      className="space-y-3.5 erp-page-workspace bg-[#F7F8FA] dark:bg-[var(--bg)] text-[#202B38] dark:text-[var(--text)]"
+      id="all-orders-view"
+    >
       {/* Header Banner */}
-      <div className="bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <div className="bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-sm font-bold text-[var(--text)]">All Sales &amp; Orders Database</div>
-          <div className="text-xs text-[var(--text-secondary)]">
-            Complete historical order archive. Filter across time horizons, search past customer invoices, and audit order records.
-          </div>
+          <h1 className="text-[18px] font-semibold text-[#202B38] dark:text-[var(--text)] leading-snug">
+            All Sales &amp; Orders
+          </h1>
+          <p className="text-[12px] font-normal text-[#667085] dark:text-[var(--text-secondary)] mt-0.5">
+            Operational orders ledger across Walk-in POS, Messenger, Website, WhatsApp, Phone, and multi-courier fulfillment.
+          </p>
         </div>
-        <div className="flex items-center gap-2.5">
-          <div className="text-right text-xs font-num whitespace-nowrap bg-[var(--surface)] border border-[var(--border)] px-3 py-1.5 rounded-lg font-semibold text-[var(--text)]">
-            {serverTotal} Orders Found
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {canViewFinancials && (
+            <div className="inline-flex p-0.5 rounded-lg bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] border border-[#E5E7EB] dark:border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => setViewMode('operational')}
+                className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                  effectiveViewMode === 'operational'
+                    ? 'bg-[#193653] text-white dark:bg-[var(--accent)] dark:text-[var(--accent-contrast)]'
+                    : 'text-[#667085] hover:text-[#202B38] dark:text-[var(--text-secondary)] dark:hover:text-[var(--text)]'
+                }`}
+              >
+                Operational View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('financial')}
+                className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                  effectiveViewMode === 'financial'
+                    ? 'bg-[#193653] text-white dark:bg-[var(--accent)] dark:text-[var(--accent-contrast)]'
+                    : 'text-[#667085] hover:text-[#202B38] dark:text-[var(--text-secondary)] dark:hover:text-[var(--text)]'
+                }`}
+              >
+                <DollarSign className="w-3.5 h-3.5" />
+                Financial View (Owner)
+              </button>
+            </div>
+          )}
+
+          <div className="text-[12px] font-num whitespace-nowrap bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] border border-[#E5E7EB] dark:border-[var(--border)] px-3 py-1.5 rounded-lg font-medium text-[#202B38] dark:text-[var(--text)]">
+            {serverTotal} Orders
           </div>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-1.5 rounded-lg text-[12px] font-medium border border-[#E5E7EB] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface)] text-[#202B38] dark:text-[var(--text)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] flex items-center gap-1.5 cursor-pointer"
+            title="Export visible orders to CSV"
+          >
+            <Download className="w-3.5 h-3.5 text-[#667085]" />
+            <span>CSV</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsAddSaleModalOpen(true)}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--accent-primary)] text-[var(--accent-text)] hover:opacity-95 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-[#193653] text-white hover:bg-[#142b42] dark:bg-[var(--accent)] dark:text-[var(--accent-contrast)] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Sale
@@ -453,121 +1088,148 @@ export const AllOrdersView: React.FC = () => {
         </div>
       </div>
 
-      {/* Booking feedback toasts */}
-      {bookingSuccessMsg && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-semibold animate-in fade-in">
+      {/* Feedback Toasts */}
+      {toastSuccess && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#ECFDF3] dark:bg-emerald-500/10 border border-[#A7F3D0] dark:border-emerald-500/25 text-[#065F46] dark:text-emerald-300 rounded-xl text-[12px] font-medium">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            <span>{bookingSuccessMsg}</span>
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{toastSuccess}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setBookingSuccessMsg(null)}
-            className="p-1 text-emerald-600 hover:text-emerald-800 cursor-pointer"
-          >
+          <button type="button" onClick={() => setToastSuccess(null)} className="p-1 cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {bookingError && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-rose-500/10 border border-rose-500/25 text-rose-800 dark:text-rose-300 rounded-xl text-xs font-semibold animate-in fade-in">
+      {(toastError || fetchError) && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#FEF2F2] dark:bg-rose-500/10 border border-[#FECACA] dark:border-rose-500/25 text-[#991B1B] dark:text-rose-300 rounded-xl text-[12px] font-medium">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{bookingError}</span>
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{toastError || fetchError}</span>
           </div>
           <button
             type="button"
-            onClick={() => setBookingError(null)}
-            className="p-1 text-rose-600 hover:text-rose-800 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {fetchError && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-rose-500/10 border border-rose-500/25 text-rose-800 dark:text-rose-300 rounded-xl text-xs font-semibold">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{fetchError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPageRefreshKey((v) => v + 1)}
-            className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] hover:bg-rose-700 cursor-pointer"
+            onClick={() => {
+              setToastError(null);
+              setPageRefreshKey((v) => v + 1);
+            }}
+            className="px-2.5 py-1 rounded bg-[#991B1B] text-white text-[11px] hover:opacity-90 cursor-pointer"
           >
             Retry
           </button>
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex flex-col gap-3">
+      {/* Owner-Only Financial Summary KPI Strip */}
+      {canViewFinancials && effectiveViewMode === 'financial' && financialSummaryTotals && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="p-3 rounded-xl bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)]">
+            <div className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-muted)]">
+              Recognized Sales (Page)
+            </div>
+            <div className="text-[16px] font-semibold text-[#202B38] dark:text-[var(--text)] font-num mt-0.5">
+              ৳{Math.round(financialSummaryTotals.revenue).toLocaleString()}
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)]">
+            <div className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-muted)]">
+              Product COGS
+            </div>
+            <div className="text-[16px] font-semibold text-[#202B38] dark:text-[var(--text)] font-num mt-0.5">
+              ৳{Math.round(financialSummaryTotals.cogs).toLocaleString()}
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)]">
+            <div className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-muted)]">
+              Confirmed Courier Cost
+            </div>
+            <div className="text-[16px] font-semibold text-[#92400E] dark:text-amber-400 font-num mt-0.5">
+              ৳{Math.round(financialSummaryTotals.courierActual).toLocaleString()}
+            </div>
+            {financialSummaryTotals.pendingCourierCount > 0 && (
+              <div className="text-[11px] text-[#667085] dark:text-[var(--text-muted)]">
+                {financialSummaryTotals.pendingCourierCount} pending actual fee
+              </div>
+            )}
+          </div>
+          <div className="p-3 rounded-xl bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)]">
+            <div className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-muted)]">
+              Net Adjustments
+            </div>
+            <div className="text-[16px] font-semibold text-[#202B38] dark:text-[var(--text)] font-num mt-0.5">
+              {financialSummaryTotals.adjustments >= 0 ? '+' : ''}৳
+              {Math.round(financialSummaryTotals.adjustments).toLocaleString()}
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)]">
+            <div className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-muted)]">
+              Net Contribution Profit
+            </div>
+            <div
+              className={`text-[16px] font-semibold font-num mt-0.5 ${
+                financialSummaryTotals.netProfit >= 0
+                  ? 'text-[#065F46] dark:text-emerald-400'
+                  : 'text-[#991B1B] dark:text-rose-400'
+              }`}
+            >
+              ৳{Math.round(financialSummaryTotals.netProfit).toLocaleString()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Status Tabs & Filters */}
+      <div className="flex flex-col gap-2.5">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
-          <button
-            onClick={() => { setActiveTab('all'); setCurrentPage(1); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'all'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-xs'
-                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
-            }`}
-          >
-            <span>All Time</span>
-            <span className="px-1.5 py-0.2 rounded font-num text-[10px] bg-black/15">{counts.all}</span>
-          </button>
-
-          <button
-            onClick={() => { setActiveTab('delivered'); setCurrentPage(1); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'delivered'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-xs'
-                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
-            }`}
-          >
-            <span>Delivered</span>
-            <span className="px-1.5 py-0.2 rounded font-num text-[10px] pill-green border">{counts.delivered}</span>
-          </button>
-
-          <button
-            onClick={() => { setActiveTab('dispatched'); setCurrentPage(1); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'dispatched'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-xs'
-                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
-            }`}
-          >
-            <span>Dispatched</span>
-            <span className="px-1.5 py-0.2 rounded font-num text-[10px] pill-teal border">{counts.dispatched}</span>
-          </button>
-
-          <button
-            onClick={() => { setActiveTab('confirmed'); setCurrentPage(1); }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'confirmed'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-xs'
-                : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border border-[var(--border)]'
-            }`}
-          >
-            <span>Confirmed</span>
-            <span className="px-1.5 py-0.2 rounded font-num text-[10px] pill-teal border">{counts.confirmed}</span>
-          </button>
+          {(
+            [
+              { id: 'all', label: 'All Time', count: counts.all },
+              { id: 'delivered', label: 'Delivered', count: counts.delivered },
+              { id: 'cancelled', label: 'Cancelled', count: counts.cancelled },
+              { id: 'rto', label: 'RTO', count: counts.rto },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(tab.id);
+                setCurrentPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
+                activeTab === tab.id
+                  ? 'bg-[#193653] text-white border-[#193653] dark:bg-[var(--accent)] dark:text-[var(--accent-contrast)] dark:border-[var(--accent)]'
+                  : 'bg-[#FFFFFF] dark:bg-[var(--surface)] text-[#475467] dark:text-[var(--text-secondary)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] border-[#E5E7EB] dark:border-[var(--border)]'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-num text-[11px] leading-none ${
+                  activeTab === tab.id
+                    ? 'bg-white/20 text-white'
+                    : 'bg-[#F3F4F6] text-[#475467] dark:bg-[var(--surface-sunken)] dark:text-[var(--text-muted)]'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          ))}
         </div>
 
         {/* Floating Bulk Action Bar */}
         {selectedOrderIds.length > 0 && (
-          <div className="rounded-xl border border-[var(--accent)] bg-[var(--surface)] p-3 shadow-md flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-200">
+          <div className="rounded-xl border border-[#193653] dark:border-[var(--accent)] bg-[#FFFFFF] dark:bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-bold font-num">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#193653] text-white text-[11px] font-semibold font-num">
                 {selectedOrderIds.length}
               </span>
-              <span className="text-xs font-semibold text-[var(--text)]">
+              <span className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)]">
                 {selectedOrderIds.length === 1 ? '1 order selected' : `${selectedOrderIds.length} orders selected`}
               </span>
               <button
                 type="button"
                 onClick={() => setSelectedOrderIds([])}
-                className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] underline cursor-pointer ml-1"
+                className="text-[12px] text-[#667085] hover:text-[#202B38] dark:text-[var(--text-secondary)] underline cursor-pointer ml-1"
               >
                 Deselect all
               </button>
@@ -576,163 +1238,245 @@ export const AllOrdersView: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               {bulkTargetCounts.book > 0 && (
                 <button
+                  type="button"
                   onClick={handleBulkBook}
                   disabled={isProcessingBulk}
-                  className="erp-btn-primary text-xs flex items-center gap-1.5 disabled:opacity-50"
-                  title={`Book ${bulkTargetCounts.book} Steadfast orders`}
+                  className="erp-btn-primary text-[12px] flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  {isProcessingBulk ? (
-                    <>
-                      <RefreshCw className="w-3 h-3 animate-spin" />
-                      <span>Booking...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Book Steadfast ({bulkTargetCounts.book})</span>
-                    </>
-                  )}
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isProcessingBulk ? 'Booking...' : `Book Steadfast (${bulkTargetCounts.book})`}</span>
                 </button>
               )}
 
-              <button
-                onClick={handleBulkPrintInvoices}
-                className="erp-btn-secondary text-xs flex items-center gap-1.5"
-                title="Print invoices for selected direct sale orders"
-              >
+              <button type="button" onClick={handleBulkPrintInvoices} className="erp-btn-secondary text-[12px] flex items-center gap-1.5">
                 <FileText className="w-3.5 h-3.5" />
                 <span>Print Invoices</span>
               </button>
 
-              <button
-                onClick={handleBulkPrintStickers}
-                className="erp-btn-secondary text-xs flex items-center gap-1.5"
-                title="Print Steadfast thermal shipping stickers"
-              >
+              <button type="button" onClick={handleBulkPrintStickers} className="erp-btn-secondary text-[12px] flex items-center gap-1.5">
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print Stickers</span>
               </button>
 
               <button
-                onClick={() => {
-                  generateOrderSheetPdf(selectedOrdersList, courierBookings, 'Order History Summary Sheet');
-                }}
-                className="erp-btn-ghost text-xs flex items-center gap-1.5"
-                title="Print an itemized summary sheet"
+                type="button"
+                onClick={() => generateOrderSheetPdf(selectedOrdersList, courierBookings, 'Order History Summary Sheet')}
+                className="erp-btn-secondary text-[12px] flex items-center gap-1.5"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Summary Sheet</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedOrderIds([])}
-                className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] rounded-lg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
         )}
 
         {/* Filter Controls Bar */}
-        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+        <div className="bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Date Range Selector */}
             <select
               value={dateRangeFilter}
-              onChange={(e) => { setDateRangeFilter(e.target.value as any); setCurrentPage(1); }}
-              className="erp-select text-xs font-semibold"
+              onChange={(e) => {
+                setDateRangeFilter(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="erp-select text-[12px] font-medium"
             >
               <option value="all">All Dates</option>
               <option value="today">Today</option>
               <option value="yesterday">Yesterday</option>
               <option value="7days">Past 7 Days</option>
               <option value="30days">Past 30 Days</option>
+              <option value="custom">Custom Range</option>
             </select>
 
-            {/* Secondary Filters Popover */}
+            {dateRangeFilter === 'custom' && (
+              <div className="flex items-center gap-1.5 text-[12px]">
+                <input
+                  type="date"
+                  value={customDateFrom}
+                  onChange={(e) => {
+                    setCustomDateFrom(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="erp-input text-[12px] py-1 font-num"
+                />
+                <span className="text-[#667085]">to</span>
+                <input
+                  type="date"
+                  value={customDateTo}
+                  onChange={(e) => {
+                    setCustomDateTo(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="erp-input text-[12px] py-1 font-num"
+                />
+              </div>
+            )}
+
+            <select
+              value={channelFilter}
+              onChange={(e) => {
+                setChannelFilter(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="erp-select text-[12px] font-medium"
+            >
+              <option value="all">All Channels</option>
+              {(Object.keys(SALES_CHANNEL_LABELS) as OrderChannel[]).map((ch) => (
+                <option key={ch} value={ch}>
+                  {SALES_CHANNEL_LABELS[ch]}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={paymentStatusFilter}
+              onChange={(e) => {
+                setPaymentStatusFilter(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="erp-select text-[12px] font-medium"
+            >
+              <option value="all">All Payment Statuses</option>
+              {PAYMENT_STATUS_OPTIONS.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+
+            {/* More Filters Popover */}
             <div className="relative" ref={filtersPopoverRef}>
               <button
                 type="button"
                 onClick={() => setShowFiltersPopover(!showFiltersPopover)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                  channelFilter !== 'all' || orderTypeFilter !== 'all' || customerTypeFilter !== 'all'
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
-                    : 'bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border-[var(--border)]'
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium border transition-colors cursor-pointer ${
+                  activeDetailedFilterCount > 0
+                    ? 'bg-[#193653] text-white border-[#193653] dark:bg-[var(--accent)] dark:text-[var(--accent-contrast)]'
+                    : 'bg-[#FFFFFF] dark:bg-[var(--surface)] text-[#475467] dark:text-[var(--text-secondary)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] border-[#E5E7EB] dark:border-[var(--border)]'
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
-                <span>Filters</span>
-                {(channelFilter !== 'all' || orderTypeFilter !== 'all' || customerTypeFilter !== 'all') && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                <span>More Filters</span>
+                {activeDetailedFilterCount > 0 && (
+                  <span className="px-1.5 rounded-full bg-white/25 text-[11px] font-semibold font-num">
+                    {activeDetailedFilterCount}
+                  </span>
                 )}
                 <ChevronDown className={`w-3 h-3 transition-transform ${showFiltersPopover ? 'rotate-180' : ''}`} />
               </button>
 
               {showFiltersPopover && (
-                <div className="absolute left-0 top-full mt-1 z-50 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-3.5 w-64 space-y-3">
-                  <div className="text-[10px] uppercase font-semibold text-[var(--text-secondary)] tracking-wider">
-                    Detailed Filters
+                <div className="absolute left-0 top-full mt-1 z-50 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl shadow-lg p-3.5 w-72 space-y-3">
+                  <div className="text-[11px] uppercase font-semibold text-[#475467] dark:text-[var(--text-secondary)] tracking-wider">
+                    Fulfillment, Payment &amp; Customer Profile
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text)] mb-1">Channel</label>
+                    <label className="block text-[11px] font-medium text-[#202B38] dark:text-[var(--text)] mb-1">
+                      Fulfillment / Courier
+                    </label>
                     <select
-                      value={channelFilter}
-                      onChange={(e) => { setChannelFilter(e.target.value as any); setCurrentPage(1); }}
-                      className="erp-select text-xs w-full"
+                      value={fulfillmentFilter}
+                      onChange={(e) => {
+                        setFulfillmentFilter(e.target.value as any);
+                        setCurrentPage(1);
+                      }}
+                      className="erp-select text-[12px] w-full"
                     >
-                      <option value="all">All Channels</option>
-                      <option value="messenger">Messenger</option>
-                      <option value="walk-in">Walk-in POS</option>
+                      <option value="all">All Fulfillment Methods</option>
+                      <option value="steadfast">Steadfast Courier</option>
+                      <option value="courier:pathao">Pathao Courier</option>
+                      <option value="courier:carrybee">CarryBee Courier</option>
+                      <option value="in_house">In-house Delivery</option>
+                      <option value="self_pickup">Self Pickup</option>
+                      <option value="instant_delivery">Instant Local Rider</option>
+                      <option value="n_a_walk_in">Walk-in Showroom</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text)] mb-1">Order Model</label>
+                    <label className="block text-[11px] font-medium text-[#202B38] dark:text-[var(--text)] mb-1">
+                      Payment Method
+                    </label>
+                    <select
+                      value={paymentMethodFilter}
+                      onChange={(e) => {
+                        setPaymentMethodFilter(e.target.value as any);
+                        setCurrentPage(1);
+                      }}
+                      className="erp-select text-[12px] w-full"
+                    >
+                      <option value="all">All Payment Methods</option>
+                      {PAYMENT_METHOD_OPTIONS.map((pm) => (
+                        <option key={pm} value={pm}>
+                          {pm}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#202B38] dark:text-[var(--text)] mb-1">
+                      Order Model
+                    </label>
                     <select
                       value={orderTypeFilter}
-                      onChange={(e) => { setOrderTypeFilter(e.target.value as any); setCurrentPage(1); }}
-                      className="erp-select text-xs w-full"
+                      onChange={(e) => {
+                        setOrderTypeFilter(e.target.value as any);
+                        setCurrentPage(1);
+                      }}
+                      className="erp-select text-[12px] w-full"
                     >
-                      <option value="all">All Order Types</option>
+                      <option value="all">All Order Models</option>
                       <option value="direct_sale">Direct Sale (Mirage)</option>
                       <option value="merchant_fulfillment">Dropship Fulfillment</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text)] mb-1">Customer Type</label>
+                    <label className="block text-[11px] font-medium text-[#202B38] dark:text-[var(--text)] mb-1">
+                      Customer Profile &amp; Reliability
+                    </label>
                     <select
-                      value={customerTypeFilter}
-                      onChange={(e) => { setCustomerTypeFilter(e.target.value as any); setCurrentPage(1); }}
-                      className="erp-select text-xs w-full"
+                      value={customerTierFilter}
+                      onChange={(e) => {
+                        setCustomerTierFilter(e.target.value as any);
+                        setCurrentPage(1);
+                      }}
+                      className="erp-select text-[12px] w-full"
                     >
                       <option value="all">All Customer Profiles</option>
-                      <option value="new">New Customers</option>
-                      <option value="returning">Returning Customers</option>
-                      <option value="risk">High Risk Flag</option>
+                      <option value="New">New</option>
+                      <option value="Returning">Returning</option>
+                      <option value="Regular">Regular</option>
+                      <option value="VIP">VIP</option>
+                      <option value="Review">Delivery: Review</option>
+                      <option value="High Risk">Delivery: High Risk</option>
+                      <option value="Unrated">Delivery: Unrated</option>
                     </select>
                   </div>
 
-                  <div className="pt-2 border-t border-[var(--border)] flex justify-between items-center">
+                  <div className="pt-2 border-t border-[#E5E7EB] dark:border-[var(--border)] flex justify-between items-center">
                     <button
                       type="button"
                       onClick={() => {
                         setChannelFilter('all');
                         setOrderTypeFilter('all');
-                        setCustomerTypeFilter('all');
+                        setFulfillmentFilter('all');
+                        setPaymentStatusFilter('all');
+                        setPaymentMethodFilter('all');
+                        setCustomerTierFilter('all');
                         setCurrentPage(1);
                       }}
-                      className="text-xs text-[var(--text-secondary)] hover:text-[var(--text)] underline cursor-pointer"
+                      className="text-[12px] text-[#667085] hover:text-[#202B38] dark:text-[var(--text-secondary)] underline cursor-pointer"
                     >
-                      Reset filters
+                      Reset all
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowFiltersPopover(false)}
-                      className="erp-btn-primary text-xs"
+                      className="erp-btn-primary text-[12px]"
                     >
                       Apply
                     </button>
@@ -741,411 +1485,831 @@ export const AllOrdersView: React.FC = () => {
               )}
             </div>
 
-            {/* Column toggle */}
-            <div className="relative" ref={columnsDropdownRef}>
+            {/* Column Visibility Control */}
+            <div className="relative" ref={columnsPopoverRef}>
               <button
                 type="button"
-                onClick={() => setShowColumnsDropdown(!showColumnsDropdown)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border-[var(--border)] transition-colors cursor-pointer"
+                onClick={() => setShowColumnsPopover(!showColumnsPopover)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium border border-[#E5E7EB] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface)] text-[#475467] dark:text-[var(--text-secondary)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] cursor-pointer"
+                title="Show or hide table columns"
               >
+                <Columns3 className="w-3.5 h-3.5" />
                 <span>Columns</span>
-                <ChevronDown className={`w-3 h-3 transition-transform ${showColumnsDropdown ? 'rotate-180' : ''}`} />
+                {hiddenColumnsCount > 0 && (
+                  <span className="px-1.5 rounded bg-[#F3F4F6] text-[#374151] text-[11px] font-num">
+                    {OPERATIONAL_COLUMNS.length - hiddenColumnsCount}/{OPERATIONAL_COLUMNS.length}
+                  </span>
+                )}
               </button>
 
-              {showColumnsDropdown && (
-                <div className="absolute left-0 top-full mt-1 z-50 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-3 w-48">
-                  <div className="text-[10px] uppercase font-semibold text-[var(--text-secondary)] mb-2 tracking-wider">
-                    Optional Columns
+              {showColumnsPopover && (
+                <div className="absolute left-0 top-full mt-1 z-50 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl shadow-lg p-3 w-64 space-y-2">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-[#E5E7EB] dark:border-[var(--border)]">
+                    <span className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-secondary)]">
+                      Operational Columns ({OPERATIONAL_COLUMNS.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleColumns(DEFAULT_VISIBLE_COLUMNS)}
+                      className="text-[11px] font-medium text-[#193653] dark:text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
                   </div>
-                  {[
-                    { key: 'payment', label: 'Payment' },
-                    { key: 'items', label: 'Items' },
-                  ].map(({ key, label }) => (
-                    <label key={key} className="flex items-center gap-2 py-1 cursor-pointer text-xs text-[var(--text)] hover:text-[var(--accent)]">
-                      <input
-                        type="checkbox"
-                        checked={visibleColumns.has(key)}
-                        onChange={() => {
-                          setVisibleColumns((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(key)) next.delete(key);
-                            else next.add(key);
-                            return next;
-                          });
-                        }}
-                        className="rounded border-[var(--border)] text-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
-                      />
-                      <span>{label}</span>
-                    </label>
-                  ))}
+                  <div className="max-h-64 overflow-y-auto space-y-1">
+                    {OPERATIONAL_COLUMNS.map((col) => (
+                      <label
+                        key={col.key}
+                        className="flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] cursor-pointer text-[12px] text-[#202B38] dark:text-[var(--text)]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(visibleColumns[col.key])}
+                            disabled={col.key === 'invoice'}
+                            onChange={(e) =>
+                              setVisibleColumns((prev) => ({
+                                ...prev,
+                                [col.key]: e.target.checked,
+                              }))
+                            }
+                            className="rounded border-[#E5E7EB] text-[#193653] w-3.5 h-3.5 cursor-pointer"
+                          />
+                          <span>{col.label}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Options menu */}
-            <div className="relative" ref={headerMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowHeaderMenu(!showHeaderMenu)}
-                className="flex items-center justify-center w-8 h-8 rounded-lg border bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] border-[var(--border)] transition-colors cursor-pointer"
-                title="Table options"
-              >
-                <MoreVertical className="w-4 h-4" />
-              </button>
-
-              {showHeaderMenu && (
-                <div className="absolute left-0 top-full mt-1 z-50 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-1.5 w-60">
-                  <div className="text-[10px] uppercase font-semibold text-[var(--text-secondary)] px-2.5 pt-1 pb-1.5 tracking-wider">
-                    Database Options
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      refreshAll();
-                      setPageRefreshKey((v) => v + 1);
-                      setShowHeaderMenu(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-left"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
-                    Refresh Order Database
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targets = displayedOrders.filter((o) => o.order_type !== 'merchant_fulfillment');
-                      targets.forEach((o) =>
-                        generateInvoicePdf(o, {
-                          business_name: settings?.company_name || 'Mirage Perfume Bangladesh',
-                          business_phone: settings?.phone || '',
-                          business_address: settings?.address || '',
-                        })
-                      );
-                      setShowHeaderMenu(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer text-left"
-                  >
-                    <Printer className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                    Print Current Page Invoices
-                  </button>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                refreshAll();
+                setPageRefreshKey((v) => v + 1);
+              }}
+              className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] text-[#667085] cursor-pointer"
+              title="Refresh Orders"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          {/* Deep search */}
+          {/* Search */}
           <div className="relative ml-auto">
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-              placeholder="Search invoice, SKU, customer, phone..."
-              className="erp-input pl-7 w-48 sm:w-64 text-xs"
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search invoice, customer, phone, consignment..."
+              className="erp-input pl-7 w-60 sm:w-72 text-[12px]"
             />
-            <Search className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-2.5 top-2.5" />
+            <Search className="w-3.5 h-3.5 text-[#667085] absolute left-2.5 top-2.5" />
           </div>
         </div>
       </div>
 
-      {/* Main High-Density Table */}
-      <div className="dense-table-container">
-        <div className="dense-table-scroll overflow-auto max-h-[70vh]">
-          <table className="dense-table w-full min-w-[1400px]">
+      {/* UNIFIED ORDERS TABLE (13 Operational Columns + Owner Financial Columns when Financial View active + Quick Actions Utility Column) */}
+      <div className="dense-table-container bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl overflow-hidden">
+        <div className="dense-table-scroll overflow-x-auto overflow-y-auto max-h-[72vh] w-full">
+          <table
+            className="w-full min-w-[1890px] table-fixed border-separate border-spacing-0 text-left"
+            style={{ minWidth: `${totalTableMinWidth}px` }}
+          >
+            <colgroup>
+              {activeTableColumns.map((col) => (
+                <col key={col.key} style={{ width: `${col.width}px` }} />
+              ))}
+            </colgroup>
+
             <thead>
-              <tr>
-                <th className="w-28">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      onChange={handleSelectAll}
-                      checked={displayedOrders.length > 0 && selectedOrderIds.length === displayedOrders.length}
-                      disabled={displayedOrders.length === 0}
-                      className="rounded border-[var(--border)] text-[var(--accent)] cursor-pointer w-3.5 h-3.5"
-                      title="Select all on this page"
-                    />
-                    <span>Order</span>
-                  </div>
-                </th>
-                <th className="w-56">Customer &amp; Address</th>
-                <th className="w-24">Date</th>
-                <th className="w-24 text-center">Status</th>
-                <th className="w-24 text-center">Cust. Type</th>
-                <th className="w-32 text-center">Fulfillment</th>
-                <th className="w-20 text-center">COD</th>
-                <th className="w-16 text-center">Print</th>
-                <th className="w-28">Consignment</th>
-                <th className="w-24 text-right">Score</th>
-                <th className="w-20 text-right">Total</th>
-                <th className="w-20 text-center">Origin</th>
-                <th className="w-28">Created By</th>
-                <th className="w-24 text-right">Glance</th>
-                {visibleColumns.has('payment') && <th className="w-28">Payment</th>}
-                {visibleColumns.has('items') && <th className="w-20 text-center">Items</th>}
+              <tr className="h-[40px] bg-[#F8FAFC] dark:bg-[var(--surface-sunken)]">
+                {activeTableColumns.map((col) => {
+                  const isSticky = Boolean(col.stickyLeft);
+                  const stickyOffset = isSticky ? stickyLeftOffsets[col.key] ?? 0 : undefined;
+                  const isLastSticky = col.key === lastStickyKey;
+
+                  const sortKey =
+                    col.key === 'invoice'
+                      ? 'invoice'
+                      : col.key === 'date'
+                      ? 'date'
+                      : col.key === 'payment_summary'
+                      ? 'paid'
+                      : col.key === 'cod'
+                      ? 'cod'
+                      : null;
+
+                  return (
+                    <th
+                      key={col.key}
+                      scope="col"
+                      className={`sticky top-0 ${
+                        isSticky ? 'z-30' : 'z-20'
+                      } bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] px-[11px] py-2 border-b border-[#E5E7EB] dark:border-[var(--border)] text-[11px] font-semibold uppercase tracking-[0.04em] text-[#475467] dark:text-[var(--text-secondary)] whitespace-nowrap select-none ${alignClass(
+                        col.align
+                      )} ${
+                        isLastSticky
+                          ? 'border-r border-[#E5E7EB] dark:border-[var(--border)] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]'
+                          : ''
+                      }`}
+                      style={isSticky ? { left: `${stickyOffset}px` } : undefined}
+                    >
+                      {col.key === 'invoice' ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            onChange={handleSelectAll}
+                            checked={
+                              displayedOrders.length > 0 &&
+                              selectedOrderIds.length === displayedOrders.length
+                            }
+                            disabled={displayedOrders.length === 0}
+                            className="rounded border-[#E5E7EB] text-[#193653] cursor-pointer w-3.5 h-3.5 shrink-0"
+                            title="Select all on this page"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => toggleSort('invoice')}
+                            className="inline-flex items-center gap-1 hover:text-[#202B38] dark:hover:text-[var(--text)] cursor-pointer text-[11px] font-semibold uppercase tracking-[0.04em]"
+                          >
+                            <span>{col.label}</span>
+                            <ArrowUpDown className="w-3 h-3 opacity-60" />
+                          </button>
+                        </div>
+                      ) : sortKey ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(sortKey)}
+                          className={`inline-flex items-center gap-1 hover:text-[#202B38] dark:hover:text-[var(--text)] cursor-pointer text-[11px] font-semibold uppercase tracking-[0.04em] ${
+                            col.align === 'right' ? 'flex-row-reverse ml-auto' : ''
+                          }`}
+                        >
+                          <span>{col.label}</span>
+                          <ArrowUpDown className="w-3 h-3 opacity-60" />
+                        </button>
+                      ) : (
+                        col.label
+                      )}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
+
             <tbody>
               {displayedOrders.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={14 + (visibleColumns.has('payment') ? 1 : 0) + (visibleColumns.has('items') ? 1 : 0)}
-                    className="p-10 text-center text-xs text-[var(--text-secondary)]"
+                    colSpan={activeTableColumns.length}
+                    className="p-10 text-center text-[12px] text-[#667085] dark:text-[var(--text-secondary)]"
                   >
-                    No historical orders match the selected search criteria.
+                    No orders match the selected filters.
                   </td>
                 </tr>
               ) : (
                 displayedOrders.map((order) => {
-                  const stats = getCustomerStats(order.customer_phone, order.id, customers, orders, customerRatings);
                   const isSelected = selectedOrderIds.includes(order.id);
-                  const courierBooking = courierBookings.find((b) => b.order_id === order.id);
-                  const pState = orderPaymentState(order, customerReturns);
-                  const codState = orderCodStatus(order, customerReturns);
-                  const custTypeLabel = stats.isRisk ? 'Risk' : stats.isNew ? 'New' : 'Returning';
-                  const consignment = order.courier_tracking_code || courierBooking?.consignment_no || courierBooking?.booking_id || '';
-                  const itemQty = (order.items || []).reduce((s, it) => s + (it.quantity || 0), 0);
-                  const originLabel = order.channel === 'walk-in' ? 'Walk-in' : 'Messenger';
+                  const { primary: datePrimary, secondary: timeSecondary } = formatTwoLineDate(
+                    order.created_at
+                  );
+                  const addressInfo = getOrderAddressDisplay(order);
+                  const channelLabel = getSalesChannelLabel(order.channel, order.channel_source);
+                  const statusCfg = ORDER_STATUS_DISPLAY[order.status] || {
+                    label: order.status,
+                    badgeClass:
+                      'bg-[#F3F4F6] text-[#374151] border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300',
+                  };
+                  const items = order.items || [];
+                  const totalQty = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+                  const itemsTooltip =
+                    items.length > 0
+                      ? items.map((it) => `${it.product_name} ×${it.quantity}`).join(', ')
+                      : 'No items';
 
-                  const glanceR = stats.pending > 0 ? 4 : stats.completed > 0 ? 3 : (stats.cancelled + stats.refunded) > 0 ? 2 : 1;
-                  const glanceLabel =
-                    glanceR === 4
-                      ? `${stats.pending} Pending`
-                      : glanceR === 3
-                      ? `${stats.completed} Delivered`
-                      : glanceR === 2
-                      ? `${stats.cancelled + stats.refunded} Cancelled`
-                      : 'New';
+                  const paySummary = computeOrderPaymentSummary(order, customerReturns);
+                  const payStatusTone =
+                    paySummary.paymentStatus === 'Paid'
+                      ? 'bg-[#ECFDF3] text-[#065F46] border-[#A7F3D0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                      : paySummary.paymentStatus === 'Due' || paySummary.paymentStatus === 'Refunded'
+                      ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30'
+                      : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30';
+
+                  const booking = bookingsByOrderId.get(order.id);
+                  const isCourier = isCourierFulfillmentOrder(order, Boolean(booking));
+                  const courierName = formatCourierProviderName(order);
+                  const consignmentRef = isCourier
+                    ? order.courier_tracking_code ||
+                      booking?.consignment_no ||
+                      booking?.booking_id ||
+                      order.parcel_id ||
+                      ''
+                    : '';
+
+                  const rawCod = Number(
+                    order.courier_cod_amount ?? booking?.cod_amount ?? paySummary.dueAmount
+                  );
+                  const hasCodDue = isCourier && order.status !== 'cancelled' && rawCod > 0;
+
+                  const rfm = rfmByOrderId.get(order.id);
+                  const relStatus = rfm?.reliability_status || 'Unrated';
+                  const relationshipTier = rfm?.relationship_tier || 'New';
+                  const rfmScore = rfm?.total_score ?? 0;
+
+                  const reliabilityBadgeClass =
+                    relStatus === 'Reliable'
+                      ? 'bg-[#ECFDF3] text-[#065F46] border-[#A7F3D0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                      : relStatus === 'Review'
+                      ? 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                      : relStatus === 'High Risk'
+                      ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30'
+                      : 'bg-[#F3F4F6] text-[#374151] border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+
+                  const relationshipTextClass =
+                    relationshipTier === 'VIP'
+                      ? 'text-[#193653] dark:text-[var(--accent)] font-semibold'
+                      : 'text-[#202B38] dark:text-[var(--text)] font-medium';
+
+                  const creatorRole = userRoleLookup.get(order.created_by);
+                  const creatorTooltip = creatorRole
+                    ? `${order.created_by_name} (${creatorRole})`
+                    : order.created_by_name || 'System';
+
+                  const isBooked = isOrderBooked(order);
+                  const canDeliverDirect =
+                    ['confirmed', 'packed'].includes(order.status) &&
+                    (order.fulfillment_method === 'in_house' ||
+                      order.fulfillment_method === 'self_pickup' ||
+                      order.fulfillment_method === 'instant_delivery');
+                  const canBookSteadfast =
+                    ['confirmed', 'packed'].includes(order.status) &&
+                    (!order.fulfillment_method || order.fulfillment_method === 'steadfast') &&
+                    (!order.courier_provider || order.courier_provider === 'steadfast') &&
+                    !isBooked;
+
+                  const financialMetrics =
+                    canViewFinancials && effectiveViewMode === 'financial'
+                      ? order.financial_summary ||
+                        computeOrderFinancialMetrics(order, booking, customerReturns)
+                      : null;
+
+                  const stickyRowBg = isSelected
+                    ? 'bg-[#EEF2F6] dark:bg-[var(--surface-hover)]'
+                    : 'bg-[#FFFFFF] dark:bg-[var(--surface)] group-hover:bg-[#F5F7FA] dark:group-hover:bg-[var(--surface-hover)]';
+
+                  const cellBaseClass =
+                    'px-[11px] py-2.5 border-b border-[#E5E7EB] dark:border-[var(--border)] align-middle';
 
                   return (
                     <tr
                       key={order.id}
                       onClick={() => setSelectedOrder(order)}
-                      className={`dense-table-row-clickable ${isSelected ? 'dense-table-row-selected' : ''}`}
+                      className={`group cursor-pointer min-h-[60px] transition-colors ${
+                        isSelected
+                          ? 'bg-[#EEF2F6] dark:bg-[var(--surface-hover)]'
+                          : 'bg-[#FFFFFF] dark:bg-[var(--surface)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)]'
+                      }`}
                     >
-                      {/* Order column */}
-                      <td className="align-middle">
-                        <div className="relative inline-flex items-center">
-                          <span
-                            className={`dense-row-checkbox absolute left-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center ${
-                              isSelected ? 'dense-row-checkbox-active opacity-100' : ''
-                            }`}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => handleSelectOne(order.id)}
-                              className="rounded border-[var(--border)] text-[var(--accent)] cursor-pointer w-3.5 h-3.5"
-                              title="Select this order"
-                            />
-                          </span>
-                          <span className="font-num font-bold text-[var(--accent)] hover:underline pl-6">
-                            #{order.invoice_number.replace('INV-2026-', '')}
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* Customer & Address */}
-                      <td className="align-middle">
-                        <div className="space-y-0.5">
-                          <div className="font-semibold text-[var(--text)] line-clamp-1 flex items-center gap-1.5 flex-wrap">
-                            <span>{order.customer_name}</span>
-                            {order.order_type === 'merchant_fulfillment' && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-[color-mix(in_srgb,var(--status-purple)_12%,transparent)] text-[var(--status-purple)] border border-[color-mix(in_srgb,var(--status-purple)_30%,transparent)]">
-                                <Building2 className="w-2.5 h-2.5" />
-                                <span>Dropship</span>
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1 font-num text-[11px] text-[var(--accent)] font-semibold">
-                            <Phone className="w-2.5 h-2.5 shrink-0" />
-                            <span>{order.customer_phone}</span>
-                          </div>
-                          <div className="text-[10px] text-[var(--text-secondary)] line-clamp-1">
-                            {order.delivery_address_text || 'Showroom In-Store Handoff'}
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Date */}
-                      <td className="align-middle text-[11px] text-[var(--text-secondary)] whitespace-nowrap font-num">
-                        {new Date(order.created_at).toLocaleDateString('en-GB', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
-                      </td>
-
-                      {/* Status */}
-                      <td className="align-middle text-center">
-                        <StatusBadge status={order.status} size="sm" />
-                      </td>
-
-                      {/* Customer Type */}
-                      <td className="align-middle text-center">
-                        <span
-                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
-                            stats.isRisk
-                              ? 'pill-red'
-                              : stats.isNew
-                              ? 'bg-[var(--surface-sunken)] text-[var(--text-secondary)] border border-[var(--border)]'
-                              : 'pill-green'
+                      {/* 1. Invoice No. */}
+                      {visibleColumns.invoice && (
+                        <td
+                          className={`${cellBaseClass} sticky z-10 ${stickyRowBg} ${
+                            lastStickyKey === 'invoice'
+                              ? 'border-r border-[#E5E7EB] dark:border-[var(--border)] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]'
+                              : ''
                           }`}
+                          style={{ left: `${stickyLeftOffsets.invoice ?? 0}px` }}
                         >
-                          {custTypeLabel}
-                        </span>
-                      </td>
-
-                      {/* Fulfillment */}
-                      <td className="align-middle text-center">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface-sunken)] text-[var(--text-secondary)] font-semibold text-[10px] border border-[var(--border)] whitespace-nowrap">
-                          {order.fulfillment_method === 'steadfast' && <Truck className="w-2.5 h-2.5" />}
-                          {fulfillmentLabel(order)}
-                        </span>
-                      </td>
-
-                      {/* COD / Payment status */}
-                      <td className="align-middle text-center">
-                        <span
-                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold font-num border whitespace-nowrap ${
-                            codState.tone === 'amber' ? 'pill-amber' : codState.tone === 'red' ? 'pill-red' : 'pill-green'
-                          }`}
-                        >
-                          {codState.label}
-                        </span>
-                      </td>
-
-                      {/* Print */}
-                      <td className="align-middle text-center" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (order.order_type === 'merchant_fulfillment') {
-                              setMerchantStickerOrder(order);
-                              setShowMerchantStickerModal(true);
-                            } else {
-                              setActiveInvoiceOrder(order);
-                              setShowInvoiceModal(true);
-                            }
-                          }}
-                          className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--accent)] hover:bg-[var(--surface-hover)] rounded-lg transition-colors cursor-pointer"
-                          title={order.order_type === 'merchant_fulfillment' ? 'Print merchant sticker' : 'View & print invoice'}
-                        >
-                          <Printer className="w-4 h-4" />
-                        </button>
-                      </td>
-
-                      {/* Consignment / Courier Action */}
-                      <td className="align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        {consignment ? (
-                          <div className="flex items-center gap-1">
-                            <span className="font-mono text-[10px] font-semibold text-[var(--accent)]" title={consignment}>
-                              {consignment}
+                          <div className="flex items-center gap-2">
+                            <span onClick={(e) => e.stopPropagation()} className="shrink-0 flex items-center">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => handleSelectOne(order.id)}
+                                className="rounded border-[#E5E7EB] text-[#193653] cursor-pointer w-3.5 h-3.5"
+                              />
                             </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                navigator.clipboard.writeText(consignment);
-                                setBookingSuccessMsg(`Consignment #${consignment} copied!`);
-                                setTimeout(() => setBookingSuccessMsg(null), 2500);
-                              }}
-                              className="p-0.5 text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer transition-colors"
-                              title="Copy consignment code"
-                            >
-                              <Copy className="w-2.5 h-2.5" />
-                            </button>
+                            <div className="min-w-0">
+                              <div className="text-[12px] font-semibold font-num text-[#193653] dark:text-[var(--accent)] hover:underline truncate">
+                                {order.invoice_number}
+                              </div>
+                              {order.order_type === 'merchant_fulfillment' && (
+                                <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+                                  <Building2 className="w-2.5 h-2.5" />
+                                  Dropship
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        ) : ['confirmed', 'packed'].includes(order.status) && (order.fulfillment_method === 'steadfast' || !order.fulfillment_method) ? (
+                        </td>
+                      )}
+
+                      {/* 2. Date */}
+                      {visibleColumns.date && (
+                        <td
+                          className={`${cellBaseClass} sticky z-10 ${stickyRowBg} ${
+                            lastStickyKey === 'date'
+                              ? 'border-r border-[#E5E7EB] dark:border-[var(--border)] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]'
+                              : ''
+                          }`}
+                          style={{ left: `${stickyLeftOffsets.date ?? 0}px` }}
+                        >
+                          <div className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] font-num leading-[1.35] whitespace-nowrap">
+                            {datePrimary}
+                          </div>
+                          <div className="text-[11px] font-normal text-[#667085] dark:text-[var(--text-muted)] font-num leading-[1.35] whitespace-nowrap">
+                            {timeSecondary}
+                          </div>
+                        </td>
+                      )}
+
+                      {/* 3. Customer & Address */}
+                      {visibleColumns.customer && (
+                        <td
+                          className={`${cellBaseClass} text-left`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRfmDrawerOrder(order);
+                          }}
+                        >
+                          <div className="min-w-0 cursor-pointer">
+                            <div className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] hover:text-[#193653] truncate leading-[1.35]">
+                              {order.customer_name}
+                            </div>
+                            <div className="text-[11px] font-normal text-[#667085] dark:text-[var(--text-muted)] font-num leading-[1.35] truncate">
+                              {order.customer_phone || '—'}
+                            </div>
+                            <div
+                              className="text-[11px] font-normal text-[#667085] dark:text-[var(--text-muted)] leading-[1.35] truncate"
+                              title={addressInfo.text}
+                            >
+                              {addressInfo.text}
+                            </div>
+                          </div>
+                        </td>
+                      )}
+
+                      {/* 4. Sales Channel */}
+                      {visibleColumns.channel && (
+                        <td
+                          className={`${cellBaseClass} text-center`}
+                          title={order.channel_source ? `${channelLabel} (${order.channel_source})` : channelLabel}
+                        >
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 whitespace-nowrap">
+                            {channelLabel}
+                          </span>
+                        </td>
+                      )}
+
+                      {/* 5. Order Status */}
+                      {visibleColumns.status && (
+                        <td className={`${cellBaseClass} text-center`}>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border whitespace-nowrap ${statusCfg.badgeClass}`}
+                          >
+                            {statusCfg.label}
+                          </span>
+                        </td>
+                      )}
+
+                      {/* 6. Items (Count primary value + hover/click breakdown) */}
+                      {visibleColumns.items && (
+                        <td
+                          className={`${cellBaseClass} text-center relative`}
+                          title={itemsTooltip}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenItemsBreakdownOrderId((prev) =>
+                              prev === order.id ? null : order.id
+                            );
+                          }}
+                        >
                           <button
                             type="button"
-                            onClick={(e) => handleBookSingle(e, order)}
-                            disabled={bookingOrderIds.has(order.id) || isProcessingBulk}
-                            className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-2xs cursor-pointer active:scale-95 disabled:opacity-50 group whitespace-nowrap"
-                            title="Book order with Steadfast Courier immediately"
+                            className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[12px] font-medium font-num text-[#202B38] dark:text-[var(--text)] hover:bg-[#F3F4F6] dark:hover:bg-[var(--surface-sunken)] border border-transparent hover:border-[#E5E7EB] cursor-pointer whitespace-nowrap"
                           >
-                            {bookingOrderIds.has(order.id) ? (
-                              <>
-                                <RefreshCw className="w-2.5 h-2.5 animate-spin shrink-0" />
-                                <span>Booking...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Send className="w-2.5 h-2.5 shrink-0 group-hover:translate-x-0.5 transition-transform" />
-                                <span>Book</span>
-                              </>
-                            )}
+                            {totalQty} {totalQty === 1 ? 'Item' : 'Items'}
                           </button>
-                        ) : order.fulfillment_method === 'instant_delivery' ? (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 whitespace-nowrap" title="Instant delivery via Pathao/rider (booked manually via app)">
-                            <Zap className="w-2.5 h-2.5 text-purple-600 dark:text-purple-400" />
-                            <span>Instant ({(order.instant_delivery_provider || 'pathao').toUpperCase()})</span>
+
+                          {openItemsBreakdownOrderId === order.id && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 w-72 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-lg shadow-lg p-2.5 text-left"
+                            >
+                              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-[#E5E7EB] dark:border-[var(--border)]">
+                                <span className="text-[11px] font-semibold uppercase text-[#475467] dark:text-[var(--text-secondary)]">
+                                  Items Breakdown ({totalQty})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenItemsBreakdownOrderId(null)}
+                                  className="text-[#667085] hover:text-[#202B38] cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              {items.length === 0 ? (
+                                <div className="text-[11px] text-[#667085] py-1">No line items recorded.</div>
+                              ) : (
+                                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                  {items.map((it, idx) => (
+                                    <div
+                                      key={it.id || `${it.product_id}_${idx}`}
+                                      className="flex items-start justify-between gap-2 text-[11px] leading-snug"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-medium text-[#202B38] dark:text-[var(--text)] truncate">
+                                          {it.product_name}
+                                        </div>
+                                        <div className="text-[#667085] dark:text-[var(--text-muted)] font-num">
+                                          {it.sku}
+                                        </div>
+                                      </div>
+                                      <div className="shrink-0 font-num text-right text-[#202B38] dark:text-[var(--text)]">
+                                        <div>×{it.quantity}</div>
+                                        <div className="text-[#667085]">
+                                          ৳{Number(it.unit_price || 0).toLocaleString()}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      )}
+
+                      {/* 7. Payment Status */}
+                      {visibleColumns.payment_status && (
+                        <td className={`${cellBaseClass} text-center`}>
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border whitespace-nowrap ${payStatusTone}`}
+                          >
+                            {paySummary.paymentStatus}
                           </span>
-                        ) : (
-                          <span className="text-[var(--text-secondary)] text-[11px]">—</span>
-                        )}
-                      </td>
+                        </td>
+                      )}
 
-                      {/* Score */}
-                      <td className="align-middle text-right whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold font-num text-[var(--accent-secondary)] border border-[color-mix(in_srgb,var(--accent-secondary)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-secondary)_12%,transparent)]">
-                          <Star className="w-2.5 h-2.5 fill-[var(--accent-secondary)] text-[var(--accent-secondary)]" />
-                          {stats.currentRating}.0
-                        </span>
-                      </td>
-
-                      {/* Total */}
-                      <td className="align-middle text-right font-num font-bold text-[var(--text)]">
-                        ৳{order.total.toLocaleString()}
-                      </td>
-
-                      {/* Origin */}
-                      <td className="align-middle text-center">
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap bg-[var(--surface-sunken)] text-[var(--text-secondary)] border border-[var(--border)]">
-                          {order.channel === 'walk-in' ? <Store className="w-2.5 h-2.5" /> : <Send className="w-2.5 h-2.5" />}
-                          {originLabel}
-                        </span>
-                      </td>
-
-                      {/* Created By */}
-                      <td className="align-middle whitespace-nowrap text-[11px] text-[var(--text-secondary)]">
-                        {order.created_by_name || '—'}
-                      </td>
-
-                      {/* Glance */}
-                      <td className="align-middle text-right" onClick={(e) => e.stopPropagation()}>
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold font-num border cursor-pointer whitespace-nowrap ${
-                            glanceR === 4
-                              ? 'pill-amber'
-                              : glanceR === 3
-                              ? 'pill-green'
-                              : glanceR === 2
-                              ? 'pill-red'
-                              : 'bg-[var(--surface-sunken)] text-[var(--text-secondary)]'
-                          }`}
-                          onClick={(e) => handleOpenCustomerProfile(e, order)}
-                          title={`Customer Lifetime History: ${stats.completed} Delivered, ${stats.pending} In-Progress, ${stats.refunded} RTO, ${stats.cancelled} Cancelled`}
+                      {/* 8. Payment Method */}
+                      {visibleColumns.payment_method && (
+                        <td
+                          className={`${cellBaseClass} text-left`}
+                          title={
+                            paySummary.paymentMethod === 'Multiple'
+                              ? getPaymentMethodBreakdownTooltip(order)
+                              : paySummary.paymentMethod
+                          }
                         >
-                          {glanceLabel}
-                        </span>
-                      </td>
+                          <span className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] whitespace-nowrap">
+                            {paySummary.paymentMethod}
+                          </span>
+                        </td>
+                      )}
 
-                      {/* Optional Payment */}
-                      {visibleColumns.has('payment') && (
-                        <td className="align-middle whitespace-nowrap">
-                          <div className="text-[10px] font-bold text-[var(--text)]">{pState.label}</div>
-                          <div className="text-[10px] text-[var(--text-secondary)] font-num">
-                            {pState.received > 0 ? `৳${pState.received.toLocaleString()} received` : '—'}
+                      {/* 9. Payment Summary (Paid & Due) */}
+                      {visibleColumns.payment_summary && (
+                        <td className={`${cellBaseClass} text-right font-num`}>
+                          <div className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] leading-[1.35] whitespace-nowrap">
+                            Paid: ৳{Math.round(paySummary.received).toLocaleString()}
+                          </div>
+                          <div
+                            className={`text-[11px] leading-[1.35] whitespace-nowrap ${
+                              paySummary.dueAmount > 0.01
+                                ? 'text-[#991B1B] dark:text-rose-400 font-medium'
+                                : 'text-[#667085] dark:text-[var(--text-muted)] font-normal'
+                            }`}
+                          >
+                            Due: ৳{Math.round(paySummary.dueAmount).toLocaleString()}
                           </div>
                         </td>
                       )}
 
-                      {/* Optional Items */}
-                      {visibleColumns.has('items') && (
-                        <td className="align-middle text-center font-num text-[11px] text-[var(--text)]">
-                          {itemQty}
+                      {/* 10. COD */}
+                      {visibleColumns.cod && (
+                        <td
+                          className={`${cellBaseClass} text-right font-num`}
+                          title={
+                            !isCourier
+                              ? 'COD not applicable for non-courier fulfillment'
+                              : hasCodDue
+                              ? `Courier COD to collect: ৳${Math.round(rawCod).toLocaleString()}`
+                              : 'Prepaid / No COD collection required'
+                          }
+                        >
+                          {hasCodDue ? (
+                            <span className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] whitespace-nowrap">
+                              ৳{Math.round(rawCod).toLocaleString()}
+                            </span>
+                          ) : (
+                            <span className="text-[12px] text-[#667085] dark:text-[var(--text-muted)]">—</span>
+                          )}
                         </td>
                       )}
+
+                      {/* 11. Consignment */}
+                      {visibleColumns.consignment && (
+                        <td
+                          className={`${cellBaseClass} text-left`}
+                          onClick={(e) => {
+                            if (isCourier) e.stopPropagation();
+                          }}
+                        >
+                          {isCourier ? (
+                            <div className="min-w-0">
+                              <div className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] flex items-center gap-1 leading-[1.35]">
+                                <Truck className="w-3 h-3 text-[#667085] shrink-0" />
+                                <span className="truncate">{courierName}</span>
+                              </div>
+                              {consignmentRef ? (
+                                <div className="flex items-center gap-1 mt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedOrder(order)}
+                                    className="text-[11px] font-num font-medium text-[#193653] dark:text-[var(--accent)] hover:underline truncate cursor-pointer text-left"
+                                    title={`Open shipment & tracking details (${consignmentRef})`}
+                                  >
+                                    {consignmentRef}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(consignmentRef);
+                                      showToast(`Consignment ${consignmentRef} copied!`);
+                                    }}
+                                    className="p-0.5 text-[#667085] hover:text-[#193653] cursor-pointer shrink-0"
+                                    title="Copy consignment reference"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-[#667085] dark:text-[var(--text-muted)] leading-[1.35]">
+                                  Not booked
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[12px] text-[#667085] dark:text-[var(--text-muted)]">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      {/* 12. Customer Profile (Relationship · Value · Delivery Reliability) */}
+                      {visibleColumns.customer_profile && (
+                        <td
+                          className={`${cellBaseClass} text-left`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRfmDrawerOrder(order);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1.5 text-left cursor-pointer group/rfm max-w-full"
+                            title="Open Customer Profile & RFM Breakdown"
+                          >
+                            <span className={`text-[12px] whitespace-nowrap ${relationshipTextClass}`}>
+                              {relationshipTier}
+                            </span>
+                            <span className="text-[#667085]">·</span>
+                            <span className="text-[12px] font-medium font-num text-[#202B38] dark:text-[var(--text)] whitespace-nowrap">
+                              {rfmScore}/100
+                            </span>
+                            <span className="text-[#667085]">·</span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium border whitespace-nowrap ${reliabilityBadgeClass}`}
+                            >
+                              {relStatus}
+                            </span>
+                          </button>
+                        </td>
+                      )}
+
+                      {/* 13. Created By */}
+                      {visibleColumns.created_by && (
+                        <td className={`${cellBaseClass} text-left`} title={creatorTooltip}>
+                          <div className="text-[12px] font-medium text-[#202B38] dark:text-[var(--text)] truncate leading-[1.35]">
+                            {order.created_by_name || 'System'}
+                          </div>
+                        </td>
+                      )}
+
+                      {/* OWNER-ONLY ADDITIONAL FINANCIAL COLUMNS (when Financial View is active) */}
+                      {financialMetrics && (
+                        <>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] font-medium text-[#202B38] dark:text-[var(--text)]`}>
+                            {formatMoney(financialMetrics.product_sales)}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] text-[#667085] dark:text-[var(--text-secondary)]`}>
+                            {formatMoney(financialMetrics.product_cost_cogs)}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] text-[#202B38] dark:text-[var(--text)]`}>
+                            {formatMoney(financialMetrics.delivery_income)}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px]`}>
+                            {financialMetrics.courier_fee_confirmed &&
+                            financialMetrics.actual_courier_charge !== null ? (
+                              <span className="font-medium text-[#202B38] dark:text-[var(--text)]">
+                                {formatMoney(financialMetrics.actual_courier_charge)}
+                              </span>
+                            ) : isCourier ? (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30"
+                                title={`Estimated: ৳${Math.round(financialMetrics.estimated_courier_charge).toLocaleString()}`}
+                              >
+                                Est {formatMoney(financialMetrics.estimated_courier_charge)}
+                              </span>
+                            ) : (
+                              <span className="text-[#667085] dark:text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.courier_cod_fee !== null
+                              ? formatMoney(financialMetrics.courier_cod_fee)
+                              : '—'}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.courier_vat_fee !== null
+                              ? formatMoney(financialMetrics.courier_vat_fee)
+                              : '—'}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.courier_other_adjustments !== null
+                              ? formatMoney(financialMetrics.courier_other_adjustments)
+                              : '—'}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] font-medium text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.expected_net_payout !== null
+                              ? formatMoney(financialMetrics.expected_net_payout)
+                              : isCourier
+                              ? 'Pending'
+                              : '—'}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] font-medium text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.actual_payout_received !== null ? (
+                              formatMoney(financialMetrics.actual_payout_received)
+                            ) : financialMetrics.settlement_batch_number ? (
+                              <span
+                                className="text-[11px] text-[#92400E] dark:text-amber-300"
+                                title={`Batch ${financialMetrics.settlement_batch_number} variance: ৳${financialMetrics.settlement_batch_discrepancy ?? 0}`}
+                              >
+                                In Batch
+                              </span>
+                            ) : isCourier ? (
+                              <span className="text-[11px] text-[#667085] dark:text-[var(--text-muted)]">Pending</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px]`}>
+                            {financialMetrics.settlement_variance !== null ? (
+                              <span
+                                className={`font-medium ${
+                                  financialMetrics.settlement_variance === 0
+                                    ? 'text-[#065F46] dark:text-emerald-400'
+                                    : financialMetrics.settlement_variance > 0
+                                    ? 'text-[#1E40AF] dark:text-blue-400'
+                                    : 'text-[#991B1B] dark:text-rose-400'
+                                }`}
+                              >
+                                {financialMetrics.settlement_variance > 0 ? '+' : ''}
+                                {formatMoney(financialMetrics.settlement_variance)}
+                              </span>
+                            ) : financialMetrics.settlement_batch_discrepancy !== null &&
+                              financialMetrics.settlement_batch_discrepancy !== undefined ? (
+                              <span className="text-[11px] text-[#92400E] dark:text-amber-300">
+                                Batch {formatMoney(financialMetrics.settlement_batch_discrepancy)}
+                              </span>
+                            ) : (
+                              <span className="text-[#667085] dark:text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                          <td className={`${cellBaseClass} text-center`}>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border whitespace-nowrap ${
+                                financialMetrics.settlement_status === 'Settled'
+                                  ? 'bg-[#ECFDF3] text-[#065F46] border-[#A7F3D0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                                  : financialMetrics.settlement_status === 'Discrepancy' ||
+                                    financialMetrics.settlement_status === 'Cancelled'
+                                  ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA] dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30'
+                                  : financialMetrics.settlement_status === 'Draft Batch'
+                                  ? 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                                  : 'bg-[#F3F4F6] text-[#374151] border-[#E5E7EB] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              {financialMetrics.settlement_status}
+                            </span>
+                          </td>
+                          <td
+                            className={`${cellBaseClass} text-right font-num text-[12px] font-semibold ${
+                              financialMetrics.net_contribution_profit >= 0
+                                ? 'text-[#065F46] dark:text-emerald-400'
+                                : 'text-[#991B1B] dark:text-rose-400'
+                            }`}
+                          >
+                            {formatMoney(financialMetrics.net_contribution_profit)}
+                          </td>
+                          <td className={`${cellBaseClass} text-right font-num text-[12px] font-medium text-[#202B38] dark:text-[var(--text)]`}>
+                            {financialMetrics.margin_percent.toFixed(1)}%
+                          </td>
+                        </>
+                      )}
+
+                      {/* Quick Actions Utility Column (separate from 13 business columns) */}
+                      <td
+                        className={`${cellBaseClass} text-center whitespace-nowrap`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrder(order)}
+                            className="p-1.5 rounded-md text-[#667085] hover:text-[#193653] hover:bg-[#F3F4F6] dark:hover:bg-[var(--surface-hover)] cursor-pointer"
+                            title="View Order Details & Payment"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (order.order_type === 'merchant_fulfillment') {
+                                setMerchantStickerOrder(order);
+                                setShowMerchantStickerModal(true);
+                              } else {
+                                setActiveInvoiceOrder(order);
+                                setShowInvoiceModal(true);
+                              }
+                            }}
+                            className="p-1.5 rounded-md text-[#667085] hover:text-[#193653] hover:bg-[#F3F4F6] dark:hover:bg-[var(--surface-hover)] cursor-pointer"
+                            title={
+                              order.order_type === 'merchant_fulfillment'
+                                ? 'Print Merchant Sticker'
+                                : 'Print Invoice'
+                            }
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+
+                          {canBookSteadfast && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleBookSingle(e, order)}
+                              disabled={bookingOrderIds.has(order.id) || isProcessingBulk}
+                              className="p-1.5 rounded-md text-[#1E40AF] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] cursor-pointer disabled:opacity-50"
+                              title={
+                                bookingOrderIds.has(order.id)
+                                  ? 'Booking with Steadfast...'
+                                  : 'Book Steadfast Courier'
+                              }
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canDeliverDirect && (
+                            <button
+                              type="button"
+                              onClick={(e) => openDeliverModal(e, order)}
+                              className="p-1.5 rounded-md text-[#065F46] bg-[#ECFDF3] hover:bg-[#D1FAE5] border border-[#A7F3D0] cursor-pointer"
+                              title="Mark as Delivered & Recognize Revenue"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canAdjustFinancials && (
+                            <button
+                              type="button"
+                              onClick={() => setFinancialAdjOrder(order)}
+                              className="p-1.5 rounded-md text-[#667085] hover:text-[#193653] hover:bg-[#F3F4F6] dark:hover:bg-[var(--surface-hover)] cursor-pointer"
+                              title="Owner Financial Adjustment"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canCancelOrders &&
+                            order.status !== 'cancelled' &&
+                            order.status !== 'delivered' &&
+                            order.status !== 'returned' && (
+                              <button
+                                type="button"
+                                onClick={() => setCancellationTarget(order)}
+                                className="p-1.5 rounded-md text-[#667085] hover:text-[#991B1B] hover:bg-[#FEF2F2] cursor-pointer"
+                                title="Cancel Order"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })
@@ -1157,28 +2321,30 @@ export const AllOrdersView: React.FC = () => {
 
       {/* Pagination Footer */}
       {displayedOrders.length > 0 && (
-        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-[11px] text-[var(--text-secondary)] font-num whitespace-nowrap">
+        <div className="bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E5E7EB] dark:border-[var(--border)] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-[12px] text-[#667085] dark:text-[var(--text-secondary)] font-num whitespace-nowrap">
             Showing {(currentPage - 1) * effectivePageSize + 1}–
             {Math.min(currentPage * effectivePageSize, serverTotal)} of {serverTotal}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
+              type="button"
               onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
               disabled={currentPage === 1}
-              className="p-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] disabled:opacity-30 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] disabled:opacity-30 transition-colors cursor-pointer"
               aria-label="Previous page"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
-            <span className="text-xs font-num text-[var(--text)] px-2 font-semibold">
+            <span className="text-[12px] font-num text-[#202B38] dark:text-[var(--text)] px-2 font-medium">
               Page {currentPage} of {serverTotalPages}
             </span>
             <button
+              type="button"
               onClick={() => setCurrentPage(Math.min(serverTotalPages, currentPage + 1))}
               disabled={currentPage >= serverTotalPages}
-              className="p-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] disabled:opacity-30 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface)] hover:bg-[#F5F7FA] dark:hover:bg-[var(--surface-hover)] disabled:opacity-30 transition-colors cursor-pointer"
               aria-label="Next page"
             >
               <ChevronRight className="w-3.5 h-3.5" />
@@ -1186,8 +2352,11 @@ export const AllOrdersView: React.FC = () => {
 
             <select
               value={serverPageSize}
-              onChange={(e) => { setServerPageSize(Number(e.target.value)); setCurrentPage(1); }}
-              className="erp-select text-xs ml-2"
+              onChange={(e) => {
+                setServerPageSize(Number(e.target.value));
+                setCurrentPage(1);
+              }}
+              className="erp-select text-[12px] ml-2"
               aria-label="Orders per page"
             >
               {PAGE_SIZE_OPTIONS.map((opt) => (
@@ -1198,6 +2367,126 @@ export const AllOrdersView: React.FC = () => {
             </select>
           </div>
         </div>
+      )}
+
+      {/* Direct Delivery & Collection Modal */}
+      {deliverTargetOrder && (
+        <Modal
+          open={Boolean(deliverTargetOrder)}
+          onClose={() => {
+            if (!isDelivering) setDeliverTargetOrder(null);
+          }}
+          size="sm"
+          title={`Mark Delivered: ${deliverTargetOrder.invoice_number}`}
+          subtitle={`${deliverTargetOrder.customer_name} · ${getFulfillmentDisplayLabel(deliverTargetOrder)}`}
+        >
+          <form onSubmit={handleConfirmDeliver} className="space-y-3 text-xs">
+            <div className="p-3 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)] text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              Marks order delivered, recognizes revenue &amp; COGS, clears any pre-delivery advances [2020], and moves any unpaid balance to Customer Receivable [1110].
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                  Collect Cash / Payment (৳)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={deliverCollectAmount}
+                  onChange={(e) => setDeliverCollectAmount(e.target.value)}
+                  className="erp-input w-full font-num font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                  Method
+                </label>
+                <select
+                  value={deliverPayMethod}
+                  onChange={(e) => {
+                    const m = e.target.value as any;
+                    setDeliverPayMethod(m);
+                    if (m === 'cash') setDeliverPayAccount('acc_cash');
+                    else if (m === 'bkash') setDeliverPayAccount('acc_bkash');
+                    else if (m === 'nagad') setDeliverPayAccount('acc_nagad');
+                    else setDeliverPayAccount('acc_bank');
+                  }}
+                  className="erp-select w-full"
+                >
+                  <option value="cash">Cash</option>
+                  <option value="bkash">bKash</option>
+                  <option value="nagad">Nagad</option>
+                  <option value="bank">Bank</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                Deposit Account
+              </label>
+              <select
+                value={deliverPayAccount}
+                onChange={(e) => setDeliverPayAccount(e.target.value)}
+                className="erp-select w-full"
+              >
+                <option value="acc_cash">Cash in Hand / Till [1010]</option>
+                <option value="acc_bkash">bKash Merchant [1030]</option>
+                <option value="acc_nagad">Nagad Merchant [1035]</option>
+                <option value="acc_bank">City Bank Account [1020]</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                Delivery / Transaction Notes (optional)
+              </label>
+              <input
+                type="text"
+                value={deliverNotes}
+                onChange={(e) => setDeliverNotes(e.target.value)}
+                placeholder="Handed over by staff / self-pickup verified"
+                className="erp-input w-full"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button type="button" onClick={() => setDeliverTargetOrder(null)} className="erp-btn-secondary">
+                Cancel
+              </button>
+              <button type="submit" disabled={isDelivering} className="erp-btn-primary">
+                {isDelivering ? 'Confirming...' : 'Confirm Delivery'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Customer RFM Slide-Over Drawer */}
+      <CustomerRfmDrawer
+        open={Boolean(rfmDrawerOrder)}
+        order={rfmDrawerOrder}
+        onClose={() => setRfmDrawerOrder(null)}
+        onSelectOrder={(ord) => {
+          setRfmDrawerOrder(null);
+          setSelectedOrder(ord);
+        }}
+      />
+
+      {/* Owner-Only Order Financial Adjustment Modal */}
+      {canAdjustFinancials && (
+        <OrderFinancialAdjustmentModal
+          order={financialAdjOrder}
+          isOpen={Boolean(financialAdjOrder)}
+          onClose={() => setFinancialAdjOrder(null)}
+          onSuccess={(updated) => {
+            showToast(`Financial adjustment posted for ${updated.invoice_number}.`);
+            if (selectedOrder?.id === updated.id) setSelectedOrder(updated);
+            setPageRefreshKey((v) => v + 1);
+          }}
+        />
       )}
 
       {/* Shared Order Workspace Modal */}
@@ -1217,19 +2506,6 @@ export const AllOrdersView: React.FC = () => {
           onPrintMerchantSticker={(order) => {
             setMerchantStickerOrder(order);
             setShowMerchantStickerModal(true);
-          }}
-        />
-      )}
-
-      {/* Customer Profile Modal */}
-      {customerProfileData && (
-        <CustomerProfileModal
-          data={customerProfileData}
-          onClose={() => setCustomerProfileData(null)}
-          onUpdateRating={(rating) => {
-            const phone = customerProfileData.phone.replace(/[^0-9]/g, '');
-            setCustomerRatings((prev) => ({ ...prev, [phone]: rating }));
-            setCustomerProfileData((prev) => (prev ? { ...prev, rating } : null));
           }}
         />
       )}
@@ -1285,7 +2561,7 @@ export const AllOrdersView: React.FC = () => {
           onClose={() => setIsAddSaleModalOpen(false)}
           onSuccess={() => {
             refreshAll();
-            setPageRefreshKey(v => v + 1);
+            setPageRefreshKey((v) => v + 1);
           }}
         />
       )}

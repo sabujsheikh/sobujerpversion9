@@ -211,7 +211,7 @@ export const ReconciliationView: React.FC = () => {
       <PageHeader
         eyebrow="Accounting & Finance"
         title="Financial Reconciliation"
-        desc="Reconcile Steadfast Courier COD payouts, Bank statements, and bKash / Nagad mobile financial service wallets against double-entry general ledger records."
+        desc="Reconcile multi-courier COD payouts (Steadfast, Pathao, CarryBee), Bank statements, and bKash / Nagad wallets against double-entry general ledger records."
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -240,7 +240,7 @@ export const ReconciliationView: React.FC = () => {
           }`}
         >
           <Truck className="w-4 h-4" />
-          Courier COD (Steadfast)
+          Courier Shipments &amp; COD
         </button>
         <button
           onClick={() => setActiveTab('settlement_batches')}

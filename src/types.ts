@@ -67,7 +67,9 @@ export type Capability =
   | 'view_sales_financial_ledger'
   | 'view_payment_inbox'
   | 'view_payment_needs_review'
-  | 'manage_payment_email_sync';
+  | 'manage_payment_email_sync'
+  | 'view_order_financials'
+  | 'adjust_order_financials';
 
 export type PermissionToggle = Capability;
 export type PermissionOverrideMap = Partial<Record<Capability, PermissionOverride>>;
@@ -402,9 +404,10 @@ export interface MembershipDashboardResponse {
 }
 
 export type OrderType = 'direct_sale' | 'merchant_fulfillment';
-export type OrderChannel = 'messenger' | 'walk-in';
+export type OrderChannel = 'messenger' | 'walk-in' | 'website' | 'whatsapp' | 'phone' | 'other';
 export type FulfillmentMethod = 'steadfast' | 'instant_delivery' | 'in_house' | 'self_pickup' | 'n_a_walk_in';
 export type InstantDeliveryProvider = 'pathao' | 'uber' | 'other';
+export type CourierProviderId = 'steadfast' | 'pathao' | 'carrybee';
 export type OrderTiming = 'today' | 'scheduled' | 'pre_order';
 export type OrderStatus =
   | 'confirmed'
@@ -570,10 +573,158 @@ export interface Order {
   transaction_date?: string;
   entry_timestamp?: string;
   delivery_date?: string;
+  delivered_at?: string;
+  channel_source?: string;
+  courier_provider?: CourierProviderId;
+  courier_pricing_agreement_id?: string;
+  courier_charge_breakdown?: CourierChargeBreakdown;
+  financial_adjustments?: OrderFinancialAdjustment[];
+  financial_summary?: OrderFinancialMetrics;
   created_by: string;
   created_by_name: string;
   created_at: string;
   updated_at: string;
+}
+
+export type OrderPaymentStatus =
+  | 'Paid'
+  | 'Partially Paid'
+  | 'Due'
+  | 'Refunded'
+  | 'Partially Refunded';
+
+export type OrderPaymentMethodLabel =
+  | 'Cash'
+  | 'bKash'
+  | 'Nagad'
+  | 'Bank'
+  | 'Card'
+  | 'Multiple'
+  | 'COD';
+
+export interface CourierChargeBreakdown {
+  provider: CourierProviderId;
+  agreement_id?: string;
+  agreement_version?: number;
+  zone: 'inside_dhaka' | 'sub_dhaka' | 'outside_dhaka';
+  weight_grams: number;
+  base_fee: number;
+  weight_surcharge: number;
+  cod_fee: number;
+  vat_fee: number;
+  return_fee: number;
+  discount_or_adjustment: number;
+  estimated_total: number;
+  confirmed_total?: number | null;
+}
+
+export interface CourierPricingAgreement {
+  id: string;
+  provider: CourierProviderId;
+  provider_label: string;
+  version: number;
+  effective_from: string; // YYYY-MM-DD
+  effective_to?: string | null; // YYYY-MM-DD or null if ongoing
+  inside_dhaka_base: number;
+  sub_dhaka_base: number;
+  outside_dhaka_base: number;
+  base_weight_grams: number; // e.g. 1000g included in base
+  extra_kg_fee_inside: number;
+  extra_kg_fee_outside: number;
+  cod_fee_percent: number; // e.g. 1.0 = 1% on COD amount
+  vat_percent: number; // e.g. 0 or 15% on courier fee
+  rto_charge_percent: number; // e.g. 50% or 100% of delivery fee
+  active: boolean;
+  notes?: string;
+  created_by_id?: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface CourierProviderDescriptor {
+  id: CourierProviderId;
+  name: string;
+  integration_mode: 'live_api' | 'manual_tariff_ready';
+  api_configured: boolean;
+  supports_live_booking: boolean;
+  supports_webhooks: boolean;
+  active_agreement?: CourierPricingAgreement | null;
+  status_note: string;
+}
+
+export interface OrderFinancialAdjustment {
+  id: string;
+  order_id: string;
+  invoice_number: string;
+  adjustment_type: 'cost_adjustment' | 'courier_variance' | 'fee_rebate' | 'rounding_correction' | 'other_adjustment';
+  direction: 'increase_profit' | 'decrease_profit';
+  amount: number;
+  offset_account_id: string;
+  offset_account_name: string;
+  reason: string;
+  journal_entry_id: string;
+  created_by_id: string;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface OrderFinancialMetrics {
+  product_sales: number;
+  delivery_income: number;
+  service_income: number;
+  discount_amount: number;
+  refunds_total: number;
+  net_collected: number;
+  outstanding_due: number;
+  gross_order_value: number;
+  product_cost_cogs: number;
+  actual_courier_charge: number | null;
+  estimated_courier_charge: number;
+  delivery_variance: number | null;
+  courier_cod_fee: number | null;
+  courier_vat_fee: number | null;
+  courier_other_adjustments: number | null;
+  expected_net_payout: number | null;
+  actual_payout_received: number | null;
+  settlement_variance: number | null;
+  settlement_status:
+    | 'Settled'
+    | 'Draft Batch'
+    | 'Discrepancy'
+    | 'Unsettled'
+    | 'Cancelled'
+    | 'Not Applicable';
+  settlement_batch_number?: string | null;
+  settlement_batch_discrepancy?: number | null;
+  adjustments_net: number;
+  gross_profit: number;
+  net_contribution_profit: number;
+  margin_percent: number;
+  courier_fee_confirmed: boolean;
+}
+
+export interface CustomerRfmBreakdown {
+  customer_id: string;
+  recency_score: number; // 0 - 30
+  frequency_score: number; // 0 - 35
+  monetary_score: number; // 0 - 35
+  total_score: number; // 0 - 100
+  days_since_last_order: number | null;
+  total_orders: number;
+  delivered_orders: number;
+  active_orders: number;
+  cancelled_orders: number;
+  rto_orders: number;
+  total_spent: number;
+  avg_order_value: number;
+  success_rate: number | null;
+  relationship_tier: 'New' | 'Returning' | 'Regular' | 'VIP';
+  value_tier: 'High Value' | 'Loyal' | 'Growing' | 'Low';
+  reliability_status: 'Unrated' | 'Reliable' | 'Review' | 'High Risk';
+  reliability_label: string;
+  preferred_channel: string;
+  preferred_fulfillment: string;
 }
 
 export interface DuplicateOrderMatch {
@@ -1100,6 +1251,9 @@ export interface CourierBooking {
   settlement_batch_id?: string;
   settled_at?: string;
   actual_cod_collected?: number;
+  courier_provider?: CourierProviderId;
+  pricing_agreement_id?: string;
+  charge_breakdown?: CourierChargeBreakdown;
   notes?: string;
 }
 
@@ -1110,10 +1264,17 @@ export interface SettlementBatchItem {
   consignment_no: string;
   customer_name: string;
   customer_phone?: string;
+  courier_provider?: CourierProviderId;
   status: CourierBookingStatus;
   expected_cod: number;
   actual_cod_collected: number;
   customer_delivery_charge: number;
+  base_fee?: number;
+  weight_surcharge?: number;
+  cod_fee?: number;
+  vat_fee?: number;
+  return_fee?: number;
+  adjustment_amount?: number;
   actual_courier_charge: number;
   variance: number; // customer_delivery_charge - actual_courier_charge
   net_payout: number; // actual_cod_collected - actual_courier_charge
@@ -1126,7 +1287,7 @@ export interface CourierSettlementBatch {
   batch_number: string; // e.g. "ST-BATCH-2026-0001"
   date_from: string; // YYYY-MM-DD
   date_to: string; // YYYY-MM-DD
-  carrier: 'steadfast' | 'other';
+  carrier: CourierProviderId | 'other';
   status: 'draft' | 'posted';
   total_orders: number;
   total_delivered_orders: number;
@@ -1134,10 +1295,17 @@ export interface CourierSettlementBatch {
   total_expected_cod: number;
   total_cod_collected: number;
   total_customer_delivery_charge: number;
+  total_base_fee?: number;
+  total_weight_surcharge?: number;
+  total_cod_fee?: number;
+  total_vat_fee?: number;
+  total_return_fee?: number;
+  total_manual_adjustment?: number;
   total_actual_courier_charges: number;
   net_calculated_payout: number; // total_cod_collected - total_actual_courier_charges
   actual_bank_payout: number; // what was actually received in the bank/bKash deposit
   discrepancy_amount: number; // actual_bank_payout - net_calculated_payout (negative = shortage, positive = surplus)
+  discrepancy_acknowledged?: boolean;
   deposit_account_id: string; // 'acc_bank', 'acc_bkash', etc.
   deposit_account_name?: string;
   deposit_reference?: string; // bank txn ref / statement ID
@@ -1320,7 +1488,7 @@ export interface PurchaseReturn {
 
 export interface CourierWebhookLog {
   id: string;
-  courier: 'steadfast' | 'redx' | 'pathao';
+  courier: 'steadfast' | 'pathao' | 'carrybee';
   event_type: string;
   consignment_no: string;
   tracking_code?: string;

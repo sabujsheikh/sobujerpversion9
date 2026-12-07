@@ -2,12 +2,13 @@ import React, { useState } from 'react';
 import { XCircle } from 'lucide-react';
 import { Order } from '../../types';
 import { Modal } from '../common/Modal';
+import { computeOrderPaymentSummary } from '../../lib/orderFinancials';
 
 interface CancelOrderModalProps {
   order: Order | null;
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: (orderId: string, reason: string) => Promise<void>;
+  onConfirm: (orderId: string, reason: string, refundAccountId?: string) => Promise<void>;
 }
 
 const CANCELLATION_REASONS = [
@@ -21,6 +22,13 @@ const CANCELLATION_REASONS = [
   'Other (please specify)',
 ];
 
+const REFUND_ACCOUNT_OPTIONS = [
+  { id: 'acc_cash', label: 'Cash in Hand / Till [1010]' },
+  { id: 'acc_bkash', label: 'bKash Merchant Wallet [1030]' },
+  { id: 'acc_nagad', label: 'Nagad Merchant Wallet [1035]' },
+  { id: 'acc_bank', label: 'City Bank Account [1020]' },
+];
+
 export const CancelOrderModal: React.FC<CancelOrderModalProps> = ({
   order,
   isOpen,
@@ -29,9 +37,13 @@ export const CancelOrderModal: React.FC<CancelOrderModalProps> = ({
 }) => {
   const [reason, setReason] = useState('');
   const [otherReason, setOtherReason] = useState('');
+  const [refundAccountId, setRefundAccountId] = useState('acc_cash');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!order || !isOpen) return null;
+
+  const paymentSummary = computeOrderPaymentSummary(order);
+  const hasPaidAdvance = paymentSummary.received > 0.01;
 
   const handleConfirm = async () => {
     if (!reason) return;
@@ -42,7 +54,7 @@ export const CancelOrderModal: React.FC<CancelOrderModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      await onConfirm(order.id, finalReason);
+      await onConfirm(order.id, finalReason, hasPaidAdvance ? refundAccountId : undefined);
       setReason('');
       setOtherReason('');
       onClose();
@@ -88,6 +100,29 @@ export const CancelOrderModal: React.FC<CancelOrderModalProps> = ({
         <div className="rounded-lg border border-[var(--status-amber)]/30 bg-[var(--status-amber)]/5 p-3 text-xs text-[var(--text)] leading-relaxed">
           This changes the order status permanently. Confirmed orders release their reservation. Orders that have already left the shelf require a separate physical scan-back if the stock returns.
         </div>
+
+        {hasPaidAdvance && (
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-[var(--text)] tabular-nums">
+              Customer paid ৳{paymentSummary.received.toLocaleString()} on this order.
+            </div>
+            <label className="block font-semibold text-[var(--text)]">
+              Refund Source Account
+              <select
+                value={refundAccountId}
+                onChange={(e) => setRefundAccountId(e.target.value)}
+                className="erp-select w-full mt-1.5 text-xs"
+              >
+                {REFUND_ACCOUNT_OPTIONS.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
         <label className="block text-xs font-semibold text-[var(--text)]">
           Cancellation reason
           <select

@@ -32,7 +32,17 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { useAuth } from "../../context/AuthContext";
-import { CourierBooking, CourierBookingStatus, CourierWebhookLog, CourierRetryEntry } from "../../types";
+import { apiFetch } from "../../lib/fetchAuth";
+import { COURIER_PROVIDER_LABELS } from "../../lib/orderFinancials";
+import {
+  CourierBooking,
+  CourierBookingStatus,
+  CourierWebhookLog,
+  CourierRetryEntry,
+  CourierProviderId,
+  CourierProviderDescriptor,
+  CourierPricingAgreement,
+} from "../../types";
 import { PageHeader } from "../common/PageHeader";
 import { Modal } from "../common/Modal";
 import { CourierSettlementBatchesTab } from "./CourierSettlementBatchesTab";
@@ -62,8 +72,9 @@ export const CourierBookingsView: React.FC = () => {
   } = useApp();
   const { currentUser, can } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<"bookings" | "batches" | "webhooks" | "config">("bookings");
+  const [activeTab, setActiveTab] = useState<"bookings" | "batches" | "providers" | "webhooks" | "config">("bookings");
   const [searchTerm, setSearchTerm] = useState("");
+  const [providerFilter, setProviderFilter] = useState<"all" | CourierProviderId>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [zoneFilter, setZoneFilter] = useState<string>("all");
   const [payoutFilter, setPayoutFilter] = useState<string>("all");
@@ -171,7 +182,144 @@ export const CourierBookingsView: React.FC = () => {
   const netDeliveryVariance = totalCustDeliveryConfirmed - totalActualSteadfast;
   const courierReceivable = accounts.find((a) => a.id === "acc_courier_rec")?.balance || 0;
 
+  // Multi-Courier Providers & Pricing Agreements State
+  const [providersList, setProvidersList] = useState<CourierProviderDescriptor[]>([]);
+  const [pricingAgreements, setPricingAgreements] = useState<CourierPricingAgreement[]>([]);
+  const [loadingProviders, setLoadingProviders] = useState(false);
+  const [isAgreementModalOpen, setIsAgreementModalOpen] = useState(false);
+  const [editingAgreement, setEditingAgreement] = useState<CourierPricingAgreement | null>(null);
+  const [agreementForm, setAgreementForm] = useState({
+    provider: "steadfast" as CourierProviderId,
+    effective_from: new Date().toISOString().slice(0, 10),
+    effective_to: "",
+    inside_dhaka_base: 70,
+    sub_dhaka_base: 100,
+    outside_dhaka_base: 120,
+    base_weight_grams: 1000,
+    extra_kg_fee_inside: 20,
+    extra_kg_fee_outside: 30,
+    cod_fee_percent: 1,
+    vat_percent: 0,
+    rto_charge_percent: 100,
+    active: true,
+    notes: "",
+  });
+  const [savingAgreement, setSavingAgreement] = useState(false);
+  const [agreementError, setAgreementError] = useState<string | null>(null);
+
+  const loadProvidersAndTariffs = React.useCallback(async () => {
+    setLoadingProviders(true);
+    try {
+      const [provRes, agrRes] = await Promise.all([
+        apiFetch("/api/courier/providers"),
+        apiFetch("/api/courier/pricing-agreements"),
+      ]);
+      if (provRes.ok) {
+        const provData = await provRes.json();
+        setProvidersList(Array.isArray(provData) ? provData : []);
+      }
+      if (agrRes.ok) {
+        const agrData = await agrRes.json();
+        setPricingAgreements(Array.isArray(agrData) ? agrData : []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch providers & tariffs:", err);
+    } finally {
+      setLoadingProviders(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    loadProvidersAndTariffs();
+  }, [loadProvidersAndTariffs]);
+
+  const handleOpenCreateAgreement = (providerId: CourierProviderId = "steadfast") => {
+    setEditingAgreement(null);
+    setAgreementForm({
+      provider: providerId,
+      effective_from: new Date().toISOString().slice(0, 10),
+      effective_to: "",
+      inside_dhaka_base: providerId === "steadfast" ? 70 : 75,
+      sub_dhaka_base: 100,
+      outside_dhaka_base: 120,
+      base_weight_grams: 1000,
+      extra_kg_fee_inside: 20,
+      extra_kg_fee_outside: 30,
+      cod_fee_percent: 1,
+      vat_percent: 0,
+      rto_charge_percent: 100,
+      active: true,
+      notes: "",
+    });
+    setAgreementError(null);
+    setIsAgreementModalOpen(true);
+  };
+
+  const handleOpenEditAgreement = (agr: CourierPricingAgreement) => {
+    setEditingAgreement(agr);
+    setAgreementForm({
+      provider: agr.provider,
+      effective_from: agr.effective_from,
+      effective_to: agr.effective_to || "",
+      inside_dhaka_base: agr.inside_dhaka_base,
+      sub_dhaka_base: agr.sub_dhaka_base,
+      outside_dhaka_base: agr.outside_dhaka_base,
+      base_weight_grams: agr.base_weight_grams,
+      extra_kg_fee_inside: agr.extra_kg_fee_inside,
+      extra_kg_fee_outside: agr.extra_kg_fee_outside,
+      cod_fee_percent: agr.cod_fee_percent,
+      vat_percent: agr.vat_percent,
+      rto_charge_percent: agr.rto_charge_percent,
+      active: agr.active,
+      notes: agr.notes || "",
+    });
+    setAgreementError(null);
+    setIsAgreementModalOpen(true);
+  };
+
+  const handleSaveAgreement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAgreement(true);
+    setAgreementError(null);
+    try {
+      const payload = {
+        ...agreementForm,
+        effective_to: agreementForm.effective_to.trim() || null,
+        inside_dhaka_base: Number(agreementForm.inside_dhaka_base),
+        sub_dhaka_base: Number(agreementForm.sub_dhaka_base),
+        outside_dhaka_base: Number(agreementForm.outside_dhaka_base),
+        base_weight_grams: Number(agreementForm.base_weight_grams),
+        extra_kg_fee_inside: Number(agreementForm.extra_kg_fee_inside),
+        extra_kg_fee_outside: Number(agreementForm.extra_kg_fee_outside),
+        cod_fee_percent: Number(agreementForm.cod_fee_percent),
+        vat_percent: Number(agreementForm.vat_percent),
+        rto_charge_percent: Number(agreementForm.rto_charge_percent),
+      };
+      const url = editingAgreement
+        ? `/api/courier/pricing-agreements/${editingAgreement.id}`
+        : "/api/courier/pricing-agreements";
+      const method = editingAgreement ? "PUT" : "POST";
+      const res = await apiFetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || "Failed to save tariff agreement");
+      }
+      await loadProvidersAndTariffs();
+      setIsAgreementModalOpen(false);
+    } catch (err: any) {
+      setAgreementError(err.message || "Error saving tariff agreement");
+    } finally {
+      setSavingAgreement(false);
+    }
+  };
+
   const filteredBookings = courierBookings.filter((b) => {
+    const bProvider = b.courier_provider || "steadfast";
+    if (providerFilter !== "all" && bProvider !== providerFilter) return false;
     if (statusFilter !== "all" && b.status !== statusFilter) return false;
     if (zoneFilter !== "all" && b.delivery_zone !== zoneFilter) return false;
     if (payoutFilter !== "all" && b.payout_status !== payoutFilter) return false;
@@ -390,9 +538,9 @@ Updated: ${res.updated_count} status changes`);
   return (
     <div className="space-y-4 erp-page-workspace" id="courier-bookings-view">
       <PageHeader
-        eyebrow="Courier / Steadfast"
+        eyebrow="Courier / Multi-Provider"
         title="Courier & Dispatch Gateway"
-        desc="Real-time shipment tracking, same-day delivery verification, and automated Steadfast COD reconciliation"
+        desc="Multi-courier shipment tracking, tariff agreements, and settlement reconciliation (Steadfast live API + Pathao/CarryBee manual & tariff-ready)"
         actions={
           <>
             <button
@@ -422,10 +570,10 @@ Updated: ${res.updated_count} status changes`);
       />
 
       {/* Tab Navigation */}
-      <div className="flex border-b border-[var(--border)] gap-2">
+      <div className="flex border-b border-[var(--border)] gap-2 overflow-x-auto">
         <button
           onClick={() => setActiveTab("bookings")}
-          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer ${
+          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
             activeTab === "bookings"
               ? "border-[var(--accent)] text-[var(--accent)]"
               : "border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -437,19 +585,31 @@ Updated: ${res.updated_count} status changes`);
 
         <button
           onClick={() => setActiveTab("batches")}
-          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer ${
+          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
             activeTab === "batches"
               ? "border-[var(--accent)] text-[var(--accent)]"
               : "border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
           }`}
         >
           <Layers className="w-4 h-4" />
-          Weekly Settlement Batches
+          Settlement Batches
+        </button>
+
+        <button
+          onClick={() => setActiveTab("providers")}
+          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+            activeTab === "providers"
+              ? "border-[var(--accent)] text-[var(--accent)]"
+              : "border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
+          }`}
+        >
+          <Scale className="w-4 h-4" />
+          Providers &amp; Tariffs ({pricingAgreements.length})
         </button>
 
         <button
           onClick={() => setActiveTab("webhooks")}
-          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer ${
+          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
             activeTab === "webhooks"
               ? "border-[var(--accent)] text-[var(--accent)]"
               : "border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -461,7 +621,7 @@ Updated: ${res.updated_count} status changes`);
 
         <button
           onClick={() => setActiveTab("config")}
-          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer ${
+          className={`px-3 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
             activeTab === "config"
               ? "border-[var(--accent)] text-[var(--accent)]"
               : "border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -669,6 +829,17 @@ Updated: ${res.updated_count} status changes`);
             </div>
 
             <select
+              value={providerFilter}
+              onChange={(e) => setProviderFilter(e.target.value as any)}
+              className="erp-select"
+            >
+              <option value="all">All Couriers</option>
+              <option value="steadfast">Steadfast</option>
+              <option value="pathao">Pathao</option>
+              <option value="carrybee">CarryBee</option>
+            </select>
+
+            <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="erp-select"
@@ -755,8 +926,13 @@ Updated: ${res.updated_count} status changes`);
                           onClick={() => setSelectedBooking(booking)}
                         >
                           <td>
-                            <div className="font-bold text-[var(--text)]">{booking.invoice_number}</div>
-                            <div className="font-num text-[10px] text-[var(--accent)] font-semibold flex items-center gap-1 mt-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-[var(--text)]">{booking.invoice_number}</span>
+                              <span className="text-[9px] px-1.5 py-0.2 rounded-full font-bold bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-secondary)]">
+                                {COURIER_PROVIDER_LABELS[booking.courier_provider || "steadfast"] || "Steadfast"}
+                              </span>
+                            </div>
+                            <div className="tabular-nums text-[10px] text-[var(--accent)] font-semibold flex items-center gap-1 mt-0.5">
                               <span>{booking.consignment_no}</span>
                               <span className="text-[9px] px-1 rounded bg-[var(--surface-sunken)] text-[var(--text-muted)]">
                                 {booking.package_weight_grams}g
@@ -928,6 +1104,160 @@ Updated: ${res.updated_count} status changes`);
       {activeTab === "batches" && (
         <div className="pt-2">
           <CourierSettlementBatchesTab />
+        </div>
+      )}
+
+      {/* TAB: PROVIDERS & TARIFF AGREEMENTS */}
+      {activeTab === "providers" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {providersList.map((prov) => (
+              <div
+                key={prov.id}
+                className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-4 shadow-xs space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-sm text-[var(--text)] flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-[var(--accent)]" />
+                    <span>{prov.name}</span>
+                  </div>
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                      prov.api_configured
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                        : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30"
+                    }`}
+                  >
+                    {prov.api_configured ? "Live API Active" : "Manual / Tariff Ready"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{prov.status_note}</p>
+                {prov.active_agreement ? (
+                  <div className="p-2.5 rounded-xl bg-[var(--surface-sunken)] border border-[var(--border)] text-[11px] space-y-1 tabular-nums">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">Active Tariff:</span>
+                      <span className="font-bold text-[var(--text)]">
+                        v{prov.active_agreement.version} (from {prov.active_agreement.effective_from})
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">Inside / Sub / Outside:</span>
+                      <span className="font-semibold text-[var(--text)]">
+                        ৳{prov.active_agreement.inside_dhaka_base} / ৳{prov.active_agreement.sub_dhaka_base} / ৳{prov.active_agreement.outside_dhaka_base}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">COD % / VAT % / RTO %:</span>
+                      <span className="font-semibold text-[var(--text)]">
+                        {prov.active_agreement.cod_fee_percent}% / {prov.active_agreement.vat_percent}% / {prov.active_agreement.rto_charge_percent}%
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-amber-600">No active tariff agreement configured.</div>
+                )}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCreateAgreement(prov.id)}
+                    className="erp-btn-secondary text-[11px]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Tariff Version
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl overflow-hidden shadow-xs">
+            <div className="p-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--text)]">Effective-Dated Courier Pricing Agreements</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Bookings lock an immutable tariff snapshot at booking time; editing or adding a new version does not alter past bookings.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadProvidersAndTariffs}
+                  className="erp-btn-secondary text-xs"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingProviders ? "animate-spin" : ""}`} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenCreateAgreement("steadfast")}
+                  className="erp-btn-primary text-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Tariff Agreement
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="dense-table w-full min-w-[920px]">
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Version &amp; Effective Window</th>
+                    <th className="text-right">Inside Dhaka</th>
+                    <th className="text-right">Sub Dhaka</th>
+                    <th className="text-right">Outside Dhaka</th>
+                    <th className="text-right">Extra Kg (In/Out)</th>
+                    <th className="text-right">COD % / VAT % / RTO %</th>
+                    <th className="text-center">Status</th>
+                    <th className="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pricingAgreements.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-xs text-[var(--text-muted)]">
+                        No pricing agreements found.
+                      </td>
+                    </tr>
+                  ) : (
+                    pricingAgreements.map((agr) => (
+                      <tr key={agr.id}>
+                        <td className="font-bold text-[var(--text)]">{agr.provider_label}</td>
+                        <td className="tabular-nums text-xs">
+                          <span className="font-semibold">v{agr.version}</span> · {agr.effective_from}{" "}
+                          <span className="text-[var(--text-muted)]">→ {agr.effective_to || "Ongoing"}</span>
+                        </td>
+                        <td className="text-right tabular-nums">৳{agr.inside_dhaka_base}</td>
+                        <td className="text-right tabular-nums">৳{agr.sub_dhaka_base}</td>
+                        <td className="text-right tabular-nums">৳{agr.outside_dhaka_base}</td>
+                        <td className="text-right tabular-nums">
+                          ৳{agr.extra_kg_fee_inside} / ৳{agr.extra_kg_fee_outside} ({agr.base_weight_grams}g)
+                        </td>
+                        <td className="text-right tabular-nums">
+                          {agr.cod_fee_percent}% / {agr.vat_percent}% / {agr.rto_charge_percent}%
+                        </td>
+                        <td className="text-center">
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${agr.active ? "pill-green" : "pill-gray"}`}>
+                            {agr.active ? "Active" : "Inactive"}
+                          </span>
+                        </td>
+                        <td className="text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditAgreement(agr)}
+                            className="erp-btn-secondary text-[11px] px-2 py-1"
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1215,6 +1545,31 @@ Updated: ${res.updated_count} status changes`);
                   >
                     Keep Manual Charge (&#2547;{selectedBooking.pending_api_conflict.manual_charge})
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Tariff Agreement Snapshot & Charge Breakdown */}
+            {selectedBooking.charge_breakdown && (
+              <div className="p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-sunken)] space-y-1.5 text-[11px] tabular-nums">
+                <div className="flex items-center justify-between font-bold text-[var(--text)]">
+                  <span>
+                    Courier Tariff Snapshot ({COURIER_PROVIDER_LABELS[selectedBooking.courier_provider || "steadfast"] || "Steadfast"})
+                  </span>
+                  {selectedBooking.pricing_agreement_id && (
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      Agreement: {selectedBooking.pricing_agreement_id}
+                      {selectedBooking.charge_breakdown.agreement_version ? ` (v${selectedBooking.charge_breakdown.agreement_version})` : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+                  <div><span className="text-[var(--text-muted)] block">Base</span><strong>৳{selectedBooking.charge_breakdown.base_fee}</strong></div>
+                  <div><span className="text-[var(--text-muted)] block">Weight</span><strong>৳{selectedBooking.charge_breakdown.weight_surcharge}</strong></div>
+                  <div><span className="text-[var(--text-muted)] block">COD Fee</span><strong>৳{selectedBooking.charge_breakdown.cod_fee}</strong></div>
+                  <div><span className="text-[var(--text-muted)] block">VAT</span><strong>৳{selectedBooking.charge_breakdown.vat_fee}</strong></div>
+                  <div><span className="text-[var(--text-muted)] block">Return</span><strong>৳{selectedBooking.charge_breakdown.return_fee}</strong></div>
+                  <div><span className="text-[var(--text-muted)] block">Est. Total</span><strong>৳{selectedBooking.charge_breakdown.estimated_total}</strong></div>
                 </div>
               </div>
             )}
@@ -1863,6 +2218,190 @@ Updated: ${res.updated_count} status changes`);
                 className="erp-btn-primary"
               >
                 {isSavingPortal ? "Saving..." : "Save Portal Tracking"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Tariff Agreement Create / Edit Modal */}
+      {isAgreementModalOpen && (
+        <Modal
+          open={isAgreementModalOpen}
+          onClose={() => setIsAgreementModalOpen(false)}
+          size="lg"
+          title={editingAgreement ? `Edit Tariff Agreement (v${editingAgreement.version})` : "New Courier Pricing Agreement"}
+          subtitle="Effective-dated tariff rules lock immutable charge snapshots on new bookings."
+        >
+          <form onSubmit={handleSaveAgreement} className="space-y-3 text-xs">
+            {agreementError && (
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 font-semibold">
+                {agreementError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Provider</label>
+                <select
+                  value={agreementForm.provider}
+                  disabled={Boolean(editingAgreement)}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, provider: e.target.value as CourierProviderId }))}
+                  className="erp-select w-full"
+                >
+                  <option value="steadfast">Steadfast</option>
+                  <option value="pathao">Pathao</option>
+                  <option value="carrybee">CarryBee</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Effective From</label>
+                <input
+                  type="date"
+                  value={agreementForm.effective_from}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, effective_from: e.target.value }))}
+                  className="erp-input w-full tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Effective To (optional)</label>
+                <input
+                  type="date"
+                  value={agreementForm.effective_to}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, effective_to: e.target.value }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Inside Dhaka (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={agreementForm.inside_dhaka_base}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, inside_dhaka_base: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Sub-Dhaka (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={agreementForm.sub_dhaka_base}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, sub_dhaka_base: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Outside Dhaka (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={agreementForm.outside_dhaka_base}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, outside_dhaka_base: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Base Weight (g)</label>
+                <input
+                  type="number"
+                  min={100}
+                  value={agreementForm.base_weight_grams}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, base_weight_grams: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Extra Kg In (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={agreementForm.extra_kg_fee_inside}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, extra_kg_fee_inside: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">Extra Kg Out (৳)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={agreementForm.extra_kg_fee_outside}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, extra_kg_fee_outside: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">COD Fee (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={agreementForm.cod_fee_percent}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, cod_fee_percent: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">VAT (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={agreementForm.vat_percent}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, vat_percent: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">RTO Fee (%)</label>
+                <input
+                  type="number"
+                  step="1"
+                  min={0}
+                  value={agreementForm.rto_charge_percent}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, rto_charge_percent: Number(e.target.value) }))}
+                  className="erp-input w-full tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <input
+                type="text"
+                placeholder="Agreement notes..."
+                value={agreementForm.notes}
+                onChange={(e) => setAgreementForm((prev) => ({ ...prev, notes: e.target.value }))}
+                className="erp-input flex-1"
+              />
+              <label className="flex items-center gap-1.5 font-semibold text-[var(--text)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={agreementForm.active}
+                  onChange={(e) => setAgreementForm((prev) => ({ ...prev, active: e.target.checked }))}
+                  className="rounded"
+                />
+                Active
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button type="button" onClick={() => setIsAgreementModalOpen(false)} className="erp-btn-secondary">
+                Cancel
+              </button>
+              <button type="submit" disabled={savingAgreement} className="erp-btn-primary">
+                {savingAgreement ? "Saving..." : editingAgreement ? "Update Tariff" : "Create Tariff"}
               </button>
             </div>
           </form>

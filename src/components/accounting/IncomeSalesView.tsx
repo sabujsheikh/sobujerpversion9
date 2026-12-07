@@ -14,7 +14,12 @@ import {
   Store,
   Globe,
 } from 'lucide-react';
-import { Order } from '../../types';
+import { Order, OrderChannel } from '../../types';
+import {
+  getSalesChannelLabel,
+  normalizeOrderChannel,
+  SALES_CHANNEL_LABELS,
+} from '../../lib/orderFinancials';
 
 export const IncomeSalesView: React.FC = () => {
   const { orders, customerReturns, activePath } = useApp();
@@ -48,11 +53,17 @@ export const IncomeSalesView: React.FC = () => {
   const lastMonthYear = lastMonthDate.getFullYear();
   const lastMonthNum = lastMonthDate.getMonth();
 
-  const { thisMonthTotal, lastMonthTotal, messengerTotal, showroomTotal } = useMemo(() => {
+  const { thisMonthTotal, lastMonthTotal, channelTotals, onlineTotal, showroomTotal } = useMemo(() => {
     let thisMonth = 0;
     let lastMonth = 0;
-    let messenger = 0;
-    let showroom = 0;
+    const totals: Record<OrderChannel, number> = {
+      'walk-in': 0,
+      messenger: 0,
+      website: 0,
+      whatsapp: 0,
+      phone: 0,
+      other: 0,
+    };
 
     for (const ord of safeOrders) {
       if (ord.status === 'cancelled') continue;
@@ -60,23 +71,24 @@ export const IncomeSalesView: React.FC = () => {
       const ordYear = d.getFullYear();
       const ordMonth = d.getMonth();
       const val = Number(ord.total) || 0;
+      const normalized = normalizeOrderChannel(ord.channel);
 
       if (ordYear === currentYear && ordMonth === currentMonth) {
         thisMonth += val;
-        if (ord.channel === 'messenger') {
-          messenger += val;
-        } else {
-          showroom += val;
-        }
+        totals[normalized] += val;
       } else if (ordYear === lastMonthYear && ordMonth === lastMonthNum) {
         lastMonth += val;
       }
     }
 
+    const showroom = totals['walk-in'];
+    const online = thisMonth - showroom;
+
     return {
       thisMonthTotal: thisMonth,
       lastMonthTotal: lastMonth,
-      messengerTotal: messenger,
+      channelTotals: totals,
+      onlineTotal: online,
       showroomTotal: showroom,
     };
   }, [safeOrders, currentYear, currentMonth, lastMonthYear, lastMonthNum]);
@@ -87,18 +99,18 @@ export const IncomeSalesView: React.FC = () => {
     return Math.round(((thisMonthTotal - lastMonthTotal) / lastMonthTotal) * 100);
   }, [thisMonthTotal, lastMonthTotal]);
 
-  const messengerPercent = thisMonthTotal > 0 ? Math.round((messengerTotal / thisMonthTotal) * 100) : 50;
-  const showroomPercent = thisMonthTotal > 0 ? 100 - messengerPercent : 50;
+  const onlinePercent = thisMonthTotal > 0 ? Math.round((onlineTotal / thisMonthTotal) * 100) : 50;
+  const showroomPercent = thisMonthTotal > 0 ? 100 - onlinePercent : 50;
 
   // Filter state for Overview
   const [searchOverview, setSearchOverview] = useState('');
-  const [channelFilter, setChannelFilter] = useState<'all' | 'messenger' | 'walk-in'>('all');
+  const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
   const [showFilters, setShowFilters] = useState(false);
 
   const filteredOverviewOrders = useMemo(() => {
     return safeOrders.filter((o) => {
       if (o.status === 'cancelled') return false;
-      if (channelFilter !== 'all' && o.channel !== channelFilter) return false;
+      if (channelFilter !== 'all' && normalizeOrderChannel(o.channel) !== channelFilter) return false;
       if (searchOverview.trim()) {
         const q = searchOverview.toLowerCase();
         const matchInv = (o.invoice_number || '').toLowerCase().includes(q);
@@ -137,7 +149,7 @@ export const IncomeSalesView: React.FC = () => {
           ref: ord.invoice_number,
           type: 'Sale',
           customer: ord.customer_name || 'Walk-in Customer',
-          channel: ord.channel === 'messenger' ? 'Online / Messenger' : 'Walk-in Showroom',
+          channel: getSalesChannelLabel(ord.channel, ord.channel_source),
           grossAmount: ord.total,
           netAmount: ord.total,
         });
@@ -261,17 +273,17 @@ export const IncomeSalesView: React.FC = () => {
               </div>
             </div>
 
-            {/* Simple Two-Bar Inline Comparison (Messenger vs Showroom) */}
-            <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+            {/* Inline Channel Split (Remote / Digital vs Walk-in Showroom + 6-Channel Chips) */}
+            <div className="space-y-3 pt-2 border-t border-[var(--border)]">
               <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-[var(--text)]">Messenger ({messengerPercent}%)</span>
-                <span className="text-[var(--text)]">Showroom ({showroomPercent}%)</span>
+                <span className="text-[var(--text)]">Remote &amp; Online ({onlinePercent}%)</span>
+                <span className="text-[var(--text)]">Walk-in Showroom ({showroomPercent}%)</span>
               </div>
               <div className="h-3 w-full bg-[var(--surface-sunken)] rounded-full overflow-hidden flex">
                 <div
-                  style={{ width: `${messengerPercent}%` }}
+                  style={{ width: `${onlinePercent}%` }}
                   className="bg-[var(--accent)] transition-all"
-                  title={`Messenger: ৳${messengerTotal.toLocaleString()}`}
+                  title={`Remote & Online: ৳${onlineTotal.toLocaleString()}`}
                 />
                 <div
                   style={{ width: `${showroomPercent}%` }}
@@ -279,9 +291,21 @@ export const IncomeSalesView: React.FC = () => {
                   title={`Showroom: ৳${showroomTotal.toLocaleString()}`}
                 />
               </div>
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-mono">
-                <span>৳{messengerTotal.toLocaleString()}</span>
+              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
+                <span>৳{onlineTotal.toLocaleString()}</span>
                 <span>৳{showroomTotal.toLocaleString()}</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
+                {(Object.keys(SALES_CHANNEL_LABELS) as OrderChannel[]).map((ch) => (
+                  <div key={ch} className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-sunken)] border border-[var(--border)]">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                      {SALES_CHANNEL_LABELS[ch]}
+                    </div>
+                    <div className="text-xs font-bold text-[var(--text)] tabular-nums mt-0.5">
+                      ৳{(channelTotals[ch] || 0).toLocaleString()}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
@@ -318,8 +342,11 @@ export const IncomeSalesView: React.FC = () => {
                 className="px-2.5 py-1 bg-[var(--surface-sunken)] border border-[var(--border)] rounded text-xs text-[var(--text)]"
               >
                 <option value="all">All Channels</option>
-                <option value="messenger">Messenger (Online)</option>
-                <option value="walk-in">Showroom (Walk-in)</option>
+                {(Object.keys(SALES_CHANNEL_LABELS) as OrderChannel[]).map((ch) => (
+                  <option key={ch} value={ch}>
+                    {SALES_CHANNEL_LABELS[ch]}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -362,7 +389,7 @@ export const IncomeSalesView: React.FC = () => {
                           {ord.customer_name || 'Walk-in Customer'}
                         </td>
                         <td className="py-2 px-4 text-xs text-[var(--text-muted)]">
-                          {ord.channel === 'messenger' ? 'Online' : 'Showroom'}
+                          {getSalesChannelLabel(ord.channel, ord.channel_source)}
                         </td>
                         <td className="py-2 px-4 font-mono text-right text-[var(--text)] font-semibold">
                           ৳{ord.total.toLocaleString()}

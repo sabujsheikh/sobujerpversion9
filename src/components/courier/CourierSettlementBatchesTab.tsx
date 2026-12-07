@@ -24,11 +24,25 @@ import {
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/fetchAuth';
-import { CourierSettlementBatch, SettlementBatchItem, CourierBooking } from '../../types';
+import { CourierSettlementBatch, SettlementBatchItem, CourierBooking, CourierProviderId } from '../../types';
+import { COURIER_PROVIDER_LABELS } from '../../lib/orderFinancials';
 import { Modal } from '../common/Modal';
 
 export interface EditableBatchItem extends SettlementBatchItem {
   included?: boolean;
+}
+
+const SETTLEMENT_CARRIER_OPTIONS: Array<{ id: CourierProviderId | 'other'; label: string }> = [
+  { id: 'steadfast', label: 'Steadfast' },
+  { id: 'pathao', label: 'Pathao' },
+  { id: 'carrybee', label: 'CarryBee' },
+  { id: 'other', label: 'Other Carrier' },
+];
+
+function getCarrierLabel(carrier?: string): string {
+  if (!carrier) return 'Steadfast';
+  if (carrier === 'other') return 'Other';
+  return COURIER_PROVIDER_LABELS[carrier as CourierProviderId] || carrier;
 }
 
 export const CourierSettlementBatchesTab: React.FC = () => {
@@ -39,10 +53,12 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'posted'>('all');
+  const [carrierFilter, setCarrierFilter] = useState<'all' | CourierProviderId | 'other'>('all');
 
   // New / Edit Batch Modal
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [editingBatch, setEditingBatch] = useState<CourierSettlementBatch | null>(null);
+  const [batchCarrier, setBatchCarrier] = useState<CourierProviderId | 'other'>('steadfast');
   const [batchStartDate, setBatchStartDate] = useState('');
   const [batchEndDate, setBatchEndDate] = useState('');
   const [depositAccountId, setDepositAccountId] = useState('acc_bank');
@@ -50,6 +66,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   const [batchNotes, setBatchNotes] = useState('');
   const [actualPayoutReceived, setActualPayoutReceived] = useState<number>(0);
   const [discrepancyReason, setDiscrepancyReason] = useState('');
+  const [confirmDiscrepancy, setConfirmDiscrepancy] = useState(false);
   const [selectedItems, setSelectedItems] = useState<EditableBatchItem[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
@@ -93,30 +110,40 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   // Open Create Batch Modal
   const handleOpenCreateModal = () => {
     const { start, end } = initDefaultDates();
+    const initialCarrier: CourierProviderId | 'other' = 'steadfast';
+    setBatchCarrier(initialCarrier);
     setBatchStartDate(start);
     setBatchEndDate(end);
     setDepositAccountId('acc_bank');
     setBankReference(`ST-ADV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`);
     setBatchNotes('');
     setDiscrepancyReason('');
+    setConfirmDiscrepancy(false);
     setFormError(null);
     setEditingBatch(null);
 
     // Populate unsettled bookings within date range
-    populateItemsFromBookings(start, end);
+    populateItemsFromBookings(start, end, initialCarrier);
     setIsBatchModalOpen(true);
   };
 
   // Populate items from unsettled bookings
-  const populateItemsFromBookings = (start: string, end: string) => {
+  const populateItemsFromBookings = (
+    start: string,
+    end: string,
+    carrierOverride?: CourierProviderId | 'other'
+  ) => {
+    const activeCarrier = carrierOverride || batchCarrier;
     const sDate = new Date(start);
     sDate.setHours(0, 0, 0, 0);
     const eDate = new Date(end);
     eDate.setHours(23, 59, 59, 999);
 
-    // Eligible bookings: Steadfast courier, not already reconciled, status is delivered or rto
+    // Eligible bookings: matching carrier (or all if 'other'), not already reconciled, status is delivered or rto
     const eligibleBookings = courierBookings.filter((b) => {
       if (b.payout_status === 'reconciled') return false;
+      const bProvider = b.courier_provider || 'steadfast';
+      if (activeCarrier !== 'other' && bProvider !== activeCarrier) return false;
       const bDate = new Date(b.created_at || b.booked_at || Date.now());
       if (bDate < sDate || bDate > eDate) return false;
       return b.status === 'delivered' || b.status === 'rto';
@@ -125,8 +152,16 @@ export const CourierSettlementBatchesTab: React.FC = () => {
     const items: EditableBatchItem[] = eligibleBookings.map((b) => {
       const isRTO = b.status === 'rto';
       const customerDelivery = b.delivery_charge || 70;
-      const actualCourier = b.actual_charge != null ? b.actual_charge : (isRTO ? 100 : 70);
-      const expectedCod = b.cod_amount || 0;
+      const bd = b.charge_breakdown;
+      const baseFee = isRTO ? 0 : Number(bd?.base_fee ?? (b.actual_charge != null ? b.actual_charge : 70));
+      const weightSurcharge = isRTO ? 0 : Number(bd?.weight_surcharge ?? 0);
+      const codFee = isRTO ? 0 : Number(bd?.cod_fee ?? 0);
+      const vatFee = Number(bd?.vat_fee ?? 0);
+      const returnFee = isRTO ? Number(bd?.return_fee ?? (b.actual_charge != null ? b.actual_charge : 100)) : 0;
+      const adjustmentAmount = Number(bd?.discount_or_adjustment ?? 0);
+      const feeSum = Math.round((baseFee + weightSurcharge + codFee + vatFee + returnFee + adjustmentAmount) * 100) / 100;
+      const actualCourier = b.actual_charge != null ? b.actual_charge : feeSum;
+      const expectedCod = isRTO ? 0 : (b.cod_amount || 0);
       const actualCod = isRTO ? 0 : expectedCod;
       const netPayout = actualCod - actualCourier;
       const variance = customerDelivery - actualCourier;
@@ -138,8 +173,15 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         invoice_number: b.invoice_number,
         customer_name: b.customer_name,
         customer_phone: b.customer_phone,
+        courier_provider: b.courier_provider || (activeCarrier !== 'other' ? activeCarrier : 'steadfast'),
         status: b.status,
         customer_delivery_charge: customerDelivery,
+        base_fee: baseFee,
+        weight_surcharge: weightSurcharge,
+        cod_fee: codFee,
+        vat_fee: vatFee,
+        return_fee: returnFee,
+        adjustment_amount: adjustmentAmount,
         actual_courier_charge: actualCourier,
         expected_cod: expectedCod,
         actual_cod_collected: actualCod,
@@ -153,19 +195,33 @@ export const CourierSettlementBatchesTab: React.FC = () => {
     setSelectedItems(items);
     const calculatedNet = items.reduce((sum, item) => sum + item.net_payout, 0);
     setActualPayoutReceived(calculatedNet);
+    setConfirmDiscrepancy(false);
   };
 
   // Open Edit Batch
   const handleOpenEditModal = (batch: CourierSettlementBatch) => {
     setEditingBatch(batch);
+    setBatchCarrier(batch.carrier || 'steadfast');
     setBatchStartDate(batch.date_from);
     setBatchEndDate(batch.date_to);
     setDepositAccountId(batch.deposit_account_id);
     setBankReference(batch.deposit_reference || '');
     setBatchNotes(batch.notes || '');
     setDiscrepancyReason(batch.discrepancy_notes || '');
+    setConfirmDiscrepancy(Boolean(batch.discrepancy_acknowledged));
     setActualPayoutReceived(batch.actual_bank_payout);
-    setSelectedItems((batch.items || []).map((i) => ({ ...i, included: true })));
+    setSelectedItems(
+      (batch.items || []).map((i) => ({
+        ...i,
+        base_fee: i.base_fee ?? (i.is_rto ? 0 : i.actual_courier_charge),
+        weight_surcharge: i.weight_surcharge ?? 0,
+        cod_fee: i.cod_fee ?? 0,
+        vat_fee: i.vat_fee ?? 0,
+        return_fee: i.return_fee ?? (i.is_rto ? i.actual_courier_charge : 0),
+        adjustment_amount: i.adjustment_amount ?? 0,
+        included: true,
+      }))
+    );
     setFormError(null);
     setIsBatchModalOpen(true);
   };
@@ -173,7 +229,16 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   // Handle item change in modal
   const handleItemChange = (
     index: number,
-    field: 'actual_courier_charge' | 'actual_cod_collected' | 'included',
+    field:
+      | 'actual_courier_charge'
+      | 'actual_cod_collected'
+      | 'included'
+      | 'base_fee'
+      | 'weight_surcharge'
+      | 'cod_fee'
+      | 'vat_fee'
+      | 'return_fee'
+      | 'adjustment_amount',
     value: any
   ) => {
     setSelectedItems((prev) => {
@@ -186,6 +251,17 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         target.actual_courier_charge = Math.max(0, Number(value));
       } else if (field === 'actual_cod_collected') {
         target.actual_cod_collected = Math.max(0, Number(value));
+      } else {
+        const numeric = field === 'adjustment_amount' ? Number(value) : Math.max(0, Number(value));
+        (target as any)[field] = Number.isFinite(numeric) ? numeric : 0;
+        const computedTotal =
+          Number(target.base_fee || 0) +
+          Number(target.weight_surcharge || 0) +
+          Number(target.cod_fee || 0) +
+          Number(target.vat_fee || 0) +
+          Number(target.return_fee || 0) +
+          Number(target.adjustment_amount || 0);
+        target.actual_courier_charge = Math.max(0, Math.round(computedTotal * 100) / 100);
       }
 
       target.net_payout = target.actual_cod_collected - target.actual_courier_charge;
@@ -206,7 +282,8 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   const calcGrossCod = activeItems.reduce((sum, i) => sum + i.actual_cod_collected, 0);
   const calcCourierCharges = activeItems.reduce((sum, i) => sum + i.actual_courier_charge, 0);
   const calcNetPayout = calcGrossCod - calcCourierCharges;
-  const discrepancy = actualPayoutReceived - calcNetPayout;
+  const discrepancy = Math.round((actualPayoutReceived - calcNetPayout) * 100) / 100;
+  const hasDiscrepancy = Math.abs(discrepancy) > 0.01;
 
   // Save Batch Draft
   const handleSaveDraft = async () => {
@@ -238,10 +315,17 @@ export const CourierSettlementBatchesTab: React.FC = () => {
               consignment_no: i.consignment_no,
               customer_name: i.customer_name,
               customer_phone: i.customer_phone,
+              courier_provider: i.courier_provider,
               status: i.status,
               expected_cod: i.expected_cod,
               actual_cod_collected: i.actual_cod_collected,
               customer_delivery_charge: i.customer_delivery_charge,
+              base_fee: i.base_fee,
+              weight_surcharge: i.weight_surcharge,
+              cod_fee: i.cod_fee,
+              vat_fee: i.vat_fee,
+              return_fee: i.return_fee,
+              adjustment_amount: i.adjustment_amount,
               actual_courier_charge: i.actual_courier_charge,
               variance: i.variance,
               net_payout: i.net_payout,
@@ -250,7 +334,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             })),
           }
         : {
-            carrier: 'steadfast',
+            carrier: batchCarrier,
             date_from: batchStartDate,
             date_to: batchEndDate,
             deposit_account_id: depositAccountId,
@@ -262,6 +346,12 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             item_overrides: activeItems.map((i) => ({
               booking_id: i.booking_id,
               actual_cod_collected: i.actual_cod_collected,
+              base_fee: i.base_fee,
+              weight_surcharge: i.weight_surcharge,
+              cod_fee: i.cod_fee,
+              vat_fee: i.vat_fee,
+              return_fee: i.return_fee,
+              adjustment_amount: i.adjustment_amount,
               actual_courier_charge: i.actual_courier_charge,
               notes: i.notes,
             })),
@@ -301,11 +391,16 @@ export const CourierSettlementBatchesTab: React.FC = () => {
       }
     }
 
+    if (hasDiscrepancy && !confirmDiscrepancy) {
+      setFormError('Please confirm posting the settlement variance to Account 6035 before finalizing.');
+      return;
+    }
+
     const confirmMsg =
       'Are you sure you want to finalize and post this Settlement Batch?\n\n' +
       'This will:\n' +
       '1. Post an atomic double-entry journal entry to General Ledger\n' +
-      '2. Debit the Deposit Account for bank payout\n' +
+      '2. Debit the Deposit Account for payout received\n' +
       '3. Debit Courier Freight Expense for courier charges\n' +
       '4. Credit Courier Receivable for individual orders\n' +
       '5. Post any discrepancy to Courier Discrepancy Account 6035\n' +
@@ -322,7 +417,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
       // If in create modal, save first
       if (!targetId) {
         const payload = {
-          carrier: 'steadfast',
+          carrier: batchCarrier,
           date_from: batchStartDate,
           date_to: batchEndDate,
           deposit_account_id: depositAccountId,
@@ -334,6 +429,12 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           item_overrides: activeItems.map((i) => ({
             booking_id: i.booking_id,
             actual_cod_collected: i.actual_cod_collected,
+            base_fee: i.base_fee,
+            weight_surcharge: i.weight_surcharge,
+            cod_fee: i.cod_fee,
+            vat_fee: i.vat_fee,
+            return_fee: i.return_fee,
+            adjustment_amount: i.adjustment_amount,
             actual_courier_charge: i.actual_courier_charge,
             notes: i.notes,
           })),
@@ -367,6 +468,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           deposit_reference: bankReference,
           actual_bank_payout: actualPayoutReceived,
           discrepancy_notes: discrepancyReason,
+          confirm_discrepancy: confirmDiscrepancy,
         }),
       });
 
@@ -411,6 +513,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   // Filtered batches
   const filteredBatches = batches.filter((b) => {
     if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+    if (carrierFilter !== 'all' && (b.carrier || 'steadfast') !== carrierFilter) return false;
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
       const matchNo = b.batch_number?.toLowerCase().includes(term);
@@ -428,12 +531,11 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-[var(--text)] flex items-center gap-2">
             <Layers className="w-5 h-5 text-[var(--accent)]" />
-            Weekly Courier Settlement &amp; Reconciliation Batches
+            Multi-Courier Settlement &amp; Reconciliation Batches
           </h2>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5 max-w-2xl">
-            Reconcile Steadfast weekly payment disbursements item-by-item against individual order consignments,
-            record actual freight deductions, post deposit settlements directly to General Ledger, and route unexplained
-            variances to Account 6035.
+            Reconcile Steadfast, Pathao, and CarryBee COD disbursements item-by-item with fee breakdowns,
+            post settlements to General Ledger, and route confirmed variances to Account 6035.
           </p>
         </div>
 
@@ -557,15 +659,28 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           </button>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
-          <input
-            type="text"
-            placeholder="Search batch #, bank ref, notes..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-          />
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <select
+            value={carrierFilter}
+            onChange={(e) => setCarrierFilter(e.target.value as any)}
+            className="px-2.5 py-1.5 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+          >
+            <option value="all">All Carriers</option>
+            {SETTLEMENT_CARRIER_OPTIONS.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </select>
+
+          <div className="relative flex-1 sm:w-64">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+            <input
+              type="text"
+              placeholder="Search batch #, bank ref, notes..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            />
+          </div>
         </div>
       </div>
 
@@ -576,6 +691,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             <thead>
               <tr>
                 <th>Batch #</th>
+                <th>Carrier</th>
                 <th>Period</th>
                 <th>Consignments</th>
                 <th className="text-right">Gross COD</th>
@@ -590,7 +706,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             <tbody>
               {filteredBatches.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-xs text-[var(--text-secondary)]">
+                  <td colSpan={11} className="py-12 text-center text-xs text-[var(--text-secondary)]">
                     <FileText className="w-8 h-8 mx-auto mb-2 opacity-30 text-[var(--text-secondary)]" />
                     No settlement batches found. Click "Create Settlement Batch" to generate one.
                   </td>
@@ -599,10 +715,15 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                 filteredBatches.map((b) => (
                   <tr key={b.id} className="hover:bg-[var(--surface-sunken)]/50 transition-colors">
                     <td>
-                      <div className="font-bold text-xs text-[var(--text)] font-mono">{b.batch_number}</div>
+                      <div className="font-bold text-xs text-[var(--text)] tabular-nums">{b.batch_number}</div>
                       <div className="text-[10px] text-[var(--text-secondary)]">
                         {new Date(b.created_at).toLocaleDateString()} by {b.created_by_name}
                       </div>
+                    </td>
+                    <td>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text)]">
+                        {getCarrierLabel(b.carrier)}
+                      </span>
                     </td>
                     <td className="text-xs text-[var(--text-secondary)] whitespace-nowrap">
                       {b.date_from} <span className="opacity-40">→</span> {b.date_to}
@@ -702,8 +823,8 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           open={isBatchModalOpen}
           onClose={() => setIsBatchModalOpen(false)}
           size="xl"
-          title={editingBatch ? `Edit Settlement Batch: ${editingBatch.batch_number}` : 'Create Weekly Courier Settlement Batch'}
-          subtitle="Reconcile Steadfast courier payout disbursements item-by-item against individual order consignments"
+          title={editingBatch ? `Edit Settlement Batch: ${editingBatch.batch_number}` : 'Create Courier Settlement Batch'}
+          subtitle={`Reconcile ${getCarrierLabel(batchCarrier)} courier disbursements item-by-item against order consignments`}
         >
           <div className="space-y-4">
             {formError && (
@@ -714,7 +835,27 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             )}
 
             {/* Top Parameters Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[var(--surface-sunken)] p-3 rounded-xl border border-[var(--border)] text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[var(--surface-sunken)] p-3 rounded-xl border border-[var(--border)] text-xs">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1">
+                  Courier Provider
+                </label>
+                <select
+                  value={batchCarrier}
+                  disabled={Boolean(editingBatch)}
+                  onChange={(e) => {
+                    const nextCarrier = e.target.value as CourierProviderId | 'other';
+                    setBatchCarrier(nextCarrier);
+                    populateItemsFromBookings(batchStartDate, batchEndDate, nextCarrier);
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-60"
+                >
+                  {SETTLEMENT_CARRIER_OPTIONS.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1">
                   Start Date
@@ -774,7 +915,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                   value={bankReference}
                   onChange={(e) => setBankReference(e.target.value)}
                   placeholder="e.g. ST-PAY-2026-03-08"
-                  className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-mono"
+                  className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] tabular-nums"
                 />
               </div>
             </div>
@@ -786,12 +927,12 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                   <span>Included Consignments ({activeItems.length} of {selectedItems.length})</span>
                 </div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  Verify Steadfast actual freight &amp; collected COD per parcel
+                  Verify {getCarrierLabel(batchCarrier)} itemized fee breakdown &amp; collected COD per parcel
                 </div>
               </div>
 
-              <div className="max-h-72 overflow-y-auto">
-                <table className="dense-table w-full text-xs">
+              <div className="max-h-72 overflow-auto">
+                <table className="dense-table w-full min-w-[980px] text-xs">
                   <thead>
                     <tr>
                       <th className="w-8">
@@ -810,8 +951,10 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                       <th>Consignment #</th>
                       <th>Invoice / Customer</th>
                       <th>Status</th>
-                      <th className="text-right">Cust. Deliv (৳)</th>
-                      <th className="text-right">Actual Courier Fee (৳)</th>
+                      <th className="text-right">Base (৳)</th>
+                      <th className="text-right">Wt/COD/VAT (৳)</th>
+                      <th className="text-right">Return/Adj (৳)</th>
+                      <th className="text-right">Total Fee (৳)</th>
                       <th className="text-right">Expected COD</th>
                       <th className="text-right">Actual COD (৳)</th>
                       <th className="text-right">Net Payout</th>
@@ -821,8 +964,8 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                   <tbody>
                     {selectedItems.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="py-8 text-center text-xs text-[var(--text-secondary)]">
-                          No delivered or RTO consignments found in this date range. Adjust dates and click "Fetch".
+                        <td colSpan={12} className="py-8 text-center text-xs text-[var(--text-secondary)]">
+                          No delivered or RTO consignments found for {getCarrierLabel(batchCarrier)} in this date range. Adjust carrier/dates and click "Fetch".
                         </td>
                       </tr>
                     ) : (
@@ -836,7 +979,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                               className="rounded cursor-pointer"
                             />
                           </td>
-                          <td className="font-mono text-xs font-semibold">{item.consignment_no}</td>
+                          <td className="tabular-nums text-xs font-semibold">{item.consignment_no}</td>
                           <td className="text-xs">
                             <div className="font-bold text-[var(--text)]">{item.invoice_number}</div>
                             <div className="text-[10px] text-[var(--text-secondary)]">{item.customer_name}</div>
@@ -852,8 +995,67 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                               {item.status}
                             </span>
                           </td>
-                          <td className="text-right font-num text-xs text-[var(--text-secondary)]">
-                            ৳{item.customer_delivery_charge}
+                          <td className="text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              value={item.base_fee ?? 0}
+                              disabled={!item.included}
+                              onChange={(e) => handleItemChange(idx, 'base_fee', e.target.value)}
+                              className="w-14 px-1 py-0.5 text-right tabular-nums text-xs rounded border border-[var(--border)] bg-[var(--surface)]"
+                            />
+                          </td>
+                          <td className="text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                min="0"
+                                title="Weight Surcharge"
+                                value={item.weight_surcharge ?? 0}
+                                disabled={!item.included}
+                                onChange={(e) => handleItemChange(idx, 'weight_surcharge', e.target.value)}
+                                className="w-12 px-1 py-0.5 text-right tabular-nums text-[11px] rounded border border-[var(--border)] bg-[var(--surface)]"
+                              />
+                              <input
+                                type="number"
+                                min="0"
+                                title="COD Fee"
+                                value={item.cod_fee ?? 0}
+                                disabled={!item.included}
+                                onChange={(e) => handleItemChange(idx, 'cod_fee', e.target.value)}
+                                className="w-12 px-1 py-0.5 text-right tabular-nums text-[11px] rounded border border-[var(--border)] bg-[var(--surface)]"
+                              />
+                              <input
+                                type="number"
+                                min="0"
+                                title="VAT Fee"
+                                value={item.vat_fee ?? 0}
+                                disabled={!item.included}
+                                onChange={(e) => handleItemChange(idx, 'vat_fee', e.target.value)}
+                                className="w-12 px-1 py-0.5 text-right tabular-nums text-[11px] rounded border border-[var(--border)] bg-[var(--surface)]"
+                              />
+                            </div>
+                          </td>
+                          <td className="text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                min="0"
+                                title="Return/RTO Fee"
+                                value={item.return_fee ?? 0}
+                                disabled={!item.included}
+                                onChange={(e) => handleItemChange(idx, 'return_fee', e.target.value)}
+                                className="w-12 px-1 py-0.5 text-right tabular-nums text-[11px] rounded border border-[var(--border)] bg-[var(--surface)]"
+                              />
+                              <input
+                                type="number"
+                                title="Fee Adjustment (+/-)"
+                                value={item.adjustment_amount ?? 0}
+                                disabled={!item.included}
+                                onChange={(e) => handleItemChange(idx, 'adjustment_amount', e.target.value)}
+                                className="w-12 px-1 py-0.5 text-right tabular-nums text-[11px] rounded border border-[var(--border)] bg-[var(--surface)]"
+                              />
+                            </div>
                           </td>
                           <td className="text-right">
                             <input
@@ -862,10 +1064,10 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                               value={item.actual_courier_charge}
                               disabled={!item.included}
                               onChange={(e) => handleItemChange(idx, 'actual_courier_charge', e.target.value)}
-                              className="w-16 px-1.5 py-0.5 text-right font-num font-semibold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-amber-700 dark:text-amber-400"
+                              className="w-16 px-1.5 py-0.5 text-right tabular-nums font-semibold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-amber-700 dark:text-amber-400"
                             />
                           </td>
-                          <td className="text-right font-num text-xs text-[var(--text-secondary)]">
+                          <td className="text-right tabular-nums text-xs text-[var(--text-secondary)]">
                             ৳{item.expected_cod.toLocaleString()}
                           </td>
                           <td className="text-right">
@@ -875,13 +1077,13 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                               value={item.actual_cod_collected}
                               disabled={!item.included || item.status === 'rto'}
                               onChange={(e) => handleItemChange(idx, 'actual_cod_collected', e.target.value)}
-                              className="w-20 px-1.5 py-0.5 text-right font-num font-semibold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                              className="w-20 px-1.5 py-0.5 text-right tabular-nums font-semibold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
                             />
                           </td>
-                          <td className="text-right font-num font-bold text-xs text-emerald-600 dark:text-emerald-400">
+                          <td className="text-right tabular-nums font-bold text-xs text-emerald-600 dark:text-emerald-400">
                             ৳{item.net_payout.toLocaleString()}
                           </td>
-                          <td className="text-right font-num text-[11px]">
+                          <td className="text-right tabular-nums text-[11px]">
                             <span
                               className={
                                 item.variance >= 0
@@ -905,44 +1107,47 @@ export const CourierSettlementBatchesTab: React.FC = () => {
               <div className="space-y-2">
                 <div className="font-bold text-[var(--text)] uppercase text-[11px] flex items-center gap-1.5">
                   <DollarSign className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>Batch Settlement Math (Steadfast vs. Bank)</span>
+                  <span>Batch Settlement Math ({getCarrierLabel(batchCarrier)} vs. Deposit)</span>
                 </div>
 
                 <div className="space-y-1 text-xs">
                   <div className="flex justify-between py-0.5 border-b border-[var(--border)]">
                     <span className="text-[var(--text-secondary)]">Gross COD Collected:</span>
-                    <span className="font-num font-bold text-[var(--text)]">৳{calcGrossCod.toLocaleString()}</span>
+                    <span className="tabular-nums font-bold text-[var(--text)]">৳{calcGrossCod.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-[var(--border)]">
                     <span className="text-[var(--text-secondary)]">Courier Deductions (Freight + RTO):</span>
-                    <span className="font-num font-bold text-amber-600 dark:text-amber-400">-৳{calcCourierCharges.toLocaleString()}</span>
+                    <span className="tabular-nums font-bold text-amber-600 dark:text-amber-400">-৳{calcCourierCharges.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between py-0.5 border-b border-[var(--border)]">
                     <span className="text-[var(--text-secondary)] font-semibold">Calculated Net Settlement Payout:</span>
-                    <span className="font-num font-bold text-emerald-600 dark:text-emerald-400">৳{calcNetPayout.toLocaleString()}</span>
+                    <span className="tabular-nums font-bold text-emerald-600 dark:text-emerald-400">৳{calcNetPayout.toLocaleString()}</span>
                   </div>
                   <div className="flex items-center justify-between py-1.5">
-                    <span className="font-bold text-[var(--text)]">Actual Bank Payout Received:</span>
+                    <span className="font-bold text-[var(--text)]">Actual Bank / MFS Payout Received:</span>
                     <div className="flex items-center gap-1">
                       <span className="text-[var(--text-secondary)]">৳</span>
                       <input
                         type="number"
                         value={actualPayoutReceived}
-                        onChange={(e) => setActualPayoutReceived(Number(e.target.value))}
-                        className="w-28 px-2 py-1 text-right font-num font-bold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-emerald-700 dark:text-emerald-300"
+                        onChange={(e) => {
+                          setActualPayoutReceived(Number(e.target.value));
+                          setConfirmDiscrepancy(false);
+                        }}
+                        className="w-28 px-2 py-1 text-right tabular-nums font-bold text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-emerald-700 dark:text-emerald-300"
                       />
                     </div>
                   </div>
                 </div>
 
-                {discrepancy !== 0 && (
-                  <div className="p-2.5 rounded bg-rose-500/10 border border-rose-500/30 space-y-1.5">
+                {hasDiscrepancy && (
+                  <div className="p-2.5 rounded bg-rose-500/10 border border-rose-500/30 space-y-2">
                     <div className="flex items-center justify-between text-rose-700 dark:text-rose-400 font-bold">
                       <span className="flex items-center gap-1">
                         <AlertTriangle className="w-3.5 h-3.5" />
                         <span>Unexplained Variance:</span>
                       </span>
-                      <span className="font-num font-bold">
+                      <span className="tabular-nums font-bold">
                         {discrepancy > 0 ? '+' : ''}৳{discrepancy.toLocaleString()}
                       </span>
                     </div>
@@ -956,6 +1161,17 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                       onChange={(e) => setDiscrepancyReason(e.target.value)}
                       className="w-full px-2 py-1 text-xs rounded border border-rose-300 dark:border-rose-800 bg-[var(--surface)] text-[var(--text)]"
                     />
+                    <label className="flex items-start gap-2 text-[11px] font-semibold text-rose-800 dark:text-rose-300 cursor-pointer select-none pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={confirmDiscrepancy}
+                        onChange={(e) => setConfirmDiscrepancy(e.target.checked)}
+                        className="mt-0.5 rounded cursor-pointer"
+                      />
+                      <span>
+                        Confirm posting variance ({discrepancy > 0 ? '+' : ''}৳{discrepancy.toLocaleString()}) to Account 6035
+                      </span>
+                    </label>
                   </div>
                 )}
               </div>
@@ -1016,9 +1232,9 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={isSaving || isPosting || activeItems.length === 0}
+                  disabled={isSaving || isPosting || activeItems.length === 0 || (hasDiscrepancy && !confirmDiscrepancy)}
                   onClick={() => handlePostBatch()}
-                  className="px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>{isPosting ? 'Posting...' : 'Post & Finalize Batch'}</span>

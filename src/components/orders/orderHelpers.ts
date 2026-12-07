@@ -1,6 +1,18 @@
 import { Order, Customer, CustomerReturn } from '../../types';
+import { computeCustomerRfm } from '../../lib/customerRfm';
+import {
+  computeOrderPaymentSummary,
+  getFulfillmentDisplayLabel,
+  getSalesChannelLabel,
+} from '../../lib/orderFinancials';
 
 export const PAGE_SIZE_OPTIONS = [25, 50, 100, 500, 1000, 0];
+
+export {
+  computeOrderPaymentSummary,
+  getFulfillmentDisplayLabel,
+  getSalesChannelLabel,
+};
 
 export const paymentMethodLabel = (method: string): string => {
   switch (method) {
@@ -9,7 +21,7 @@ export const paymentMethodLabel = (method: string): string => {
     case 'nagad': return 'Nagad';
     case 'bank': return 'Bank';
     case 'card': return 'Card';
-    case 'cod_pending': return 'COD (Steadfast)';
+    case 'cod_pending': return 'COD';
     default: return method;
   }
 };
@@ -22,82 +34,58 @@ export const paymentAccountLabel = (accountId?: string): string => {
     case 'acc_bank': return 'Business Bank Account';
     case 'acc_bank_personal': return 'Personal Bank Account';
     case 'acc_courier_rec': return 'Courier Receivable';
+    case 'acc_cust_rec': return 'Customer Receivable';
+    case 'acc_cust_adv': return 'Customer Advances';
     default: return accountId ? accountId.replace('acc_', '') : '';
   }
 };
 
-export const fulfillmentLabel = (order: Order): string => {
-  if (order.order_type === 'merchant_fulfillment') return 'Dropship Fulfillment';
-  switch (order.fulfillment_method) {
-    case 'steadfast':
-      return 'Steadfast';
-    case 'instant_delivery':
-      return `Instant · ${(order.instant_delivery_provider || 'Pathao').toUpperCase()}`;
-    case 'in_house':
-      return 'In-house Delivery';
-    case 'self_pickup':
-      return 'Self Pickup';
-    case 'n_a_walk_in':
-      return 'Walk-in';
-    default:
-      return 'Steadfast';
-  }
-};
+export const fulfillmentLabel = (order: Order): string => getFulfillmentDisplayLabel(order);
 
 export const orderPaymentsReceived = (order: Order): number =>
-  (order.payments || []).reduce(
-    (sum, p) =>
-      p.status === 'completed' && p.method !== 'cod_pending'
-        ? sum + (p.amount || 0)
-        : sum,
-    0
-  );
+  computeOrderPaymentSummary(order).received;
 
-export const orderRefunded = (order: Order, customerReturns: CustomerReturn[] = []): number => {
-  const fromReturns = (customerReturns || [])
-    .filter(r => r.order_id === order.id)
-    .reduce((s, r) => s + (r.refund_amount || 0), 0);
-  const fromPayments = (order.payments || [])
-    .filter(p => p.status === 'refunded')
-    .reduce((s, p) => s + (p.amount || 0), 0);
-  return fromReturns + fromPayments;
-};
+export const orderRefunded = (order: Order, customerReturns: CustomerReturn[] = []): number =>
+  computeOrderPaymentSummary(order, customerReturns).refunded;
 
 export const orderPaymentState = (order: Order, customerReturns: CustomerReturn[] = []): {
   state: 'unpaid' | 'partial' | 'paid' | 'refunded' | 'partial_refund';
   label: string;
   received: number;
 } => {
-  const received = orderPaymentsReceived(order);
-  const refunded = orderRefunded(order, customerReturns);
-  const due = order.total || 0;
-
-  if (refunded > 0 && refunded < Math.max(1, received)) {
-    return { state: 'partial_refund', label: 'Partially Refunded', received };
+  const summary = computeOrderPaymentSummary(order, customerReturns);
+  if (summary.paymentStatus === 'Partially Refunded') {
+    return { state: 'partial_refund', label: 'Partially Refunded', received: summary.received };
   }
-  if (refunded > 0 && refunded >= Math.max(1, received)) {
-    return { state: 'refunded', label: 'Refunded', received };
+  if (summary.paymentStatus === 'Refunded') {
+    return { state: 'refunded', label: 'Refunded', received: summary.received };
   }
-  if (received <= 0) return { state: 'unpaid', label: due > 0 ? `Due ৳${due.toLocaleString()}` : 'Unpaid', received };
-  if (received + 0.5 < due) return { state: 'partial', label: `Due ৳${Math.round(due - received).toLocaleString()}`, received };
-  return { state: 'paid', label: 'Paid in Full', received };
+  if (summary.paymentStatus === 'Due') {
+    return { state: 'unpaid', label: summary.dueAmount > 0 ? `Due ৳${summary.dueAmount.toLocaleString()}` : 'Due', received: summary.received };
+  }
+  if (summary.paymentStatus === 'Partially Paid') {
+    return { state: 'partial', label: `Due ৳${Math.round(summary.dueAmount).toLocaleString()}`, received: summary.received };
+  }
+  return { state: 'paid', label: 'Paid', received: summary.received };
 };
 
 export const orderCodStatus = (order: Order, customerReturns: CustomerReturn[] = []): {
   tone: 'amber' | 'green' | 'red';
   label: string;
 } => {
-  const received = orderPaymentsReceived(order);
-  const refunded = orderRefunded(order, customerReturns);
-  const due = order.total || 0;
-
-  if (refunded > 0 && refunded >= Math.max(1, received)) return { tone: 'red', label: 'Refunded' };
-  if (order.fulfillment_method === 'steadfast' && received + 0.5 < due) {
+  const summary = computeOrderPaymentSummary(order, customerReturns);
+  if (summary.paymentStatus === 'Refunded') return { tone: 'red', label: 'Refunded' };
+  if (summary.paymentStatus === 'Partially Refunded') return { tone: 'amber', label: 'Partially Refunded' };
+  if (order.fulfillment_method === 'steadfast' && summary.paymentStatus === 'Due') {
     return { tone: 'amber', label: 'COD' };
   }
-  if (received <= 0) return { tone: 'amber', label: due > 0 ? `Due ৳${due.toLocaleString()}` : 'Unpaid' };
-  if (received + 0.5 < due) return { tone: 'amber', label: `Due ৳${Math.round(due - received).toLocaleString()}` };
-  return { tone: 'green', label: 'Paid in Full' };
+  if (summary.paymentStatus === 'Due') {
+    return { tone: 'amber', label: summary.dueAmount > 0 ? `Due ৳${summary.dueAmount.toLocaleString()}` : 'Due' };
+  }
+  if (summary.paymentStatus === 'Partially Paid') {
+    return { tone: 'amber', label: `Partially Paid · Due ৳${Math.round(summary.dueAmount).toLocaleString()}` };
+  }
+  return { tone: 'green', label: 'Paid' };
 };
 
 export const getRelativeTime = (dateStr: string): string => {
@@ -119,7 +107,7 @@ export const getRelativeTime = (dateStr: string): string => {
 
 export const getCustomerStats = (
   phone: string,
-  currentOrderId: string | undefined,
+  _currentOrderId: string | undefined,
   customers: Customer[],
   orders: Order[],
   customerRatings: Record<string, number> = {}
@@ -128,60 +116,32 @@ export const getCustomerStats = (
   const cust = customers.find(
     c => c.phone === normalizedPhone || (normalizedPhone.length >= 11 && c.phone.endsWith(normalizedPhone.slice(-11)))
   );
+  const rfm = computeCustomerRfm(cust || { phone: normalizedPhone }, orders, customerRatings);
   const customerOrders = orders.filter(
     o => {
       const oPhone = o.customer_phone.replace(/[^0-9]/g, '');
       return (oPhone && oPhone === normalizedPhone) || (cust && o.customer_id === cust.id);
     }
   );
-
-  const total = Math.max(customerOrders.length, cust?.order_count || 1);
-  const completedOrders = customerOrders.filter(o => o.status === 'delivered');
-  const completed = completedOrders.length;
-  const pending = customerOrders.filter(o => ['confirmed', 'packed', 'dispatched'].includes(o.status)).length;
-  const cancelled = customerOrders.filter(o => o.status === 'cancelled').length;
-  const refunded = cust?.rto_count || (cust?.risk_flag ? 1 : 0);
-
-  const totalSpend = customerOrders
-    .filter(o => o.status !== 'cancelled')
-    .reduce((sum, o) => sum + o.total, 0);
-
-  const avgOrderValue = total > 0 ? Math.round(totalSpend / Math.max(1, customerOrders.filter(o => o.status !== 'cancelled').length)) : 0;
-
-  const historicalOutcomes = completed + cancelled + refunded;
-  const isNew = historicalOutcomes === 0;
-  const successRate = historicalOutcomes > 0 ? Math.round((completed / historicalOutcomes) * 100) : null;
-
-  const messengerCount = customerOrders.filter(o => o.channel === 'messenger').length;
-  const walkInCount = customerOrders.filter(o => o.channel === 'walk-in').length;
-  const preferredChannel = messengerCount >= walkInCount ? 'Messenger (Online)' : 'Walk-in Showroom';
-
-  const steadfastCount = customerOrders.filter(o => o.fulfillment_method === 'steadfast').length;
-  const inHouseCount = customerOrders.filter(o => o.fulfillment_method === 'in_house').length;
-  const pickupCount = customerOrders.filter(o => o.fulfillment_method === 'self_pickup').length;
-  const preferredFulfillment =
-    steadfastCount >= inHouseCount && steadfastCount >= pickupCount
-      ? 'Steadfast Courier COD'
-      : inHouseCount >= pickupCount
-      ? 'In-House Hand Delivery'
-      : 'Store Self-Pickup';
-
-  const currentRating = customerRatings[normalizedPhone] || (cust?.risk_flag ? 2 : successRate && successRate >= 80 ? 5 : 4);
+  const currentRating =
+    customerRatings[normalizedPhone] ||
+    (rfm.reliability_status === 'High Risk' ? 2 : rfm.success_rate !== null && rfm.success_rate >= 80 ? 5 : 4);
 
   return {
-    total,
-    completed,
-    pending,
-    cancelled,
-    refunded,
-    successRate,
-    isNew,
-    totalSpend,
-    avgOrderValue,
-    preferredChannel,
-    preferredFulfillment,
+    total: Math.max(rfm.total_orders, 1),
+    completed: rfm.delivered_orders,
+    pending: rfm.active_orders,
+    cancelled: rfm.cancelled_orders,
+    refunded: rfm.rto_orders,
+    successRate: rfm.success_rate,
+    isNew: rfm.reliability_status === 'Unrated',
+    totalSpend: rfm.total_spent,
+    avgOrderValue: rfm.avg_order_value,
+    preferredChannel: rfm.preferred_channel,
+    preferredFulfillment: rfm.preferred_fulfillment,
     currentRating,
-    isRisk: cust?.risk_flag || (cancelled + refunded >= 2 && (successRate ?? 0) < 50),
+    isRisk: rfm.reliability_status === 'High Risk',
+    rfm,
     rawCustomer: cust,
     allOrders: customerOrders,
   };

@@ -1751,7 +1751,12 @@ export class HRService {
       run.id,
       `Monthly Payroll Disbursement: ${params.payroll_month} (${run.slips.length} employees)`,
       journalLines,
-      params.actor_name
+      params.actor_name,
+      params.actor_id,
+      'payroll',
+      'payroll_run',
+      run.id,
+      'payroll_finalized'
     );
 
     run.status = 'finalized';
