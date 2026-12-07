@@ -676,4 +676,69 @@ describe('Mirage ERP — Order, Accounting, Multi-Courier & RFM Integration', ()
       expect(rfmRes.json.rfm.total_score).toBeLessThanOrEqual(100);
     }
   });
+
+  it('9. GET /api/orders supports server-side sorting, extended filters, and Owner-only financial_kpis summary', async () => {
+    const ownerRes = await apiReq(
+      baseUrl,
+      ownerSession.token,
+      'GET',
+      '/api/orders?page=1&page_size=25&sort_by=invoice&sort_dir=asc'
+    );
+    expect(ownerRes.status).toBe(200);
+    expect(ownerRes.json.financial_kpis).toBeTruthy();
+    expect(typeof ownerRes.json.financial_kpis.revenue).toBe('number');
+    expect(typeof ownerRes.json.financial_kpis.cogs).toBe('number');
+    expect(typeof ownerRes.json.financial_kpis.netProfit).toBe('number');
+
+    const seqs = (ownerRes.json.orders || []).map((o: Order) =>
+      Number(String(o.invoice_number || '').split('-').pop())
+    );
+    for (let i = 1; i < seqs.length; i++) {
+      if (Number.isFinite(seqs[i - 1]) && Number.isFinite(seqs[i])) {
+        expect(seqs[i]).toBeGreaterThanOrEqual(seqs[i - 1]);
+      }
+    }
+
+    const salesRes = await apiReq(
+      baseUrl,
+      salesSession.token,
+      'GET',
+      '/api/orders?page=1&page_size=10&sort_by=date&sort_dir=desc'
+    );
+    expect(salesRes.status).toBe(200);
+    expect('financial_kpis' in salesRes.json).toBe(false);
+
+    const showroomRes = await apiReq(
+      baseUrl,
+      ownerSession.token,
+      'GET',
+      '/api/orders?page=1&page_size=25&business_location=showroom'
+    );
+    expect(showroomRes.status).toBe(200);
+    for (const o of showroomRes.json.orders || []) {
+      expect(o.channel === 'walk-in' || o.fulfillment_method === 'n_a_walk_in').toBe(true);
+    }
+
+    const onlineRes = await apiReq(
+      baseUrl,
+      ownerSession.token,
+      'GET',
+      '/api/orders?page=1&page_size=25&business_location=online'
+    );
+    expect(onlineRes.status).toBe(200);
+    for (const o of onlineRes.json.orders || []) {
+      expect(o.channel === 'walk-in' || o.fulfillment_method === 'n_a_walk_in').toBe(false);
+    }
+
+    const rtoRes = await apiReq(
+      baseUrl,
+      ownerSession.token,
+      'GET',
+      '/api/orders?page=1&page_size=25&status=rto'
+    );
+    expect(rtoRes.status).toBe(200);
+    for (const o of rtoRes.json.orders || []) {
+      expect(['rto', 'returned']).toContain(o.status);
+    }
+  });
 });

@@ -1871,6 +1871,9 @@ export function createApp() {
 
   app.get('/api/orders', (req, res) => {
     const viewer = getAuthenticatedUser(req);
+    const canViewFinancials = Boolean(
+      viewer && hasEffectiveCapability(viewer, 'view_order_financials')
+    );
     const requestedPage = Number(req.query.page);
     const requestedPageSize = Number(req.query.page_size);
     const isPagedRequest = Number.isFinite(requestedPage) || Number.isFinite(requestedPageSize) || req.query.view === 'today' || req.query.view === 'pre_orders' || req.query.view === 'scheduled';
@@ -1883,14 +1886,21 @@ export function createApp() {
 
     const page = Math.max(1, Number.isFinite(requestedPage) ? Math.floor(requestedPage) : 1);
     const pageSize = Math.min(100000, Math.max(1, Number.isFinite(requestedPageSize) ? Math.floor(requestedPageSize) : 25));
-    const status = String(req.query.status || '').trim();
+    const status = String(req.query.status || '').trim().toLowerCase();
+    const orderStatusFilter = String(req.query.order_status || '').trim().toLowerCase();
     const channel = String(req.query.channel || '').trim();
+    const businessLocation = String(req.query.business_location || '').trim().toLowerCase();
+    const customerQuery = String(req.query.customer || '').trim().toLowerCase();
+    const createdByFilter = String(req.query.created_by || '').trim().toLowerCase();
+    const customerProfileFilter = String(req.query.customer_profile || '').trim().toLowerCase();
     const orderType = String(req.query.order_type || '').trim();
     const fulfillmentMethod = String(req.query.fulfillment_method || '').trim();
     const courierProvider = String(req.query.courier_provider || '').trim().toLowerCase();
     const paymentStatusFilter = String(req.query.payment_status || '').trim().toLowerCase().replace(/_/g, ' ');
     const paymentMethodFilter = String(req.query.payment_method || '').trim().toLowerCase();
     const search = String(req.query.search || '').trim().toLowerCase();
+    const sortByParam = String(req.query.sort_by || '').trim().toLowerCase();
+    const sortDirParam = String(req.query.sort_dir || '').trim().toLowerCase() === 'asc' ? 'asc' : 'desc';
     const todayView = req.query.view === 'today';
     const preOrdersView = req.query.view === 'pre_orders';
     const scheduledView = req.query.view === 'scheduled';
@@ -1911,6 +1921,16 @@ export function createApp() {
       returnsByOrderId.set(r.order_id, list);
     }
 
+    const bookingsByOrderId = new Map<string, any>();
+    for (const b of db.courierBookings.values()) {
+      bookingsByOrderId.set(b.order_id, b);
+    }
+
+    const customersById = customerProfileFilter
+      ? new Map(Array.from(db.customers.values()).map((c) => [c.id, c]))
+      : null;
+    const customersList = customerProfileFilter ? Array.from(db.customers.values()) : null;
+
     const baseFiltered = allOrders.filter(order => {
       if (channel) {
         const normalizedReq = normalizeOrderChannel(channel);
@@ -1918,6 +1938,35 @@ export function createApp() {
         if (normalizedReq === 'walk-in') {
           if (normalizedOrder !== 'walk-in' && order.fulfillment_method !== 'n_a_walk_in') return false;
         } else if (normalizedOrder !== normalizedReq) {
+          return false;
+        }
+      }
+      if (businessLocation) {
+        const isWalkIn = normalizeOrderChannel(order.channel) === 'walk-in' || order.fulfillment_method === 'n_a_walk_in';
+        if (businessLocation === 'showroom' || businessLocation === 'showroom / retail') {
+          if (!isWalkIn) return false;
+        } else if (businessLocation === 'wh_main' || businessLocation === 'main warehouse') {
+          if (order.fulfillment_warehouse_id !== 'wh_main') return false;
+        } else if (businessLocation === 'online') {
+          if (isWalkIn) return false;
+        }
+      }
+      if (customerQuery) {
+        const custMatchText = [order.customer_name, order.customer_phone, order.end_customer_name]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!custMatchText.includes(customerQuery)) return false;
+      }
+      if (createdByFilter) {
+        const matchesId = String(order.created_by || '').toLowerCase() === createdByFilter;
+        const matchesName = String(order.created_by_name || '').toLowerCase() === createdByFilter;
+        if (!matchesId && !matchesName) return false;
+      }
+      if (orderStatusFilter) {
+        if (orderStatusFilter === 'rto') {
+          if (order.status !== 'rto' && order.status !== 'returned') return false;
+        } else if (order.status !== orderStatusFilter) {
           return false;
         }
       }
@@ -1939,8 +1988,25 @@ export function createApp() {
       }
       if (paymentStatusFilter || paymentMethodFilter) {
         const paySummary = computeOrderPaymentSummary(order, returnsByOrderId.get(order.id) || []);
-        if (paymentStatusFilter && paySummary.paymentStatus.toLowerCase() !== paymentStatusFilter) return false;
+        if (paymentStatusFilter) {
+          const normalizedPayStatus = paymentStatusFilter === 'partial' ? 'partially paid' : paymentStatusFilter;
+          if (paySummary.paymentStatus.toLowerCase() !== normalizedPayStatus) return false;
+        }
         if (paymentMethodFilter && paySummary.paymentMethod.toLowerCase() !== paymentMethodFilter) return false;
+      }
+      if (customerProfileFilter && customersById && customersList) {
+        const phoneTail = String(order.customer_phone || '').replace(/\D/g, '').slice(-11);
+        const cust =
+          (order.customer_id && customersById.get(order.customer_id)) ||
+          (phoneTail ? customersList.find((c) => c.phone.replace(/\D/g, '').slice(-11) === phoneTail) : undefined) || {
+            id: order.customer_id,
+            name: order.customer_name,
+            phone: order.customer_phone,
+          };
+        const rfm = computeCustomerRfm(cust, allOrders);
+        const matchesRel = rfm.reliability_status.toLowerCase() === customerProfileFilter;
+        const matchesTier = rfm.relationship_tier.toLowerCase() === customerProfileFilter;
+        if (!matchesRel && !matchesTier) return false;
       }
 
       // Filter by view/timing
@@ -2004,6 +2070,7 @@ export function createApp() {
           order.merchant_id,
           order.parcel_id,
           order.end_customer_name,
+          order.created_by_name,
           ...order.items.flatMap(item => [item.product_name, item.sku]),
         ].filter(Boolean).join(' ').toLowerCase();
         if (!searchable.includes(search)) return false;
@@ -2011,11 +2078,55 @@ export function createApp() {
       return true;
     });
 
-    if (scheduledView) {
+    if (scheduledView && !sortByParam) {
       baseFiltered.sort((a, b) => (a.scheduled_date || '9999').localeCompare(b.scheduled_date || '9999'));
+    } else if (sortByParam) {
+      baseFiltered.sort((a, b) => {
+        let cmp = 0;
+        if (sortByParam === 'invoice') {
+          const seqA = Number(String(a.invoice_number || '').split('-').pop());
+          const seqB = Number(String(b.invoice_number || '').split('-').pop());
+          if (Number.isFinite(seqA) && Number.isFinite(seqB)) {
+            cmp = seqA - seqB;
+          } else {
+            cmp = String(a.invoice_number || '').localeCompare(String(b.invoice_number || ''));
+          }
+        } else if (sortByParam === 'paid') {
+          const pa = computeOrderPaymentSummary(a, returnsByOrderId.get(a.id) || []).received;
+          const pb = computeOrderPaymentSummary(b, returnsByOrderId.get(b.id) || []).received;
+          cmp = pa - pb;
+        } else if (sortByParam === 'cod') {
+          const ba = bookingsByOrderId.get(a.id);
+          const bb = bookingsByOrderId.get(b.id);
+          const isCourierA =
+            a.order_type === 'merchant_fulfillment' ||
+            a.fulfillment_method === 'steadfast' ||
+            Boolean(a.courier_booked || ba) ||
+            Boolean(a.courier_provider && ['steadfast', 'pathao', 'carrybee'].includes(a.courier_provider));
+          const isCourierB =
+            b.order_type === 'merchant_fulfillment' ||
+            b.fulfillment_method === 'steadfast' ||
+            Boolean(b.courier_booked || bb) ||
+            Boolean(b.courier_provider && ['steadfast', 'pathao', 'carrybee'].includes(b.courier_provider));
+          const codA = isCourierA && a.status !== 'cancelled'
+            ? Number(a.courier_cod_amount ?? ba?.cod_amount ?? computeOrderPaymentSummary(a, returnsByOrderId.get(a.id) || []).dueAmount)
+            : 0;
+          const codB = isCourierB && b.status !== 'cancelled'
+            ? Number(b.courier_cod_amount ?? bb?.cod_amount ?? computeOrderPaymentSummary(b, returnsByOrderId.get(b.id) || []).dueAmount)
+            : 0;
+          cmp = codA - codB;
+        } else {
+          cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+        }
+        return sortDirParam === 'asc' ? cmp : -cmp;
+      });
     }
 
-    const filtered = baseFiltered.filter(order => !status || order.status === status);
+    const filtered = baseFiltered.filter(order => {
+      if (!status) return true;
+      if (status === 'rto') return order.status === 'rto' || order.status === 'returned';
+      return order.status === status;
+    });
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -2027,7 +2138,46 @@ export function createApp() {
       counts[order.status] = (counts[order.status] || 0) + 1;
       return counts;
     }, {});
-    res.json({ orders, total, page: safePage, page_size: pageSize, total_pages: totalPages, status_counts: statusCounts });
+
+    let financialKpis: {
+      revenue: number;
+      cogs: number;
+      courierActual: number;
+      pendingCourierCount: number;
+      adjustments: number;
+      netProfit: number;
+    } | undefined;
+
+    if (canViewFinancials) {
+      financialKpis = filtered.reduce(
+        (acc, order) => {
+          const booking = bookingsByOrderId.get(order.id);
+          const settlementBatch = booking?.settlement_batch_id
+            ? db.settlementBatches.get(booking.settlement_batch_id)
+            : undefined;
+          const orderReturns = returnsByOrderId.get(order.id) || [];
+          const m = computeOrderFinancialMetrics(order, booking, orderReturns, settlementBatch);
+          acc.revenue += m.product_sales + m.delivery_income + m.service_income;
+          acc.cogs += m.product_cost_cogs;
+          acc.courierActual += m.courier_fee_confirmed && m.actual_courier_charge !== null ? m.actual_courier_charge : 0;
+          acc.pendingCourierCount += m.courier_fee_confirmed ? 0 : 1;
+          acc.adjustments += m.adjustments_net;
+          acc.netProfit += m.net_contribution_profit;
+          return acc;
+        },
+        { revenue: 0, cogs: 0, courierActual: 0, pendingCourierCount: 0, adjustments: 0, netProfit: 0 }
+      );
+    }
+
+    res.json({
+      orders,
+      total,
+      page: safePage,
+      page_size: pageSize,
+      total_pages: totalPages,
+      status_counts: statusCounts,
+      ...(financialKpis ? { financial_kpis: financialKpis } : {}),
+    });
   });
 
   // 5c. Messenger / New Order Drafts (must precede /api/orders/:id)
@@ -3413,6 +3563,26 @@ export function createApp() {
     res.json(cust);
   });
 
+  app.post('/api/customers', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const created = db.createCustomer({
+        name: String(req.body?.name || ''),
+        phone: String(req.body?.phone || ''),
+        address: req.body?.address ? String(req.body.address) : undefined,
+        city: req.body?.city ? String(req.body.city) : undefined,
+        customer_type: req.body?.customer_type === 'wholesale' ? 'wholesale' : 'retail',
+        business_name: req.body?.business_name ? String(req.body.business_name) : undefined,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('customer_created', created);
+      res.status(201).json(created);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.get('/api/customers/:id/rfm', (req, res) => {
     const viewer = getAuthenticatedUser(req);
     const cust = db.customers.get(req.params.id);
@@ -4176,6 +4346,105 @@ export function createApp() {
       res.json(statement);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Finance -> Receive / Pay Money APIs
+  app.get('/api/finance/receive-pay/summary', (req, res) => {
+    try {
+      res.json(db.getReceivePaySummary());
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/finance/receive-pay/party/:partyType/:partyId', (req, res) => {
+    try {
+      const { partyType, partyId } = req.params;
+      const from = req.query.from ? String(req.query.from).trim() : undefined;
+      const to = req.query.to ? String(req.query.to).trim() : undefined;
+      if (partyType === 'customer') {
+        return res.json(db.getCustomerDirectLedger(partyId, from, to));
+      }
+      if (partyType === 'supplier') {
+        return res.json(db.getSupplierLedger(partyId, from, to));
+      }
+      return res.status(400).json({ error: 'partyType must be customer or supplier' });
+    } catch (err: any) {
+      const status = /not found/i.test(err.message) ? 404 : 400;
+      res.status(status).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/finance/receive-pay/:id', (req, res) => {
+    const rec = db.partyPayments.get(req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Payment voucher not found' });
+    res.json(rec);
+  });
+
+  app.post('/api/finance/receive-pay', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const created = db.recordPartyPayment({
+        party_type: req.body?.party_type,
+        party_id: String(req.body?.party_id || ''),
+        action_type: req.body?.action_type,
+        amount: Number(req.body?.amount),
+        payment_date: req.body?.payment_date,
+        payment_method: req.body?.payment_method,
+        payment_account_id: req.body?.payment_account_id,
+        transaction_ref: req.body?.transaction_ref,
+        note: req.body?.note,
+        idempotency_key: req.body?.idempotency_key,
+        allocations: Array.isArray(req.body?.allocations) ? req.body.allocations : undefined,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('party_payment_recorded', created);
+      res.status(201).json(created);
+    } catch (err: any) {
+      const status = /Duplicate/i.test(err.message) ? 409 : /not found/i.test(err.message) ? 404 : 400;
+      res.status(status).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/finance/receive-pay/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const updated = db.updatePartyPayment(req.params.id, {
+        amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
+        payment_date: req.body?.payment_date,
+        payment_method: req.body?.payment_method,
+        payment_account_id: req.body?.payment_account_id,
+        transaction_ref: req.body?.transaction_ref,
+        note: req.body?.note,
+        allocations: Array.isArray(req.body?.allocations) ? req.body.allocations : undefined,
+        edit_reason: req.body?.edit_reason,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('party_payment_updated', updated);
+      res.json(updated);
+    } catch (err: any) {
+      const status = /Duplicate/i.test(err.message) ? 409 : /not found/i.test(err.message) ? 404 : 400;
+      res.status(status).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/finance/receive-pay/:id/reverse', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const reversed = db.reversePartyPayment(
+        req.params.id,
+        String(req.body?.reason || ''),
+        actor.id,
+        actor.name
+      );
+      broadcastEvent('party_payment_reversed', reversed);
+      res.json(reversed);
+    } catch (err: any) {
+      const status = /not found/i.test(err.message) ? 404 : 400;
+      res.status(status).json({ error: err.message });
     }
   });
 

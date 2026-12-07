@@ -153,6 +153,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
 
   // Customers & Outlet Membership (Mirage Scent Club)
   'GET /api/customers': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'List customers' },
+  'POST /api/customers': { kind: 'any', capabilities: ['manage_customers', 'create_edit_orders', 'manage_accounts', 'manage_accounting'], description: 'Create customer record' },
   'GET /api/customers/:id': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'Read customer profile' },
   'GET /api/customers/:id/rfm': { kind: 'any', capabilities: ['view_customers', 'view_sales_orders', 'view_crm'], description: 'Read deterministic Customer RFM & reliability breakdown' },
   'PUT /api/customers/:id/type': { kind: 'any', capabilities: ['manage_customers'], description: 'Update customer retail/wholesale type' },
@@ -226,6 +227,14 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/accounting/tax/deposit': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting'], description: 'Record VAT/Tax treasury deposit' },
   'GET /api/accounting/cash-register': { kind: 'any', capabilities: ['view_accounts', 'manage_cashier_closing', 'manage_accounts'], description: 'Read cash register logs' },
   'POST /api/accounting/cash-register/reconcile': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting'], description: 'Reconcile daily cash register' },
+
+  // Finance -> Receive / Pay Money
+  'GET /api/finance/receive-pay/summary': { kind: 'any', capabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'], description: 'Read Receive / Pay Money summary across customers and suppliers' },
+  'GET /api/finance/receive-pay/party/:partyType/:partyId': { kind: 'any', capabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'], description: 'Read customer or supplier ledger statement and unpaid invoices' },
+  'GET /api/finance/receive-pay/:id': { kind: 'any', capabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'], description: 'Read single Receive / Pay Money voucher' },
+  'POST /api/finance/receive-pay': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting', 'record_order_payment'], description: 'Record Receive / Pay Money voucher, advance apply, or refund' },
+  'PUT /api/finance/receive-pay/:id': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting'], description: 'Edit Receive / Pay Money voucher' },
+  'POST /api/finance/receive-pay/:id/reverse': { kind: 'any', capabilities: ['manage_accounts', 'manage_accounting'], description: 'Reverse Receive / Pay Money voucher and restore balances' },
 
   // Cashier Daily Closings
   'GET /api/cashier-closings': { kind: 'any', capabilities: ['manage_cashier_closing', 'view_accounts', 'manage_accounting'], description: 'List cashier closings' },

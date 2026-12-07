@@ -142,6 +142,17 @@ import {
   CourierPricingAgreement,
   CourierProviderDescriptor,
   OrderFinancialAdjustment,
+  PartyRoleType,
+  PartyPaymentActionType,
+  PartyPaymentMethod,
+  PartyTransactionKind,
+  PartyPaymentAllocation,
+  PartyPaymentRecord,
+  PartyUnpaidInvoice,
+  PartyLedgerRow,
+  PartyStatementResponse,
+  PartySummaryRow,
+  ReceivePaySummaryResponse,
 } from '../src/types';
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSettings = {
@@ -433,6 +444,8 @@ export class MirageDB {
   public courierPricingAgreements: Map<string, CourierPricingAgreement> = new Map();
   public orderFinancialAdjustments: Map<string, OrderFinancialAdjustment> = new Map();
   private nextFinancialAdjSeq = 1001;
+  public partyPayments: Map<string, PartyPaymentRecord> = new Map();
+  private nextPartyVoucherSeq = 1001;
 
   public journalEntries: JournalEntry[] = [];
   public journalIdempotencyKeys: Map<string, string> = new Map();
@@ -570,6 +583,7 @@ export class MirageDB {
         settlementBatches: Array.from(this.settlementBatches.entries()),
         courierPricingAgreements: Array.from(this.courierPricingAgreements.entries()),
         orderFinancialAdjustments: Array.from(this.orderFinancialAdjustments.entries()),
+        partyPayments: Array.from(this.partyPayments.entries()),
         journalIdempotencyKeys: Array.from(this.journalIdempotencyKeys.entries()),
         users: Array.from(this.users.entries()),
         sessions: Array.from(this.sessions.entries()),
@@ -619,6 +633,7 @@ export class MirageDB {
         nextStockCheckSeq: this.nextStockCheckSeq,
         nextMemberSeq: this.nextMemberSeq,
         nextMemberTxSeq: this.nextMemberTxSeq,
+        nextPartyVoucherSeq: this.nextPartyVoucherSeq,
       },
     };
   }
@@ -690,6 +705,15 @@ export class MirageDB {
         balance: 0,
       });
     }
+    if (!this.accounts.has('acc_supp_adv')) {
+      this.accounts.set('acc_supp_adv', {
+        id: 'acc_supp_adv',
+        code: '1120',
+        name: 'Supplier Advances & Prepayments',
+        type: 'asset',
+        balance: 0,
+      });
+    }
     if (!this.accounts.has('acc_gain_loss_adj')) {
       this.accounts.set('acc_gain_loss_adj', {
         id: 'acc_gain_loss_adj',
@@ -710,6 +734,7 @@ export class MirageDB {
       this.seedDefaultCourierPricingAgreements();
     }
     restoreMap(this.orderFinancialAdjustments, m.orderFinancialAdjustments);
+    restoreMap(this.partyPayments, m.partyPayments);
     restoreMap(this.journalIdempotencyKeys, m.journalIdempotencyKeys);
     restoreMap(this.users, m.users);
     restoreMap(this.sessions, m.sessions);
@@ -779,6 +804,7 @@ export class MirageDB {
     this.nextStockCheckSeq = numOr(c.nextStockCheckSeq, this.nextStockCheckSeq);
     this.nextMemberSeq = numOr(c.nextMemberSeq, this.nextMemberSeq);
     this.nextMemberTxSeq = numOr(c.nextMemberTxSeq, this.nextMemberTxSeq);
+    this.nextPartyVoucherSeq = numOr(c.nextPartyVoucherSeq, this.nextPartyVoucherSeq);
 
     // Ensure invoice number counter never collides with existing orders
     let maxInvoiceSeq = 0;
@@ -6900,6 +6926,9 @@ export class MirageDB {
       currency,
       default_exchange_rate: rate,
       balance_payable: balance,
+      advance_balance: 0,
+      opening_balance_payable: balance,
+      opening_payable_paid_bdt: 0,
       payment_terms: params.payment_terms || 'Net 30',
       tax_id_or_trade_license: params.tax_id_or_trade_license,
       notes: params.notes,
@@ -7325,24 +7354,50 @@ export class MirageDB {
     po.status = allFullyReceived ? 'received' : 'partially_received';
     po.updated_at = new Date().toISOString();
 
-    // Post Double-Entry Journal for Received Goods (Dr Inventory, Cr Supplier Payables)
+    // Calculate previously received value before this batch to clear any prior PO prepayments (acc_supp_adv 1120)
+    const receivedValueAfterBatch = po.items.reduce(
+      (sum, item) => sum + item.quantity_received * item.total_landed_unit_cost_bdt,
+      0
+    );
+    const receivedValueBeforeBatch = Math.max(0, receivedValueAfterBatch - totalReceivedBdt);
+    const unappliedPrepaidBefore = Math.max(0, (po.amount_paid_bdt || 0) - receivedValueBeforeBatch);
+    const prepaidClearedNow = Math.round(Math.min(totalReceivedBdt, unappliedPrepaidBefore) * 100) / 100;
+    const unpaidReceivedNow = Math.round(Math.max(0, totalReceivedBdt - prepaidClearedNow) * 100) / 100;
+
+    // Post Double-Entry Journal for Received Goods (Dr Inventory, Cr Supplier Advances & Supplier Payables)
+    const poRecvLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [
+      { account_id: 'acc_inventory', debit: totalReceivedBdt, credit: 0, line_desc: `Stock addition from PO ${po.po_number}` },
+    ];
+    if (prepaidClearedNow > 0.01) {
+      poRecvLines.push({
+        account_id: 'acc_supp_adv',
+        debit: 0,
+        credit: prepaidClearedNow,
+        line_desc: `Applied supplier prepayment on PO ${po.po_number}`,
+      });
+    }
+    if (unpaidReceivedNow > 0.01) {
+      poRecvLines.push({
+        account_id: 'acc_supp_pay',
+        debit: 0,
+        credit: unpaidReceivedNow,
+        line_desc: `Accounts payable for ${po.supplier_name}`,
+      });
+    }
     this.postJournal(
       new Date().toISOString().slice(0, 10),
       'po_receiving',
       po.id,
       `PO Shipment Received: ${po.po_number} (${po.supplier_name}) - ${totalItemsReceivedThisBatch} bottles`,
-      [
-        { account_id: 'acc_inventory', debit: totalReceivedBdt, credit: 0, line_desc: `Stock addition from PO ${po.po_number}` },
-        { account_id: 'acc_supp_pay', debit: 0, credit: totalReceivedBdt, line_desc: `Accounts payable for ${po.supplier_name}` },
-      ],
+      poRecvLines,
       params.actor_name,
       undefined,
       'general_journal'
     );
 
-    // Supplier payable follows on the supplier record (not an account balance)
+    // Supplier payable follows on the supplier record (net of any pre-applied PO advance)
     if (supp) {
-      supp.balance_payable = (supp.balance_payable || 0) + totalReceivedBdt;
+      supp.balance_payable = Math.round(((supp.balance_payable || 0) + unpaidReceivedNow) * 100) / 100;
       supp.updated_at = new Date().toISOString();
     }
 
@@ -12731,6 +12786,7 @@ export class MirageDB {
       { id: 'acc_nagad', code: '1040', name: 'Nagad Merchant Wallet', type: 'asset', balance: 31000 },
       { id: 'acc_courier_rec', code: '1100', name: 'Courier Receivable (Steadfast Clearing)', type: 'asset', balance: 145000 },
       { id: 'acc_cust_rec', code: '1110', name: 'Customer Accounts Receivable', type: 'asset', balance: 0 },
+      { id: 'acc_supp_adv', code: '1120', name: 'Supplier Advances & Prepayments', type: 'asset', balance: 0 },
       { id: 'acc_inventory', code: '1200', name: 'Perfume Stock Inventory', type: 'asset', balance: 1250000 },
       { id: 'acc_supp_pay', code: '2010', name: 'Dubai Supplier Payables', type: 'liability', balance: 420000 },
       { id: 'acc_cust_adv', code: '2020', name: 'Customer Advances & Unearned Revenue', type: 'liability', balance: 0 },
@@ -15789,6 +15845,1867 @@ export class MirageDB {
     );
     this.persistToDisk();
     return { deleted: true, id: draftId };
+  }
+
+  // ==========================================================================
+  // RECEIVE / PAY MONEY MODULE (Direct Customer Receipts, Supplier Payments,
+  // Advance Balances, Manual/Oldest-First Allocation, Edit & Reversal)
+  // ==========================================================================
+
+  private roundMoney(value: number): number {
+    return Math.round((Number(value) || 0) * 100) / 100;
+  }
+
+  public allocatePartyVoucherNumber(actionType: PartyPaymentActionType): string {
+    const seq = this.nextPartyVoucherSeq++;
+    const prefix =
+      actionType === 'receive'
+        ? 'RCV'
+        : actionType === 'pay'
+        ? 'PAY'
+        : actionType === 'advance_apply'
+        ? 'ADV'
+        : 'RFD';
+    return `${prefix}-2026-${String(seq).padStart(4, '0')}`;
+  }
+
+  public createCustomer(params: {
+    name: string;
+    phone: string;
+    address?: string;
+    city?: string;
+    customer_type?: 'retail' | 'wholesale';
+    business_name?: string;
+    actor_id: string;
+    actor_name: string;
+  }): Customer {
+    const cleanName = String(params.name || '').trim();
+    if (!cleanName) {
+      throw new Error('Customer name is required');
+    }
+    const normPhone = normalizeBdPhone(String(params.phone || '').trim());
+    if (!normPhone || !isValidBdPhone(normPhone)) {
+      throw new Error('Valid 11-digit Bangladesh mobile number (e.g. 017XXXXXXXX) is required');
+    }
+
+    for (const existing of this.customers.values()) {
+      if (existing.is_anonymous || existing.id === ANON_WALKIN_CUSTOMER_ID) continue;
+      if (normalizeBdPhone(existing.phone || '') === normPhone) {
+        throw new Error(`A customer with mobile ${normPhone} already exists (${existing.name})`);
+      }
+    }
+
+    const id = `CUST-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const nowIso = new Date().toISOString();
+    const cleanAddress = String(params.address || '').trim();
+    const customer: Customer = {
+      id,
+      name: cleanName,
+      phone: normPhone,
+      customer_type: params.customer_type || 'retail',
+      business_name: params.business_name?.trim() || undefined,
+      city: params.city?.trim() || undefined,
+      order_count: 0,
+      total_spent: 0,
+      risk_flag: false,
+      rto_count: 0,
+      cancelled_count: 0,
+      completed_count: 0,
+      advance_balance: 0,
+      addresses: cleanAddress
+        ? [
+            {
+              id: `ADDR-${Date.now()}-1`,
+              customer_id: id,
+              address_text: cleanAddress,
+              is_default: true,
+            },
+          ]
+        : [],
+      created_at: nowIso,
+    };
+
+    this.customers.set(customer.id, customer);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'customer_created',
+      'customer',
+      customer.id,
+      `Created customer "${customer.name}" (${customer.phone})`
+    );
+    this.persistToDisk();
+    return customer;
+  }
+
+  private resolvePartyPaymentAccount(
+    paymentAccountId?: string,
+    method?: PartyPaymentMethod
+  ): {
+    chartAccount: Account;
+    paymentAccountId: string;
+    paymentAccountName: string;
+  } {
+    const rawId = String(paymentAccountId || '').trim();
+    let pmtAcc: PaymentAccount | undefined;
+    if (rawId) {
+      pmtAcc =
+        this.paymentAccounts.get(rawId) ||
+        Array.from(this.paymentAccounts.values()).find(
+          (p) => p.linked_chart_account_id === rawId && p.is_active
+        );
+    }
+
+    let chartAcc: Account | undefined;
+    if (pmtAcc) {
+      chartAcc = this.accounts.get(pmtAcc.linked_chart_account_id);
+    }
+    if (!chartAcc && rawId) {
+      chartAcc = this.resolveChartAccount(rawId);
+    }
+    if (!chartAcc) {
+      const fallbackId =
+        method === 'bkash'
+          ? 'acc_bkash'
+          : method === 'nagad'
+          ? 'acc_nagad'
+          : method === 'bank' || method === 'card'
+          ? 'acc_bank'
+          : 'acc_cash';
+      chartAcc = this.resolveChartAccount(fallbackId) || this.accounts.get('acc_cash')!;
+      if (!pmtAcc) {
+        pmtAcc = Array.from(this.paymentAccounts.values()).find(
+          (p) => p.linked_chart_account_id === chartAcc!.id
+        );
+      }
+    }
+    if (!chartAcc) {
+      throw new Error('Valid receiving/paying account not found');
+    }
+
+    return {
+      chartAccount: chartAcc,
+      paymentAccountId: pmtAcc?.id || chartAcc.id,
+      paymentAccountName: pmtAcc?.account_name || chartAcc.name,
+    };
+  }
+
+  private formatMethodLabel(method?: string): string {
+    switch (String(method || '').toLowerCase()) {
+      case 'cash':
+        return 'Cash';
+      case 'bkash':
+        return 'bKash';
+      case 'nagad':
+        return 'Nagad';
+      case 'bank':
+      case 'bank_transfer':
+        return 'Bank';
+      case 'card':
+        return 'Card';
+      case 'advance':
+        return 'Advance';
+      default:
+        return method ? String(method) : 'Cash';
+    }
+  }
+
+  private getCustomerOrdersPartition(customer: Customer): {
+    directOrders: Order[];
+    courierCodCount: number;
+    courierCodTotal: number;
+  } {
+    const normCustPhone = normalizeBdPhone(customer.phone || '');
+    const directOrders: Order[] = [];
+    let courierCodCount = 0;
+    let courierCodTotal = 0;
+
+    for (const order of this.orders.values()) {
+      if (order.status === 'cancelled') continue;
+      const orderPhone = normalizeBdPhone(order.customer_phone || '');
+      const matchesCustomer =
+        order.customer_id === customer.id ||
+        Boolean(normCustPhone && orderPhone && orderPhone === normCustPhone);
+      if (!matchesCustomer) continue;
+
+      if (order.fulfillment_method === 'steadfast') {
+        courierCodCount += 1;
+        courierCodTotal = this.roundMoney(courierCodTotal + Number(order.total || 0));
+        continue;
+      }
+      directOrders.push(order);
+    }
+
+    directOrders.sort((a, b) => {
+      const da = (a.transaction_date || a.created_at || '').slice(0, 10);
+      const dbStr = (b.transaction_date || b.created_at || '').slice(0, 10);
+      if (da !== dbStr) return da.localeCompare(dbStr);
+      return (a.created_at || '').localeCompare(b.created_at || '');
+    });
+
+    return { directOrders, courierCodCount, courierCodTotal };
+  }
+
+  private getOrderDirectPaidAndDue(order: Order): { paid: number; due: number } {
+    const paid = this.roundMoney(
+      (order.payments || [])
+        .filter((p) => p.status === 'completed' && p.method !== 'cod_pending')
+        .reduce((sum, p) => sum + Number(p.amount || 0), 0)
+    );
+    const total = this.roundMoney(Number(order.total || 0));
+    const due = Math.max(0, this.roundMoney(total - paid));
+    return { paid, due };
+  }
+
+  public getCustomerDirectUnpaidInvoices(customerId: string): PartyUnpaidInvoice[] {
+    const cust = this.customers.get(customerId);
+    if (!cust || cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) {
+      throw new Error('Customer not found');
+    }
+    const { directOrders } = this.getCustomerOrdersPartition(cust);
+    const unpaid: PartyUnpaidInvoice[] = [];
+
+    for (const o of directOrders) {
+      const { paid, due } = this.getOrderDirectPaidAndDue(o);
+      if (due > 0.005) {
+        unpaid.push({
+          invoice_id: o.id,
+          invoice_number: o.invoice_number,
+          invoice_date: (o.transaction_date || o.created_at || '').slice(0, 10),
+          total: this.roundMoney(Number(o.total || 0)),
+          paid,
+          due,
+          source: 'order',
+          status_label: o.status,
+        });
+      }
+    }
+    return unpaid;
+  }
+
+  private getLinkedOrderPaymentIdsForCustomer(customerId: string): Set<string> {
+    const linked = new Set<string>();
+    for (const rec of this.partyPayments.values()) {
+      if (rec.party_type !== 'customer' || rec.party_id !== customerId) continue;
+      for (const link of rec.linked_order_payment_ids || []) {
+        if (link.payment_id) linked.add(link.payment_id);
+      }
+    }
+    return linked;
+  }
+
+  private getLinkedLegacySupplierPayments(supplierId: string): Set<string> {
+    const linked = new Set<string>();
+    for (const rec of this.partyPayments.values()) {
+      if (rec.party_type !== 'supplier' || rec.party_id !== supplierId) continue;
+      linked.add(rec.id);
+    }
+    return linked;
+  }
+
+  private getSupplierOpeningTotals(supp: Supplier): {
+    openingTotal: number;
+    openingPaid: number;
+    openingRemaining: number;
+  } {
+    if (supp.opening_balance_payable !== undefined) {
+      const openingTotal = Math.max(0, this.roundMoney(supp.opening_balance_payable));
+      const openingPaid = Math.max(0, Math.min(openingTotal, this.roundMoney(supp.opening_payable_paid_bdt || 0)));
+      const openingRemaining = Math.max(0, this.roundMoney(openingTotal - openingPaid));
+      return { openingTotal, openingPaid, openingRemaining };
+    }
+
+    // Legacy / seeded suppliers without explicit opening_balance_payable
+    const activePos = Array.from(this.purchaseOrders.values()).filter(
+      (po) => po.supplier_id === supp.id && ['ordered', 'partially_received', 'received'].includes(po.status)
+    );
+    const receivedPoUnpaid = activePos
+      .filter((po) => po.status === 'partially_received' || po.status === 'received')
+      .reduce((sum, po) => sum + Math.max(0, this.roundMoney(po.total_amount_bdt - (po.amount_paid_bdt || 0))), 0);
+
+    const legacyPaymentsSum = Array.from(this.supplierPayments.values())
+      .filter((p) => p.supplier_id === supp.id)
+      .reduce((sum, p) => sum + Number(p.amount_bdt || 0), 0);
+
+    const creditReturnsSum = Array.from(this.purchaseReturns.values())
+      .filter((r) => r.supplier_id === supp.id && r.settlement_type === 'credit_note')
+      .reduce((sum, r) => sum + Number(r.total_amount_bdt || 0), 0);
+
+    const partyOpeningPaid = Math.max(0, this.roundMoney(supp.opening_payable_paid_bdt || 0));
+    const openingTotal = Math.max(
+      0,
+      this.roundMoney((supp.balance_payable || 0) + legacyPaymentsSum + creditReturnsSum + partyOpeningPaid - receivedPoUnpaid)
+    );
+    const openingPaid = Math.min(openingTotal, this.roundMoney(partyOpeningPaid + legacyPaymentsSum));
+    const openingRemaining = Math.max(0, this.roundMoney(openingTotal - openingPaid));
+    return { openingTotal, openingPaid, openingRemaining };
+  }
+
+  public getSupplierUnpaidInvoices(supplierId: string): PartyUnpaidInvoice[] {
+    const supp = this.suppliers.get(supplierId);
+    if (!supp) throw new Error('Supplier not found');
+
+    const unpaid: PartyUnpaidInvoice[] = [];
+    const { openingTotal, openingPaid, openingRemaining } = this.getSupplierOpeningTotals(supp);
+    if (openingRemaining > 0.005) {
+      unpaid.push({
+        invoice_id: 'OPENING_BALANCE',
+        invoice_number: 'OPEN-BAL',
+        invoice_date: (supp.created_at || new Date().toISOString()).slice(0, 10),
+        total: openingTotal,
+        paid: openingPaid,
+        due: openingRemaining,
+        source: 'opening_balance',
+        status_label: 'Opening Payable',
+      });
+    }
+
+    const pos = Array.from(this.purchaseOrders.values())
+      .filter((po) => po.supplier_id === supp.id && ['ordered', 'partially_received', 'received'].includes(po.status))
+      .sort((a, b) => {
+        const da = (a.order_date || a.created_at || '').slice(0, 10);
+        const dbStr = (b.order_date || b.created_at || '').slice(0, 10);
+        if (da !== dbStr) return da.localeCompare(dbStr);
+        return (a.created_at || '').localeCompare(b.created_at || '');
+      });
+
+    for (const po of pos) {
+      const paid = this.roundMoney(po.amount_paid_bdt || 0);
+      const total = this.roundMoney(po.total_amount_bdt || 0);
+      const due = Math.max(0, this.roundMoney(total - paid));
+      if (due > 0.005) {
+        unpaid.push({
+          invoice_id: po.id,
+          invoice_number: po.po_number,
+          invoice_date: (po.order_date || po.created_at || '').slice(0, 10),
+          total,
+          paid,
+          due,
+          source: 'purchase_order',
+          status_label: po.status,
+        });
+      }
+    }
+
+    return unpaid;
+  }
+
+  public getCustomerDirectLedger(customerId: string, fromDate?: string, toDate?: string): PartyStatementResponse {
+    const cust = this.customers.get(customerId);
+    if (!cust || cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) {
+      throw new Error('Customer not found');
+    }
+
+    const { directOrders, courierCodCount, courierCodTotal } = this.getCustomerOrdersPartition(cust);
+    const unpaidInvoices = this.getCustomerDirectUnpaidInvoices(customerId);
+    const linkedPaymentIds = this.getLinkedOrderPaymentIdsForCustomer(customerId);
+    const directOrderIds = new Set(directOrders.map((o) => o.id));
+    const normCustPhone = normalizeBdPhone(cust.phone || '');
+
+    interface RawEvent extends PartyLedgerRow {
+      balanceDelta: number;
+    }
+    const rawEvents: RawEvent[] = [];
+
+    let totalSales = 0;
+    let totalPaidOrReturned = 0;
+
+    // 1. Direct Sales Orders
+    for (const order of directOrders) {
+      const orderDate = (order.transaction_date || order.created_at || '').slice(0, 10);
+      const total = this.roundMoney(Number(order.total || 0));
+      totalSales = this.roundMoney(totalSales + total);
+      const itemCount = (order.items || []).reduce((s, it) => s + Number(it.quantity || 0), 0);
+      const channelDesc =
+        order.fulfillment_method === 'n_a_walk_in'
+          ? 'Walk-in POS'
+          : order.fulfillment_method === 'self_pickup'
+          ? 'Self-Pickup'
+          : order.fulfillment_method === 'instant_delivery'
+          ? 'Instant Delivery'
+          : 'In-House Delivery';
+
+      rawEvents.push({
+        id: `sale_${order.id}`,
+        date: orderDate,
+        created_at: order.created_at,
+        tx_kind: 'sale',
+        type_label: 'Sale',
+        reference: order.invoice_number,
+        details: `${itemCount} bottle(s) · ${channelDesc}`,
+        bill: total,
+        paid: null,
+        balance: 0,
+        balanceDelta: total,
+        status: 'completed',
+        order_id: order.id,
+        created_by_name: order.created_by_name,
+        can_view_detail: true,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+
+      // 2. Direct payments attached directly on Order (Walk-in POS / direct collection), excluding ones created by PartyPaymentRecord
+      for (const pmt of order.payments || []) {
+        if (pmt.status !== 'completed' || pmt.method === 'cod_pending') continue;
+        if (linkedPaymentIds.has(pmt.id)) continue;
+        const amt = this.roundMoney(Number(pmt.amount || 0));
+        if (amt <= 0) continue;
+        totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + amt);
+        const acc = this.resolvePartyPaymentAccount(pmt.payment_account_id, pmt.method as PartyPaymentMethod);
+        const pDate = (pmt.payment_date || pmt.created_at || orderDate).slice(0, 10);
+        rawEvents.push({
+          id: `ordpay_${pmt.id}`,
+          date: pDate,
+          created_at: pmt.created_at || order.created_at,
+          tx_kind: 'payment_received',
+          type_label: 'Payment received',
+          reference: order.invoice_number,
+          details: `${this.formatMethodLabel(pmt.method)} · ${acc.paymentAccountName}${pmt.transaction_ref ? ` (Ref: ${pmt.transaction_ref})` : ''}`,
+          bill: null,
+          paid: amt,
+          balance: 0,
+          balanceDelta: -amt,
+          status: 'completed',
+          order_id: order.id,
+          payment_method: this.formatMethodLabel(pmt.method),
+          payment_account_id: acc.paymentAccountId,
+          payment_account_name: acc.paymentAccountName,
+          transaction_ref: pmt.transaction_ref,
+          note: pmt.notes,
+          created_by_name: pmt.received_by,
+          can_view_detail: true,
+          can_print_voucher: false,
+          can_edit_reverse: false,
+        });
+      }
+    }
+
+    // 3. Direct Customer Returns (Sales Return distinct from Customer Refund)
+    for (const ret of this.customerReturns.values()) {
+      if (ret.return_type === 'courier_rto') continue;
+      const ord = this.orders.get(ret.order_id);
+      if (ord && ord.fulfillment_method === 'steadfast') continue;
+      const matches =
+        ret.customer_id === cust.id ||
+        directOrderIds.has(ret.order_id) ||
+        Boolean(normCustPhone && normalizeBdPhone(ret.customer_phone || '') === normCustPhone);
+      if (!matches) continue;
+
+      const returnVal = this.roundMoney(
+        ret.refund_amount > 0
+          ? ret.refund_amount
+          : (ret.items || []).reduce((s, i) => s + Number(i.unit_price || 0) * Number(i.quantity || 0), 0)
+      );
+      if (returnVal <= 0) continue;
+
+      const retDate = (ret.inspected_at || ret.created_at || '').slice(0, 10);
+      totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + returnVal);
+      rawEvents.push({
+        id: `salesret_${ret.id}`,
+        date: retDate,
+        created_at: ret.created_at,
+        tx_kind: 'sales_return',
+        type_label: 'Sales return',
+        reference: ret.return_number,
+        details: `${ret.total_items_count} item(s) returned (${ret.invoice_number})`,
+        bill: null,
+        paid: returnVal,
+        balance: 0,
+        balanceDelta: -returnVal,
+        status: 'completed',
+        order_id: ret.order_id,
+        return_id: ret.id,
+        created_by_name: ret.inspected_by_name,
+        can_view_detail: true,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+
+      if (ret.refund_method && ret.refund_method !== 'store_credit' && ret.refund_method !== 'none_rto' && ret.refund_amount > 0) {
+        rawEvents.push({
+          id: `salesret_rfd_${ret.id}`,
+          date: retDate,
+          created_at: new Date(new Date(ret.created_at).getTime() + 1).toISOString(),
+          tx_kind: 'customer_refund',
+          type_label: 'Customer refund',
+          reference: ret.return_number,
+          details: `Refund paid via ${this.formatMethodLabel(ret.refund_method)}${ret.refund_account_name ? ` · ${ret.refund_account_name}` : ''}`,
+          bill: ret.refund_amount,
+          paid: null,
+          balance: 0,
+          balanceDelta: ret.refund_amount,
+          status: 'completed',
+          order_id: ret.order_id,
+          return_id: ret.id,
+          payment_method: this.formatMethodLabel(ret.refund_method),
+          payment_account_name: ret.refund_account_name,
+          created_by_name: ret.inspected_by_name,
+          can_view_detail: true,
+          can_print_voucher: false,
+          can_edit_reverse: false,
+        });
+      }
+    }
+
+    // 4. Receive / Pay Money PartyPaymentRecords for this Customer
+    const partyRecords = Array.from(this.partyPayments.values()).filter(
+      (r) => r.party_type === 'customer' && r.party_id === cust.id
+    );
+    for (const rec of partyRecords) {
+      const isCompleted = rec.status === 'completed';
+      const allocRefs = rec.allocations.map((a) => a.invoice_number).join(', ');
+
+      if (rec.action_type === 'receive') {
+        if (isCompleted) {
+          totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + rec.amount);
+        }
+        const detailParts = [`${this.formatMethodLabel(rec.payment_method)} · ${rec.payment_account_name}`];
+        if (rec.transaction_ref) detailParts.push(`Ref: ${rec.transaction_ref}`);
+        if (allocRefs) detailParts.push(`Applied: ${allocRefs}`);
+        if (rec.advance_delta > 0.005) detailParts.push(`+৳${rec.advance_delta.toLocaleString()} advance`);
+        if (rec.note) detailParts.push(rec.note);
+
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: rec.allocated_total === 0 ? 'advance_receipt' : 'payment_received',
+          type_label: rec.allocated_total === 0 ? 'Advance receipt' : 'Payment received',
+          reference: rec.voucher_number,
+          details: detailParts.join(' · '),
+          bill: null,
+          paid: rec.amount,
+          balance: 0,
+          balanceDelta: isCompleted ? -rec.amount : 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: this.formatMethodLabel(rec.payment_method),
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          transaction_ref: rec.transaction_ref,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      } else if (rec.action_type === 'advance_apply') {
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: 'advance_applied',
+          type_label: 'Advance applied',
+          reference: rec.voucher_number,
+          details: `Applied ৳${rec.amount.toLocaleString()} advance${allocRefs ? ` to ${allocRefs}` : ''}${rec.note ? ` · ${rec.note}` : ''}`,
+          bill: null,
+          paid: null,
+          balance: 0,
+          balanceDelta: 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: 'Advance',
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      } else if (rec.action_type === 'customer_refund') {
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: 'customer_refund',
+          type_label: 'Customer refund',
+          reference: rec.voucher_number,
+          details: `Refund via ${this.formatMethodLabel(rec.payment_method)} · ${rec.payment_account_name}${rec.transaction_ref ? ` · Ref: ${rec.transaction_ref}` : ''}${rec.note ? ` · ${rec.note}` : ''}`,
+          bill: rec.amount,
+          paid: null,
+          balance: 0,
+          balanceDelta: isCompleted ? rec.amount : 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: this.formatMethodLabel(rec.payment_method),
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          transaction_ref: rec.transaction_ref,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      }
+    }
+
+    // Sort chronologically ascending to compute exact running balance
+    rawEvents.sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return (a.created_at || '').localeCompare(b.created_at || '');
+    });
+
+    let running = 0;
+    let openingInRange = 0;
+    const cleanFrom = fromDate?.trim() || null;
+    const cleanTo = toDate?.trim() || null;
+
+    for (const ev of rawEvents) {
+      if (cleanFrom && ev.date < cleanFrom) {
+        running = this.roundMoney(running + ev.balanceDelta);
+        openingInRange = running;
+      } else {
+        running = this.roundMoney(running + ev.balanceDelta);
+      }
+      ev.balance = running;
+    }
+
+    const filteredRows: PartyLedgerRow[] = rawEvents
+      .filter((ev) => {
+        if (cleanFrom && ev.date < cleanFrom) return false;
+        if (cleanTo && ev.date > cleanTo) return false;
+        return true;
+      })
+      .map(({ balanceDelta: _delta, ...rest }) => rest)
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      });
+
+    const outstandingDue = this.roundMoney(unpaidInvoices.reduce((s, inv) => s + inv.due, 0));
+    const advanceBalance = Math.max(0, this.roundMoney(cust.advance_balance || 0));
+    const primaryAddr = cust.addresses?.find((a) => a.is_default)?.address_text || cust.addresses?.[0]?.address_text;
+
+    return {
+      party_type: 'customer',
+      party: {
+        id: cust.id,
+        name: cust.name,
+        phone: cust.phone || '',
+        address: primaryAddr,
+      },
+      from_date: cleanFrom,
+      to_date: cleanTo,
+      opening_balance_in_range: openingInRange,
+      summary: {
+        total_billed: totalSales,
+        paid_or_returned: totalPaidOrReturned,
+        outstanding_due: outstandingDue,
+        advance_balance: advanceBalance,
+        net_balance: this.roundMoney(outstandingDue - advanceBalance),
+        courier_cod_orders_count: courierCodCount,
+        courier_cod_total: courierCodTotal,
+      },
+      unpaid_invoices: unpaidInvoices,
+      transactions: filteredRows,
+    };
+  }
+
+  public getSupplierLedger(supplierId: string, fromDate?: string, toDate?: string): PartyStatementResponse {
+    const supp = this.suppliers.get(supplierId);
+    if (!supp) throw new Error('Supplier not found');
+
+    const unpaidInvoices = this.getSupplierUnpaidInvoices(supplierId);
+    const { openingTotal } = this.getSupplierOpeningTotals(supp);
+
+    interface RawEvent extends PartyLedgerRow {
+      balanceDelta: number;
+    }
+    const rawEvents: RawEvent[] = [];
+
+    let totalPurchases = 0;
+    let totalPaidOrReturned = 0;
+
+    // 1. Opening payable (if supplier started with an opening payable balance)
+    if (openingTotal > 0.005) {
+      totalPurchases = this.roundMoney(totalPurchases + openingTotal);
+      rawEvents.push({
+        id: `supp_open_${supp.id}`,
+        date: (supp.created_at || new Date().toISOString()).slice(0, 10),
+        created_at: supp.created_at || new Date().toISOString(),
+        tx_kind: 'opening_balance',
+        type_label: 'Opening balance',
+        reference: 'OPEN-BAL',
+        details: `Opening balance payable (${supp.payment_terms || 'Net 30'})`,
+        bill: openingTotal,
+        paid: null,
+        balance: 0,
+        balanceDelta: openingTotal,
+        status: 'completed',
+        can_view_detail: false,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+    }
+
+    // 2. Purchase Orders
+    const activePos = Array.from(this.purchaseOrders.values()).filter(
+      (po) => po.supplier_id === supp.id && ['ordered', 'partially_received', 'received'].includes(po.status)
+    );
+    for (const po of activePos) {
+      const poDate = (po.order_date || po.created_at || '').slice(0, 10);
+      const total = this.roundMoney(po.total_amount_bdt || 0);
+      totalPurchases = this.roundMoney(totalPurchases + total);
+      rawEvents.push({
+        id: `po_${po.id}`,
+        date: poDate,
+        created_at: po.created_at,
+        tx_kind: 'purchase',
+        type_label: 'Purchase',
+        reference: po.po_number,
+        details: `${(po.items || []).length} item(s) (${po.status.replace(/_/g, ' ')})`,
+        bill: total,
+        paid: null,
+        balance: 0,
+        balanceDelta: total,
+        status: 'completed',
+        purchase_order_id: po.id,
+        created_by_name: po.created_by_name,
+        can_view_detail: true,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+    }
+
+    // 3. Purchase Returns (kept distinct from Supplier Refunds)
+    const suppReturns = Array.from(this.purchaseReturns.values()).filter((r) => r.supplier_id === supp.id);
+    for (const ret of suppReturns) {
+      const retDate = (ret.return_date || ret.created_at || '').slice(0, 10);
+      const retAmt = this.roundMoney(ret.total_amount_bdt || 0);
+      totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + retAmt);
+      rawEvents.push({
+        id: `purret_${ret.id}`,
+        date: retDate,
+        created_at: ret.created_at,
+        tx_kind: 'purchase_return',
+        type_label: 'Purchase return',
+        reference: ret.return_number,
+        details: `${(ret.items || []).length} item(s) returned (${ret.settlement_type.replace(/_/g, ' ')})`,
+        bill: null,
+        paid: retAmt,
+        balance: 0,
+        balanceDelta: -retAmt,
+        status: 'completed',
+        return_id: ret.id,
+        created_by_name: ret.created_by_name,
+        can_view_detail: true,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+
+      if (ret.settlement_type !== 'credit_note' && retAmt > 0) {
+        rawEvents.push({
+          id: `purret_rfd_${ret.id}`,
+          date: retDate,
+          created_at: new Date(new Date(ret.created_at).getTime() + 1).toISOString(),
+          tx_kind: 'supplier_refund',
+          type_label: 'Supplier refund',
+          reference: ret.return_number,
+          details: `Refund received (${ret.refund_account_name || ret.settlement_type.replace(/_/g, ' ')})`,
+          bill: retAmt,
+          paid: null,
+          balance: 0,
+          balanceDelta: retAmt,
+          status: 'completed',
+          return_id: ret.id,
+          payment_account_name: ret.refund_account_name,
+          created_by_name: ret.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: false,
+          can_edit_reverse: false,
+        });
+      }
+    }
+
+    // 4. Legacy SupplierPayment records (from /api/suppliers/:id/pay)
+    const legacyPayments = Array.from(this.supplierPayments.values()).filter((p) => p.supplier_id === supp.id);
+    for (const pay of legacyPayments) {
+      const pAmt = this.roundMoney(pay.amount_bdt || 0);
+      totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + pAmt);
+      const pDate = (pay.payment_date || pay.created_at || '').slice(0, 10);
+      rawEvents.push({
+        id: `legpay_${pay.id}`,
+        date: pDate,
+        created_at: pay.created_at,
+        tx_kind: 'payment_made',
+        type_label: 'Payment made',
+        reference: pay.payment_number,
+        details: `${pay.payment_account_name}${pay.reference_no ? ` · Ref: ${pay.reference_no}` : ''}`,
+        bill: null,
+        paid: pAmt,
+        balance: 0,
+        balanceDelta: -pAmt,
+        status: 'completed',
+        payment_account_id: pay.payment_account_id,
+        payment_account_name: pay.payment_account_name,
+        transaction_ref: pay.reference_no,
+        note: pay.notes,
+        created_by_name: pay.created_by_name,
+        can_view_detail: true,
+        can_print_voucher: false,
+        can_edit_reverse: false,
+      });
+    }
+
+    // 5. Receive / Pay Money PartyPaymentRecords for this Supplier
+    const partyRecords = Array.from(this.partyPayments.values()).filter(
+      (r) => r.party_type === 'supplier' && r.party_id === supp.id
+    );
+    for (const rec of partyRecords) {
+      const isCompleted = rec.status === 'completed';
+      const allocRefs = rec.allocations.map((a) => a.invoice_number).join(', ');
+
+      if (rec.action_type === 'pay') {
+        if (isCompleted) {
+          totalPaidOrReturned = this.roundMoney(totalPaidOrReturned + rec.amount);
+        }
+        const detailParts = [`${this.formatMethodLabel(rec.payment_method)} · ${rec.payment_account_name}`];
+        if (rec.transaction_ref) detailParts.push(`Ref: ${rec.transaction_ref}`);
+        if (allocRefs) detailParts.push(`Applied: ${allocRefs}`);
+        if (rec.advance_delta > 0.005) detailParts.push(`+৳${rec.advance_delta.toLocaleString()} advance`);
+        if (rec.note) detailParts.push(rec.note);
+
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: rec.allocated_total === 0 ? 'supplier_advance' : 'payment_made',
+          type_label: rec.allocated_total === 0 ? 'Supplier advance' : 'Payment made',
+          reference: rec.voucher_number,
+          details: detailParts.join(' · '),
+          bill: null,
+          paid: rec.amount,
+          balance: 0,
+          balanceDelta: isCompleted ? -rec.amount : 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: this.formatMethodLabel(rec.payment_method),
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          transaction_ref: rec.transaction_ref,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      } else if (rec.action_type === 'advance_apply') {
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: 'advance_applied',
+          type_label: 'Advance applied',
+          reference: rec.voucher_number,
+          details: `Applied ৳${rec.amount.toLocaleString()} supplier advance${allocRefs ? ` to ${allocRefs}` : ''}${rec.note ? ` · ${rec.note}` : ''}`,
+          bill: null,
+          paid: null,
+          balance: 0,
+          balanceDelta: 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: 'Advance',
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      } else if (rec.action_type === 'supplier_refund') {
+        rawEvents.push({
+          id: rec.id,
+          date: rec.payment_date,
+          created_at: rec.created_at,
+          tx_kind: 'supplier_refund',
+          type_label: 'Supplier refund',
+          reference: rec.voucher_number,
+          details: `Refund into ${rec.payment_account_name} (${this.formatMethodLabel(rec.payment_method)})${rec.transaction_ref ? ` · Ref: ${rec.transaction_ref}` : ''}${rec.note ? ` · ${rec.note}` : ''}`,
+          bill: rec.amount,
+          paid: null,
+          balance: 0,
+          balanceDelta: isCompleted ? rec.amount : 0,
+          status: rec.status,
+          action_type: rec.action_type,
+          party_payment_id: rec.id,
+          payment_method: this.formatMethodLabel(rec.payment_method),
+          payment_account_id: rec.payment_account_id,
+          payment_account_name: rec.payment_account_name,
+          transaction_ref: rec.transaction_ref,
+          note: rec.note,
+          allocations: rec.allocations,
+          reversal_reason: rec.reversal_reason,
+          reversed_at: rec.reversed_at,
+          reversed_by_name: rec.reversed_by_name,
+          created_by_name: rec.created_by_name,
+          can_view_detail: true,
+          can_print_voucher: true,
+          can_edit_reverse: isCompleted,
+        });
+      }
+    }
+
+    rawEvents.sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return (a.created_at || '').localeCompare(b.created_at || '');
+    });
+
+    let running = 0;
+    let openingInRange = 0;
+    const cleanFrom = fromDate?.trim() || null;
+    const cleanTo = toDate?.trim() || null;
+
+    for (const ev of rawEvents) {
+      if (cleanFrom && ev.date < cleanFrom) {
+        running = this.roundMoney(running + ev.balanceDelta);
+        openingInRange = running;
+      } else {
+        running = this.roundMoney(running + ev.balanceDelta);
+      }
+      ev.balance = running;
+    }
+
+    const filteredRows: PartyLedgerRow[] = rawEvents
+      .filter((ev) => {
+        if (cleanFrom && ev.date < cleanFrom) return false;
+        if (cleanTo && ev.date > cleanTo) return false;
+        return true;
+      })
+      .map(({ balanceDelta: _delta, ...rest }) => rest)
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      });
+
+    const outstandingDue = this.roundMoney(unpaidInvoices.reduce((s, inv) => s + inv.due, 0));
+    const advanceBalance = Math.max(0, this.roundMoney(supp.advance_balance || 0));
+
+    return {
+      party_type: 'supplier',
+      party: {
+        id: supp.id,
+        name: supp.name,
+        phone: supp.phone || '',
+        address: supp.address,
+        currency: supp.currency,
+      },
+      from_date: cleanFrom,
+      to_date: cleanTo,
+      opening_balance_in_range: openingInRange,
+      summary: {
+        total_billed: totalPurchases,
+        paid_or_returned: totalPaidOrReturned,
+        outstanding_due: outstandingDue,
+        advance_balance: advanceBalance,
+        net_balance: this.roundMoney(outstandingDue - advanceBalance),
+      },
+      unpaid_invoices: unpaidInvoices,
+      transactions: filteredRows,
+    };
+  }
+
+  public getReceivePaySummary(): ReceivePaySummaryResponse {
+    const customerRows: PartySummaryRow[] = [];
+    for (const cust of this.customers.values()) {
+      if (cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) continue;
+      const ledger = this.getCustomerDirectLedger(cust.id);
+      customerRows.push({
+        party_type: 'customer',
+        party_id: cust.id,
+        name: cust.name,
+        phone: cust.phone || '',
+        total_billed: ledger.summary.total_billed,
+        paid_or_returned: ledger.summary.paid_or_returned,
+        outstanding_due: ledger.summary.outstanding_due,
+        advance_balance: ledger.summary.advance_balance,
+        net_balance: ledger.summary.net_balance,
+        unpaid_invoices_count: ledger.unpaid_invoices.length,
+        last_activity_date: ledger.transactions[0]?.date || cust.last_order_date?.slice(0, 10) || null,
+      });
+    }
+
+    const supplierRows: PartySummaryRow[] = [];
+    for (const supp of this.suppliers.values()) {
+      const ledger = this.getSupplierLedger(supp.id);
+      supplierRows.push({
+        party_type: 'supplier',
+        party_id: supp.id,
+        name: supp.name,
+        phone: supp.phone || '',
+        total_billed: ledger.summary.total_billed,
+        paid_or_returned: ledger.summary.paid_or_returned,
+        outstanding_due: ledger.summary.outstanding_due,
+        advance_balance: ledger.summary.advance_balance,
+        net_balance: ledger.summary.net_balance,
+        unpaid_invoices_count: ledger.unpaid_invoices.length,
+        last_activity_date: ledger.transactions[0]?.date || supp.updated_at?.slice(0, 10) || null,
+      });
+    }
+
+    customerRows.sort((a, b) => b.outstanding_due - a.outstanding_due || b.advance_balance - a.advance_balance || a.name.localeCompare(b.name));
+    supplierRows.sort((a, b) => b.outstanding_due - a.outstanding_due || b.advance_balance - a.advance_balance || a.name.localeCompare(b.name));
+
+    const totalCustRec = this.roundMoney(customerRows.reduce((s, r) => s + r.outstanding_due, 0));
+    const totalCustAdv = this.roundMoney(customerRows.reduce((s, r) => s + r.advance_balance, 0));
+    const totalSuppPay = this.roundMoney(supplierRows.reduce((s, r) => s + r.outstanding_due, 0));
+    const totalSuppAdv = this.roundMoney(supplierRows.reduce((s, r) => s + r.advance_balance, 0));
+
+    return {
+      totals: {
+        total_customer_receivable: totalCustRec,
+        total_customer_advance: totalCustAdv,
+        customers_with_due_count: customerRows.filter((r) => r.outstanding_due > 0.005).length,
+        total_supplier_payable: totalSuppPay,
+        total_supplier_advance: totalSuppAdv,
+        suppliers_with_due_count: supplierRows.filter((r) => r.outstanding_due > 0.005).length,
+        net_position: this.roundMoney((totalCustRec - totalCustAdv) - (totalSuppPay - totalSuppAdv)),
+      },
+      customers: customerRows,
+      suppliers: supplierRows,
+    };
+  }
+
+  private buildAllocationsPlan(
+    unpaidInvoices: PartyUnpaidInvoice[],
+    totalAmount: number,
+    manualAllocations?: { invoice_id: string; amount: number }[],
+    requireFullAllocation = false
+  ): PartyPaymentAllocation[] {
+    const plan: PartyPaymentAllocation[] = [];
+    const invoiceMap = new Map(unpaidInvoices.map((inv) => [inv.invoice_id, inv]));
+
+    if (Array.isArray(manualAllocations)) {
+      let sumAlloc = 0;
+      const seenIds = new Set<string>();
+      for (const req of manualAllocations) {
+        const amt = this.roundMoney(req.amount);
+        if (amt <= 0) continue;
+        if (seenIds.has(req.invoice_id)) {
+          throw new Error(`Duplicate allocation specified for invoice ${req.invoice_id}`);
+        }
+        seenIds.add(req.invoice_id);
+        const inv = invoiceMap.get(req.invoice_id);
+        if (!inv) {
+          throw new Error(`Selected invoice is not outstanding for this party: ${req.invoice_id}`);
+        }
+        if (amt > inv.due + 0.01) {
+          throw new Error(`Allocated amount (৳${amt}) exceeds remaining due (৳${inv.due}) for ${inv.invoice_number}`);
+        }
+        const cappedAmt = Math.min(amt, inv.due);
+        sumAlloc = this.roundMoney(sumAlloc + cappedAmt);
+        plan.push({
+          invoice_id: inv.invoice_id,
+          invoice_number: inv.invoice_number,
+          invoice_date: inv.invoice_date,
+          invoice_total: inv.total,
+          amount_allocated: cappedAmt,
+          remaining_due_after: Math.max(0, this.roundMoney(inv.due - cappedAmt)),
+        });
+      }
+      if (sumAlloc > totalAmount + 0.01) {
+        throw new Error(`Total allocated amount (৳${sumAlloc}) cannot exceed payment amount (৳${totalAmount})`);
+      }
+      if (requireFullAllocation && Math.abs(sumAlloc - totalAmount) > 0.01) {
+        throw new Error(`Applied advance (৳${totalAmount}) must match total invoice allocations (৳${sumAlloc})`);
+      }
+      return plan;
+    }
+
+    // Default: allocate oldest outstanding invoice first
+    let remainingToAllocate = totalAmount;
+    for (const inv of unpaidInvoices) {
+      if (remainingToAllocate <= 0.005) break;
+      const allocAmt = this.roundMoney(Math.min(remainingToAllocate, inv.due));
+      if (allocAmt <= 0) continue;
+      remainingToAllocate = this.roundMoney(remainingToAllocate - allocAmt);
+      plan.push({
+        invoice_id: inv.invoice_id,
+        invoice_number: inv.invoice_number,
+        invoice_date: inv.invoice_date,
+        invoice_total: inv.total,
+        amount_allocated: allocAmt,
+        remaining_due_after: Math.max(0, this.roundMoney(inv.due - allocAmt)),
+      });
+    }
+
+    if (requireFullAllocation) {
+      const allocatedSum = this.roundMoney(plan.reduce((s, a) => s + a.amount_allocated, 0));
+      if (Math.abs(allocatedSum - totalAmount) > 0.01) {
+        throw new Error(`Cannot apply ৳${totalAmount}: total unpaid invoices only equal ৳${allocatedSum}`);
+      }
+    }
+
+    return plan;
+  }
+
+  private applyPartyPaymentEffect(params: {
+    recordId: string;
+    voucherNumber: string;
+    partyType: PartyRoleType;
+    partyId: string;
+    actionType: PartyPaymentActionType;
+    amount: number;
+    paymentDate: string;
+    paymentMethod: PartyPaymentMethod;
+    paymentAccountId: string;
+    paymentAccountName: string;
+    chartAccount: Account;
+    transactionRef?: string;
+    note?: string;
+    allocations: PartyPaymentAllocation[];
+    actorId: string;
+    actorName: string;
+    journalIdempotencySuffix: string;
+  }): {
+    allocatedTotal: number;
+    advanceDelta: number;
+    linkedOrderPaymentIds: { order_id: string; payment_id: string }[];
+    journalEntryId: string;
+  } {
+    const allocatedTotal = this.roundMoney(params.allocations.reduce((s, a) => s + a.amount_allocated, 0));
+    const linkedOrderPaymentIds: { order_id: string; payment_id: string }[] = [];
+    let advanceDelta = 0;
+
+    if (params.actionType === 'customer_refund' || params.actionType === 'supplier_refund') {
+      advanceDelta = -params.amount;
+    } else if (params.actionType === 'advance_apply') {
+      advanceDelta = -params.amount;
+    } else {
+      advanceDelta = this.roundMoney(params.amount - allocatedTotal);
+    }
+
+    const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
+
+    if (params.partyType === 'customer') {
+      const cust = this.customers.get(params.partyId)!;
+      const nowIso = new Date().toISOString();
+
+      if (params.actionType === 'receive' || params.actionType === 'advance_apply') {
+        let deliveredAllocSum = 0;
+        let preDeliveryAllocSum = 0;
+
+        for (const alloc of params.allocations) {
+          const order = this.orders.get(alloc.invoice_id);
+          if (!order) throw new Error(`Order not found: ${alloc.invoice_id}`);
+          const pmtId = `PAY-${Date.now()}-${this.nextPayNumber++}`;
+          const pmtTx: PaymentTransaction = {
+            id: pmtId,
+            order_id: order.id,
+            amount: alloc.amount_allocated,
+            method: (params.paymentMethod === 'advance' ? 'cash' : params.paymentMethod) as PaymentTransaction['method'],
+            transaction_ref: params.transactionRef || params.voucherNumber,
+            payment_account_id: params.chartAccount.id,
+            received_by: params.actorName,
+            status: 'completed',
+            payment_date: params.paymentDate,
+            notes:
+              params.actionType === 'advance_apply'
+                ? `Settled from customer advance balance (${params.voucherNumber})`
+                : params.note || `Received via ${params.voucherNumber}`,
+            account_name: params.paymentAccountName,
+            created_at: nowIso,
+          };
+          order.payments.push(pmtTx);
+          const { paid, due } = this.getOrderDirectPaidAndDue(order);
+          order.paid_amount = paid;
+          order.due_amount = due;
+          order.updated_at = nowIso;
+          linkedOrderPaymentIds.push({ order_id: order.id, payment_id: pmtId });
+
+          if (order.status === 'delivered') {
+            deliveredAllocSum = this.roundMoney(deliveredAllocSum + alloc.amount_allocated);
+          } else {
+            preDeliveryAllocSum = this.roundMoney(preDeliveryAllocSum + alloc.amount_allocated);
+          }
+        }
+
+        if (params.actionType === 'receive') {
+          cust.advance_balance = Math.max(0, this.roundMoney((cust.advance_balance || 0) + advanceDelta));
+          journalLines.push({
+            account_id: params.chartAccount.id,
+            debit: params.amount,
+            credit: 0,
+            line_desc: `Received from customer ${cust.name} (${params.voucherNumber})`,
+          });
+          if (deliveredAllocSum > 0.005) {
+            journalLines.push({
+              account_id: 'acc_cust_rec',
+              debit: 0,
+              credit: deliveredAllocSum,
+              line_desc: `Settled customer AR (${params.voucherNumber})`,
+            });
+          }
+          const advTotalCredit = this.roundMoney(preDeliveryAllocSum + Math.max(0, advanceDelta));
+          if (advTotalCredit > 0.005) {
+            journalLines.push({
+              account_id: 'acc_cust_adv',
+              debit: 0,
+              credit: advTotalCredit,
+              line_desc: `Customer advance / pre-delivery receipt (${params.voucherNumber})`,
+            });
+          }
+        } else {
+          // advance_apply: Dr Customer Advances (2020) for delivered orders settled, Cr Customer AR (1110)
+          cust.advance_balance = Math.max(0, this.roundMoney((cust.advance_balance || 0) - params.amount));
+          if (deliveredAllocSum > 0.005) {
+            journalLines.push(
+              {
+                account_id: 'acc_cust_adv',
+                debit: deliveredAllocSum,
+                credit: 0,
+                line_desc: `Apply advance for ${cust.name} (${params.voucherNumber})`,
+              },
+              {
+                account_id: 'acc_cust_rec',
+                debit: 0,
+                credit: deliveredAllocSum,
+                line_desc: `Customer AR settled from advance (${params.voucherNumber})`,
+              }
+            );
+          }
+        }
+      } else if (params.actionType === 'customer_refund') {
+        cust.advance_balance = Math.max(0, this.roundMoney((cust.advance_balance || 0) - params.amount));
+        journalLines.push(
+          {
+            account_id: 'acc_cust_adv',
+            debit: params.amount,
+            credit: 0,
+            line_desc: `Refund customer advance to ${cust.name} (${params.voucherNumber})`,
+          },
+          {
+            account_id: params.chartAccount.id,
+            debit: 0,
+            credit: params.amount,
+            line_desc: `Paid refund from ${params.paymentAccountName}`,
+          }
+        );
+      }
+    } else {
+      // Supplier
+      const supp = this.suppliers.get(params.partyId)!;
+      const nowIso = new Date().toISOString();
+
+      if (params.actionType === 'pay' || params.actionType === 'advance_apply') {
+        let receivedPayableAlloc = 0;
+        let orderedPrepayAlloc = 0;
+
+        for (const alloc of params.allocations) {
+          if (alloc.invoice_id === 'OPENING_BALANCE') {
+            supp.opening_payable_paid_bdt = this.roundMoney(
+              (supp.opening_payable_paid_bdt || 0) + alloc.amount_allocated
+            );
+            supp.balance_payable = Math.max(0, this.roundMoney((supp.balance_payable || 0) - alloc.amount_allocated));
+            receivedPayableAlloc = this.roundMoney(receivedPayableAlloc + alloc.amount_allocated);
+          } else {
+            const po = this.purchaseOrders.get(alloc.invoice_id);
+            if (!po) throw new Error(`Purchase Order not found: ${alloc.invoice_id}`);
+            po.amount_paid_bdt = this.roundMoney((po.amount_paid_bdt || 0) + alloc.amount_allocated);
+            po.payment_status =
+              po.amount_paid_bdt <= 0.005
+                ? 'unpaid'
+                : po.amount_paid_bdt + 0.005 >= po.total_amount_bdt
+                ? 'paid'
+                : 'partially_paid';
+            po.updated_at = nowIso;
+
+            if (po.status === 'partially_received' || po.status === 'received') {
+              supp.balance_payable = Math.max(0, this.roundMoney((supp.balance_payable || 0) - alloc.amount_allocated));
+              receivedPayableAlloc = this.roundMoney(receivedPayableAlloc + alloc.amount_allocated);
+            } else {
+              orderedPrepayAlloc = this.roundMoney(orderedPrepayAlloc + alloc.amount_allocated);
+            }
+          }
+        }
+        supp.updated_at = nowIso;
+
+        if (params.actionType === 'pay') {
+          supp.advance_balance = Math.max(0, this.roundMoney((supp.advance_balance || 0) + advanceDelta));
+          if (receivedPayableAlloc > 0.005) {
+            journalLines.push({
+              account_id: 'acc_supp_pay',
+              debit: receivedPayableAlloc,
+              credit: 0,
+              line_desc: `Settled supplier payable for ${supp.name} (${params.voucherNumber})`,
+            });
+          }
+          const totalSupplierAdvDr = this.roundMoney(orderedPrepayAlloc + Math.max(0, advanceDelta));
+          if (totalSupplierAdvDr > 0.005) {
+            journalLines.push({
+              account_id: 'acc_supp_adv',
+              debit: totalSupplierAdvDr,
+              credit: 0,
+              line_desc: `Supplier prepayment / advance for ${supp.name} (${params.voucherNumber})`,
+            });
+          }
+          journalLines.push({
+            account_id: params.chartAccount.id,
+            debit: 0,
+            credit: params.amount,
+            line_desc: `Paid to supplier ${supp.name} from ${params.paymentAccountName}`,
+          });
+        } else {
+          // advance_apply: Dr Supplier Payables (2010), Cr Supplier Advances (1120) for received payables settled
+          supp.advance_balance = Math.max(0, this.roundMoney((supp.advance_balance || 0) - params.amount));
+          if (receivedPayableAlloc > 0.005) {
+            journalLines.push(
+              {
+                account_id: 'acc_supp_pay',
+                debit: receivedPayableAlloc,
+                credit: 0,
+                line_desc: `Apply supplier advance to AP for ${supp.name} (${params.voucherNumber})`,
+              },
+              {
+                account_id: 'acc_supp_adv',
+                debit: 0,
+                credit: receivedPayableAlloc,
+                line_desc: `Supplier advance consumed (${params.voucherNumber})`,
+              }
+            );
+          }
+        }
+      } else if (params.actionType === 'supplier_refund') {
+        supp.advance_balance = Math.max(0, this.roundMoney((supp.advance_balance || 0) - params.amount));
+        supp.updated_at = nowIso;
+        journalLines.push(
+          {
+            account_id: params.chartAccount.id,
+            debit: params.amount,
+            credit: 0,
+            line_desc: `Refund received from ${supp.name} into ${params.paymentAccountName}`,
+          },
+          {
+            account_id: 'acc_supp_adv',
+            debit: 0,
+            credit: params.amount,
+            line_desc: `Supplier advance refunded by ${supp.name} (${params.voucherNumber})`,
+          }
+        );
+      }
+    }
+
+    let journalEntryId = '';
+    if (journalLines.length >= 2) {
+      const je = this.postJournal(
+        params.paymentDate,
+        `party_${params.actionType}`,
+        params.recordId,
+        `${params.partyType === 'customer' ? 'Customer' : 'Supplier'} ${params.actionType.replace(/_/g, ' ')} (${params.voucherNumber}): ৳${params.amount}`,
+        journalLines,
+        params.actorName,
+        params.actorId,
+        params.partyType === 'supplier' ? 'supplier_payment' : 'deposit',
+        'party_payment',
+        params.recordId,
+        params.journalIdempotencySuffix
+      );
+      journalEntryId = je.id;
+    }
+
+    return {
+      allocatedTotal,
+      advanceDelta,
+      linkedOrderPaymentIds,
+      journalEntryId,
+    };
+  }
+
+  private rollbackPartyPaymentEffect(rec: PartyPaymentRecord, reason: string, actorId: string, actorName: string): string | undefined {
+    const nowIso = new Date().toISOString();
+
+    if (rec.party_type === 'customer') {
+      const cust = this.customers.get(rec.party_id);
+      if (cust) {
+        cust.advance_balance = Math.max(0, this.roundMoney((cust.advance_balance || 0) - rec.advance_delta));
+      }
+      for (const link of rec.linked_order_payment_ids || []) {
+        const order = this.orders.get(link.order_id);
+        if (!order) continue;
+        order.payments = (order.payments || []).filter((p) => p.id !== link.payment_id);
+        const { paid, due } = this.getOrderDirectPaidAndDue(order);
+        order.paid_amount = paid;
+        order.due_amount = due;
+        order.updated_at = nowIso;
+      }
+    } else {
+      const supp = this.suppliers.get(rec.party_id);
+      if (supp) {
+        supp.advance_balance = Math.max(0, this.roundMoney((supp.advance_balance || 0) - rec.advance_delta));
+      }
+      for (const alloc of rec.allocations || []) {
+        if (alloc.invoice_id === 'OPENING_BALANCE') {
+          if (supp) {
+            supp.opening_payable_paid_bdt = Math.max(
+              0,
+              this.roundMoney((supp.opening_payable_paid_bdt || 0) - alloc.amount_allocated)
+            );
+            supp.balance_payable = this.roundMoney((supp.balance_payable || 0) + alloc.amount_allocated);
+          }
+        } else {
+          const po = this.purchaseOrders.get(alloc.invoice_id);
+          if (po) {
+            po.amount_paid_bdt = Math.max(0, this.roundMoney((po.amount_paid_bdt || 0) - alloc.amount_allocated));
+            po.payment_status =
+              po.amount_paid_bdt <= 0.005
+                ? 'unpaid'
+                : po.amount_paid_bdt + 0.005 >= po.total_amount_bdt
+                ? 'paid'
+                : 'partially_paid';
+            po.updated_at = nowIso;
+            if (supp && (po.status === 'partially_received' || po.status === 'received')) {
+              supp.balance_payable = this.roundMoney((supp.balance_payable || 0) + alloc.amount_allocated);
+            }
+          }
+        }
+      }
+      if (supp) supp.updated_at = nowIso;
+    }
+
+    if (rec.journal_entry_id) {
+      const existingJe = this.journalEntries.find((j) => j.id === rec.journal_entry_id);
+      if (existingJe && !existingJe.is_reversed && existingJe.status !== 'reversed') {
+        const revJe = this.reverseJournalEntry(rec.journal_entry_id, reason, actorId, actorName);
+        return revJe.id;
+      }
+    }
+    return undefined;
+  }
+
+  public recordPartyPayment(params: {
+    party_type: PartyRoleType;
+    party_id: string;
+    action_type?: PartyPaymentActionType;
+    amount: number;
+    payment_date?: string;
+    payment_method?: PartyPaymentMethod;
+    payment_account_id?: string;
+    transaction_ref?: string;
+    note?: string;
+    idempotency_key?: string;
+    allocations?: { invoice_id: string; amount: number }[];
+    actor_id: string;
+    actor_name: string;
+  }): PartyPaymentRecord {
+    const partyType: PartyRoleType = params.party_type;
+    if (partyType !== 'customer' && partyType !== 'supplier') {
+      throw new Error('party_type must be customer or supplier');
+    }
+
+    const actionType: PartyPaymentActionType =
+      params.action_type || (partyType === 'customer' ? 'receive' : 'pay');
+
+    if (partyType === 'customer' && !['receive', 'advance_apply', 'customer_refund'].includes(actionType)) {
+      throw new Error(`Invalid action_type "${actionType}" for customer`);
+    }
+    if (partyType === 'supplier' && !['pay', 'advance_apply', 'supplier_refund'].includes(actionType)) {
+      throw new Error(`Invalid action_type "${actionType}" for supplier`);
+    }
+
+    const amount = this.roundMoney(params.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Valid payment amount greater than 0 is required');
+    }
+
+    const idemKey = params.idempotency_key?.trim() || undefined;
+    if (idemKey) {
+      const dup = Array.from(this.partyPayments.values()).find(
+        (r) => r.status === 'completed' && r.idempotency_key === idemKey
+      );
+      if (dup) {
+        throw new Error(`Duplicate payment prevented (voucher ${dup.voucher_number} already recorded)`);
+      }
+    }
+
+    const paymentDate = (params.payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+      throw new Error('Valid payment date (YYYY-MM-DD) is required');
+    }
+
+    const method: PartyPaymentMethod =
+      actionType === 'advance_apply' ? 'advance' : (params.payment_method || 'cash');
+    const txRef = params.transaction_ref?.trim() || undefined;
+
+    if (txRef && method !== 'cash' && method !== 'advance') {
+      const dupRef = Array.from(this.partyPayments.values()).find(
+        (r) =>
+          r.status === 'completed' &&
+          r.party_type === partyType &&
+          r.party_id === params.party_id &&
+          r.payment_method === method &&
+          (r.transaction_ref || '').toLowerCase() === txRef.toLowerCase()
+      );
+      if (dupRef) {
+        throw new Error(
+          `Duplicate transaction reference "${txRef}" already exists on voucher ${dupRef.voucher_number}`
+        );
+      }
+    }
+
+    let partyName = '';
+    let partyPhone = '';
+    let currentAdvance = 0;
+
+    if (partyType === 'customer') {
+      const cust = this.customers.get(params.party_id);
+      if (!cust || cust.is_anonymous || cust.id === ANON_WALKIN_CUSTOMER_ID) {
+        throw new Error('Customer not found');
+      }
+      partyName = cust.name;
+      partyPhone = cust.phone || '';
+      currentAdvance = this.roundMoney(cust.advance_balance || 0);
+    } else {
+      const supp = this.suppliers.get(params.party_id);
+      if (!supp) throw new Error('Supplier not found');
+      partyName = supp.name;
+      partyPhone = supp.phone || '';
+      currentAdvance = this.roundMoney(supp.advance_balance || 0);
+    }
+
+    if (actionType === 'advance_apply' || actionType === 'customer_refund' || actionType === 'supplier_refund') {
+      if (amount > currentAdvance + 0.005) {
+        throw new Error(
+          `Amount (৳${amount.toLocaleString()}) exceeds available advance balance (৳${currentAdvance.toLocaleString()})`
+        );
+      }
+    }
+
+    const { chartAccount, paymentAccountId, paymentAccountName } = this.resolvePartyPaymentAccount(
+      params.payment_account_id,
+      method
+    );
+
+    const unpaidInvoices =
+      actionType === 'customer_refund' || actionType === 'supplier_refund'
+        ? []
+        : partyType === 'customer'
+        ? this.getCustomerDirectUnpaidInvoices(params.party_id)
+        : this.getSupplierUnpaidInvoices(params.party_id);
+
+    const allocationsPlan =
+      actionType === 'customer_refund' || actionType === 'supplier_refund'
+        ? []
+        : this.buildAllocationsPlan(
+            unpaidInvoices,
+            amount,
+            params.allocations,
+            actionType === 'advance_apply'
+          );
+
+    const recordId = `PPMT-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const voucherNumber = this.allocatePartyVoucherNumber(actionType);
+    const nowIso = new Date().toISOString();
+
+    const effect = this.applyPartyPaymentEffect({
+      recordId,
+      voucherNumber,
+      partyType,
+      partyId: params.party_id,
+      actionType,
+      amount,
+      paymentDate,
+      paymentMethod: method,
+      paymentAccountId,
+      paymentAccountName,
+      chartAccount,
+      transactionRef: txRef,
+      note: params.note?.trim() || undefined,
+      allocations: allocationsPlan,
+      actorId: params.actor_id,
+      actorName: params.actor_name,
+      journalIdempotencySuffix: idemKey || recordId,
+    });
+
+    const txKind: PartyTransactionKind =
+      actionType === 'receive'
+        ? effect.allocatedTotal === 0
+          ? 'advance_receipt'
+          : 'payment_received'
+        : actionType === 'pay'
+        ? effect.allocatedTotal === 0
+          ? 'supplier_advance'
+          : 'payment_made'
+        : actionType === 'advance_apply'
+        ? 'advance_applied'
+        : actionType === 'customer_refund'
+        ? 'customer_refund'
+        : 'supplier_refund';
+
+    const record: PartyPaymentRecord = {
+      id: recordId,
+      voucher_number: voucherNumber,
+      party_type: partyType,
+      party_id: params.party_id,
+      party_name: partyName,
+      party_phone: partyPhone,
+      action_type: actionType,
+      tx_kind: txKind,
+      amount,
+      allocated_total: effect.allocatedTotal,
+      advance_delta: effect.advanceDelta,
+      payment_date: paymentDate,
+      payment_method: method,
+      payment_account_id: paymentAccountId,
+      payment_account_name: paymentAccountName,
+      transaction_ref: txRef,
+      note: params.note?.trim() || undefined,
+      idempotency_key: idemKey,
+      allocations: allocationsPlan,
+      linked_order_payment_ids: effect.linkedOrderPaymentIds,
+      journal_entry_id: effect.journalEntryId || undefined,
+      status: 'completed',
+      created_by: params.actor_id,
+      created_by_name: params.actor_name,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    this.partyPayments.set(record.id, record);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      `party_payment_${actionType}`,
+      'party_payment',
+      record.id,
+      `${voucherNumber}: ${partyType} "${partyName}" ${actionType} ৳${amount.toLocaleString()} (${allocationsPlan.length} invoice(s), advance delta ৳${effect.advanceDelta})`
+    );
+    this.persistToDisk();
+    return record;
+  }
+
+  public reversePartyPayment(
+    id: string,
+    reason: string,
+    actorId: string,
+    actorName: string
+  ): PartyPaymentRecord {
+    const rec = this.partyPayments.get(id);
+    if (!rec) throw new Error('Payment voucher not found');
+    if (rec.status === 'reversed') {
+      throw new Error(`Voucher ${rec.voucher_number} has already been reversed`);
+    }
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      throw new Error('Reversal reason is required');
+    }
+
+    const revJeId = this.rollbackPartyPaymentEffect(rec, cleanReason, actorId, actorName);
+    const nowIso = new Date().toISOString();
+    rec.status = 'reversed';
+    rec.reversed_at = nowIso;
+    rec.reversed_by = actorId;
+    rec.reversed_by_name = actorName;
+    rec.reversal_reason = cleanReason;
+    rec.reversal_journal_entry_id = revJeId;
+    rec.updated_at = nowIso;
+
+    this.partyPayments.set(rec.id, rec);
+    this.logAudit(
+      actorId,
+      actorName,
+      'party_payment_reversed',
+      'party_payment',
+      rec.id,
+      `Reversed ${rec.voucher_number} (${rec.party_name}, ৳${rec.amount.toLocaleString()}). Reason: ${cleanReason}`
+    );
+    this.persistToDisk();
+    return rec;
+  }
+
+  public updatePartyPayment(
+    id: string,
+    params: {
+      amount?: number;
+      payment_date?: string;
+      payment_method?: PartyPaymentMethod;
+      payment_account_id?: string;
+      transaction_ref?: string;
+      note?: string;
+      allocations?: { invoice_id: string; amount: number }[];
+      edit_reason?: string;
+      actor_id: string;
+      actor_name: string;
+    }
+  ): PartyPaymentRecord {
+    const rec = this.partyPayments.get(id);
+    if (!rec) throw new Error('Payment voucher not found');
+    if (rec.status === 'reversed') {
+      throw new Error(`Cannot edit reversed voucher ${rec.voucher_number}`);
+    }
+
+    const newAmount = params.amount !== undefined ? this.roundMoney(params.amount) : rec.amount;
+    if (!Number.isFinite(newAmount) || newAmount <= 0) {
+      throw new Error('Valid payment amount greater than 0 is required');
+    }
+
+    const newDate = (params.payment_date || rec.payment_date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+      throw new Error('Valid payment date (YYYY-MM-DD) is required');
+    }
+
+    const newMethod: PartyPaymentMethod =
+      rec.action_type === 'advance_apply' ? 'advance' : (params.payment_method || rec.payment_method);
+    const newTxRef =
+      params.transaction_ref !== undefined ? params.transaction_ref.trim() || undefined : rec.transaction_ref;
+
+    if (newTxRef && newMethod !== 'cash' && newMethod !== 'advance') {
+      const dupRef = Array.from(this.partyPayments.values()).find(
+        (other) =>
+          other.id !== rec.id &&
+          other.status === 'completed' &&
+          other.party_type === rec.party_type &&
+          other.party_id === rec.party_id &&
+          other.payment_method === newMethod &&
+          (other.transaction_ref || '').toLowerCase() === newTxRef.toLowerCase()
+      );
+      if (dupRef) {
+        throw new Error(
+          `Duplicate transaction reference "${newTxRef}" already exists on voucher ${dupRef.voucher_number}`
+        );
+      }
+    }
+
+    const { chartAccount, paymentAccountId, paymentAccountName } = this.resolvePartyPaymentAccount(
+      params.payment_account_id || rec.payment_account_id,
+      newMethod
+    );
+
+    // Pre-validate post-rollback capacity before mutating
+    const partyAdvanceBefore =
+      rec.party_type === 'customer'
+        ? this.roundMoney(this.customers.get(rec.party_id)?.advance_balance || 0)
+        : this.roundMoney(this.suppliers.get(rec.party_id)?.advance_balance || 0);
+    const restoredAdvance = Math.max(0, this.roundMoney(partyAdvanceBefore - rec.advance_delta));
+
+    if (
+      (rec.action_type === 'advance_apply' ||
+        rec.action_type === 'customer_refund' ||
+        rec.action_type === 'supplier_refund') &&
+      newAmount > restoredAdvance + 0.005
+    ) {
+      throw new Error(
+        `Edited amount (৳${newAmount.toLocaleString()}) exceeds available advance balance (৳${restoredAdvance.toLocaleString()})`
+      );
+    }
+
+    // Snapshot previous values for edit audit history
+    const snapshot = {
+      edited_at: new Date().toISOString(),
+      edited_by: params.actor_id,
+      edited_by_name: params.actor_name,
+      previous_amount: rec.amount,
+      previous_payment_date: rec.payment_date,
+      previous_method: rec.payment_method,
+      previous_account_id: rec.payment_account_id,
+      previous_note: rec.note,
+    };
+
+    // Rollback previous effect & reverse old journal cleanly
+    const editNote = params.edit_reason?.trim() || `Voucher ${rec.voucher_number} edited`;
+    this.rollbackPartyPaymentEffect(rec, editNote, params.actor_id, params.actor_name);
+
+    const unpaidInvoices =
+      rec.action_type === 'customer_refund' || rec.action_type === 'supplier_refund'
+        ? []
+        : rec.party_type === 'customer'
+        ? this.getCustomerDirectUnpaidInvoices(rec.party_id)
+        : this.getSupplierUnpaidInvoices(rec.party_id);
+
+    const nextAllocations =
+      rec.action_type === 'customer_refund' || rec.action_type === 'supplier_refund'
+        ? []
+        : this.buildAllocationsPlan(
+            unpaidInvoices,
+            newAmount,
+            params.allocations,
+            rec.action_type === 'advance_apply'
+          );
+
+    const newNote = params.note !== undefined ? params.note.trim() || undefined : rec.note;
+    const effect = this.applyPartyPaymentEffect({
+      recordId: rec.id,
+      voucherNumber: rec.voucher_number,
+      partyType: rec.party_type,
+      partyId: rec.party_id,
+      actionType: rec.action_type,
+      amount: newAmount,
+      paymentDate: newDate,
+      paymentMethod: newMethod,
+      paymentAccountId,
+      paymentAccountName,
+      chartAccount,
+      transactionRef: newTxRef,
+      note: newNote,
+      allocations: nextAllocations,
+      actorId: params.actor_id,
+      actorName: params.actor_name,
+      journalIdempotencySuffix: `${rec.id}_edit_${Date.now()}`,
+    });
+
+    rec.amount = newAmount;
+    rec.allocated_total = effect.allocatedTotal;
+    rec.advance_delta = effect.advanceDelta;
+    rec.payment_date = newDate;
+    rec.payment_method = newMethod;
+    rec.payment_account_id = paymentAccountId;
+    rec.payment_account_name = paymentAccountName;
+    rec.transaction_ref = newTxRef;
+    rec.note = newNote;
+    rec.allocations = nextAllocations;
+    rec.linked_order_payment_ids = effect.linkedOrderPaymentIds;
+    rec.journal_entry_id = effect.journalEntryId || undefined;
+    rec.tx_kind =
+      rec.action_type === 'receive'
+        ? effect.allocatedTotal === 0
+          ? 'advance_receipt'
+          : 'payment_received'
+        : rec.action_type === 'pay'
+        ? effect.allocatedTotal === 0
+          ? 'supplier_advance'
+          : 'payment_made'
+        : rec.tx_kind;
+    rec.edit_history = [...(rec.edit_history || []), snapshot];
+    rec.updated_at = new Date().toISOString();
+
+    this.partyPayments.set(rec.id, rec);
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'party_payment_edited',
+      'party_payment',
+      rec.id,
+      `Edited ${rec.voucher_number} (${rec.party_name}): ৳${snapshot.previous_amount.toLocaleString()} -> ৳${newAmount.toLocaleString()}`
+    );
+    this.persistToDisk();
+    return rec;
   }
 }
 

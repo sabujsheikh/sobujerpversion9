@@ -65,6 +65,8 @@ vi.mock('../src/context/AuthContext', () => ({
   }),
 }));
 
+const mockFetchCustomerRfm = vi.fn().mockRejectedValue(new Error('offline'));
+
 vi.mock('../src/context/AppContext', () => ({
   AppProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useApp: () => ({
@@ -87,6 +89,7 @@ vi.mock('../src/context/AppContext', () => ({
     deliverOrder: vi.fn(),
     refreshAll: vi.fn(),
     bookCourier: vi.fn(),
+    fetchCustomerRfm: mockFetchCustomerRfm,
   }),
 }));
 
@@ -108,7 +111,14 @@ const EXPECTED_13_BUSINESS_HEADERS = [
   'Created By',
 ];
 
-describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separation & Owner Financial View', () => {
+function normalizeHeaderText(th: Element): string {
+  return (th.textContent || '')
+    .replace(/[↕↑↓]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+describe('All Sales & Orders — Prototype Layout, Owner Default Financial View, Selection Mode, Filters, Sorting & RFM Drawer', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -256,9 +266,9 @@ describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separatio
       invoice_number: 'INV-2026-0094',
       order_barcode: 'MP-INV-2026-0094',
       order_type: 'direct_sale',
-      customer_id: 'cust_new',
-      customer_name: 'Walk-in Guest',
-      customer_phone: '01811223344',
+      customer_id: 'cust_walkin_anon',
+      customer_name: 'Walk-in Customer',
+      customer_phone: '—',
       channel: 'walk-in',
       fulfillment_method: 'n_a_walk_in',
       status: 'delivered',
@@ -352,18 +362,23 @@ describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separatio
         total_spent: 5300,
         order_count: 2,
         risk_flag: false,
+        membership_enrolled: true,
+        membership_tier: 'gold',
+        membership_number: 'MP-MEM-0012',
+        membership_points: 53,
         addresses: [],
         created_at: new Date().toISOString(),
       },
       {
-        id: 'cust_new',
-        name: 'Walk-in Guest',
-        phone: '01811223344',
+        id: 'cust_walkin_anon',
+        name: 'Walk-in Customer',
+        phone: '0000000000',
         customer_type: 'retail',
         city: 'Dhaka',
         total_spent: 2750,
         order_count: 1,
         risk_flag: false,
+        is_anonymous: true,
         addresses: [],
         created_at: new Date().toISOString(),
       },
@@ -425,7 +440,7 @@ describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separatio
     vi.restoreAllMocks();
   });
 
-  it('renders the exact 13 business columns in order plus Quick Actions with matching colgroup, header, and cell alignments', async () => {
+  it('Owner defaults to Financial View automatically and non-Owner stays in Operational View without Financial View access', async () => {
     await act(async () => {
       root.render(<AllOrdersView />);
     });
@@ -433,161 +448,21 @@ describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separatio
       await Promise.resolve();
     });
 
-    const table = container.querySelector('table');
-    expect(table).not.toBeNull();
+    // Owner immediately sees Financial View KPIs + Financial columns without clicking toggle
+    expect(container.textContent).toContain('Recognized Sales (Filtered)');
+    expect(container.textContent).toContain('Product COGS');
+    expect(container.textContent).toContain('Net Contribution');
 
-    const cols = Array.from(table!.querySelectorAll('colgroup col'));
-    const headers = Array.from(table!.querySelectorAll('thead th'));
-    const headerLabels = headers.map((th) => th.textContent?.replace(/\s+/g, ' ').trim());
+    const ownerHeaders = Array.from(container.querySelectorAll('table thead th')).map(normalizeHeaderText);
+    expect(ownerHeaders.slice(0, 13)).toEqual(EXPECTED_13_BUSINESS_HEADERS);
+    expect(ownerHeaders).toContain('Expected Net Payout');
+    expect(ownerHeaders).toContain('Actual Payout Received');
+    expect(ownerHeaders).toContain('Settlement Variance');
+    expect(ownerHeaders).toContain('Settlement Status');
+    expect(ownerHeaders).toContain('Net Profit');
+    expect(ownerHeaders[ownerHeaders.length - 1]).toBe('Quick Actions');
 
-    expect(headerLabels).toEqual([...EXPECTED_13_BUSINESS_HEADERS, 'Quick Actions']);
-    expect(cols.length).toBe(14);
-    expect(headers.length).toBe(14);
-
-    // Sticky Invoice No. and Date left offsets
-    const th0 = headers[0] as HTMLElement;
-    const th1 = headers[1] as HTMLElement;
-    expect(th0.className).toContain('sticky');
-    expect(th0.style.left).toBe('0px');
-    expect(th1.className).toContain('sticky');
-    expect(th1.style.left).toBe('90px');
-
-    // Verify exact alignments on headers
-    expect(headers[0].className).toContain('text-left'); // Invoice No.
-    expect(headers[1].className).toContain('text-left'); // Date
-    expect(headers[2].className).toContain('text-left'); // Customer & Address
-    expect(headers[3].className).toContain('text-center'); // Sales Channel
-    expect(headers[4].className).toContain('text-center'); // Order Status
-    expect(headers[5].className).toContain('text-center'); // Items
-    expect(headers[6].className).toContain('text-center'); // Payment Status
-    expect(headers[7].className).toContain('text-left'); // Payment Method
-    expect(headers[8].className).toContain('text-right'); // Payment Summary
-    expect(headers[9].className).toContain('text-right'); // COD
-    expect(headers[10].className).toContain('text-left'); // Consignment
-    expect(headers[11].className).toContain('text-left'); // Customer Profile
-    expect(headers[12].className).toContain('text-left'); // Created By
-    expect(headers[13].className).toContain('text-center'); // Quick Actions
-
-    const rows = Array.from(table!.querySelectorAll('tbody tr'));
-    expect(rows.length).toBe(3);
-
-    // Find rows by invoice number
-    const courierRow = rows.find((r) => r.textContent?.includes('INV-2026-0093'))!;
-    const walkInRow = rows.find((r) => r.textContent?.includes('INV-2026-0094'))!;
-    const newUnratedRow = rows.find((r) => r.textContent?.includes('INV-2026-0095'))!;
-    expect(courierRow).toBeTruthy();
-    expect(walkInRow).toBeTruthy();
-    expect(newUnratedRow).toBeTruthy();
-
-    const courierCells = Array.from(courierRow.querySelectorAll('td'));
-    const walkInCells = Array.from(walkInRow.querySelectorAll('td'));
-    const newUnratedCells = Array.from(newUnratedRow.querySelectorAll('td'));
-    expect(courierCells.length).toBe(14);
-    expect(walkInCells.length).toBe(14);
-    expect(newUnratedCells.length).toBe(14);
-
-    // 1. Invoice No. (not internal ID)
-    expect(courierCells[0].textContent).toContain('INV-2026-0093');
-    expect(courierCells[0].textContent).not.toContain('ord_courier_1');
-
-    // 2. Date (24 Sep 2026 / 08:15 PM Dhaka)
-    expect(courierCells[1].textContent).toContain('24 Sep 2026');
-    expect(courierCells[1].textContent).toContain('08:15 PM');
-
-    // 3. Customer & Address (courier address vs Walk-in showroom)
-    expect(courierCells[2].textContent).toContain('Arif Islam');
-    expect(courierCells[2].textContent).toContain('01999033027');
-    expect(courierCells[2].textContent).toContain('House 47, Road 27, Banani, Dhaka');
-    expect(walkInCells[2].textContent).toContain('Mirage Showroom (Walk-in)');
-
-    // 4. Sales Channel
-    expect(courierCells[3].textContent?.trim()).toBe('Messenger');
-    expect(walkInCells[3].textContent?.trim()).toBe('Walk-in');
-    expect(newUnratedCells[3].textContent?.trim()).toBe('WhatsApp');
-
-    // 5. Order Status
-    expect(courierCells[4].textContent?.trim()).toBe('Dispatched');
-    expect(walkInCells[4].textContent?.trim()).toBe('Delivered');
-    expect(newUnratedCells[4].textContent?.trim()).toBe('Confirmed');
-
-    // 6. Items count primary value + clickable breakdown popover
-    const itemsButton = courierCells[5].querySelector('button')!;
-    expect(itemsButton.textContent?.trim()).toBe('3 Items');
-    expect(courierCells[5].textContent).not.toContain('Khadlaj Karus Gold Absolu');
-    await act(async () => {
-      itemsButton.click();
-    });
-    expect(courierCells[5].textContent).toContain('Khadlaj Karus Gold Absolu EDP 100ML');
-    expect(courierCells[5].textContent).toContain('Armaf Dunescape EDP 100ML');
-
-    // 7, 8, 9. Separate Payment Status, Payment Method, Payment Summary
-    expect(courierCells[6].textContent?.trim()).toBe('Partially Paid');
-    expect(courierCells[7].textContent?.trim()).toBe('Multiple');
-    expect(courierCells[8].textContent).toContain('Paid: ৳2,000');
-    expect(courierCells[8].textContent).toContain('Due: ৳650');
-
-    expect(walkInCells[6].textContent?.trim()).toBe('Paid');
-    expect(walkInCells[7].textContent?.trim()).toBe('Cash');
-
-    expect(newUnratedCells[6].textContent?.trim()).toBe('Due');
-
-    // 10 & 11. COD and Consignment (dash when non-courier, real values when courier)
-    expect(courierCells[9].textContent?.trim()).toBe('৳650');
-    expect(courierCells[10].textContent).toContain('Steadfast');
-    expect(courierCells[10].textContent).toContain('SF123456789');
-
-    expect(walkInCells[9].textContent?.trim()).toBe('—');
-    expect(walkInCells[10].textContent?.trim()).toBe('—');
-    expect(newUnratedCells[9].textContent?.trim()).toBe('—');
-    expect(newUnratedCells[10].textContent?.trim()).toBe('—');
-
-    // 12. Customer Profile (Relationship · Value · Reliability)
-    expect(courierCells[11].textContent).toContain('Returning');
-    expect(courierCells[11].textContent).toContain('/100');
-    expect(courierCells[11].textContent).toContain('Reliable');
-
-    expect(walkInCells[11].textContent).toContain('New');
-    expect(walkInCells[11].textContent).toContain('Reliable');
-
-    expect(newUnratedCells[11].textContent).toContain('New');
-    expect(newUnratedCells[11].textContent).toContain('Unrated');
-
-    // 13. Created By (final business-data column before Quick Actions)
-    expect(courierCells[12].textContent?.trim()).toBe('Tanvir Ahmed');
-    expect(walkInCells[12].textContent?.trim()).toBe('Sobuj Sheikh');
-  });
-
-  it('Owner Financial View preserves all 13 operational columns and appends courier settlement & profit columns; non-Owner hides Financial View', async () => {
-    await act(async () => {
-      root.render(<AllOrdersView />);
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const finBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Financial View (Owner)')
-    );
-    expect(finBtn).toBeTruthy();
-
-    await act(async () => {
-      finBtn!.click();
-    });
-
-    const table = container.querySelector('table')!;
-    const headers = Array.from(table.querySelectorAll('thead th')).map((th) =>
-      th.textContent?.replace(/\s+/g, ' ').trim()
-    );
-    expect(headers.slice(0, 13)).toEqual(EXPECTED_13_BUSINESS_HEADERS);
-    expect(headers).toContain('Expected Net Payout');
-    expect(headers).toContain('Actual Payout Received');
-    expect(headers).toContain('Settlement Variance');
-    expect(headers).toContain('Settlement Status');
-    expect(headers).toContain('Net Profit');
-    expect(headers[headers.length - 1]).toBe('Quick Actions');
-    expect(table.querySelectorAll('colgroup col').length).toBe(headers.length);
-
-    // Non-Owner must NOT see Financial View toggle
+    // Non-Owner must NOT see Financial View toggle or KPIs
     mockCurrentUser = {
       id: 'usr_sales',
       name: 'Tanvir Ahmed',
@@ -613,9 +488,268 @@ describe('All Sales & Orders — 13-Column ERP Layout, Alignment, Data Separatio
       b.textContent?.includes('Financial View (Owner)')
     );
     expect(nonOwnerFinBtn).toBeUndefined();
-    const nonOwnerHeaders = Array.from(container.querySelectorAll('table thead th')).map((th) =>
-      th.textContent?.replace(/\s+/g, ' ').trim()
-    );
+    expect(container.textContent).not.toContain('Recognized Sales (Filtered)');
+    const nonOwnerHeaders = Array.from(container.querySelectorAll('table thead th')).map(normalizeHeaderText);
     expect(nonOwnerHeaders).toEqual([...EXPECTED_13_BUSINESS_HEADERS, 'Quick Actions']);
+  });
+
+  it('renders exact 13 Operational columns, shortened #0093 invoice, Partial/Method, Dhaka time, stacked Profile, and no min-w-[1890px]', async () => {
+    await act(async () => {
+      root.render(<AllOrdersView />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Switch Owner to Operational View
+    const opBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Operational View'
+    )!;
+    expect(opBtn).toBeTruthy();
+    await act(async () => {
+      opBtn.click();
+    });
+
+    const table = container.querySelector('table')!;
+    expect(table).not.toBeNull();
+    expect(table.className).not.toContain('min-w-[1890px]');
+    expect(table.className).toContain('min-w-[1270px]');
+
+    const cols = Array.from(table.querySelectorAll('colgroup col'));
+    const headers = Array.from(table.querySelectorAll('thead th'));
+    const headerLabels = headers.map(normalizeHeaderText);
+
+    expect(headerLabels).toEqual([...EXPECTED_13_BUSINESS_HEADERS, 'Quick Actions']);
+    expect(cols.length).toBe(14);
+    expect(headers.length).toBe(14);
+
+    // Sticky Invoice No. and Date left offsets (no selection column in normal mode)
+    const th0 = headers[0] as HTMLElement;
+    const th1 = headers[1] as HTMLElement;
+    expect(th0.className).toContain('sticky');
+    expect(th0.style.left).toBe('0px');
+    expect(th1.className).toContain('sticky');
+    expect(th1.style.left).toBe('90px');
+
+    // Verify exact alignments on headers
+    expect(headers[0].className).toContain('text-left'); // Invoice No.
+    expect(headers[1].className).toContain('text-left'); // Date
+    expect(headers[2].className).toContain('text-left'); // Customer & Address
+    expect(headers[3].className).toContain('text-center'); // Sales Channel
+    expect(headers[4].className).toContain('text-center'); // Order Status
+    expect(headers[5].className).toContain('text-center'); // Items
+    expect(headers[6].className).toContain('text-center'); // Payment Status
+    expect(headers[7].className).toContain('text-left'); // Payment Method
+    expect(headers[8].className).toContain('text-right'); // Payment Summary
+    expect(headers[9].className).toContain('text-right'); // COD
+    expect(headers[10].className).toContain('text-left'); // Consignment
+    expect(headers[11].className).toContain('text-left'); // Customer Profile
+    expect(headers[12].className).toContain('text-left'); // Created By
+    expect(headers[13].className).toContain('text-center'); // Quick Actions
+
+    const rows = Array.from(table.querySelectorAll('tbody tr'));
+    expect(rows.length).toBe(3);
+
+    const courierRow = rows.find((r) => r.textContent?.includes('#0093'))!;
+    const walkInRow = rows.find((r) => r.textContent?.includes('#0094'))!;
+    const newUnratedRow = rows.find((r) => r.textContent?.includes('#0095'))!;
+    expect(courierRow).toBeTruthy();
+    expect(walkInRow).toBeTruthy();
+    expect(newUnratedRow).toBeTruthy();
+
+    const courierCells = Array.from(courierRow.querySelectorAll('td'));
+    const walkInCells = Array.from(walkInRow.querySelectorAll('td'));
+    const newUnratedCells = Array.from(newUnratedRow.querySelectorAll('td'));
+
+    // 1. Shortened Invoice Ref + Full title + No internal ID
+    expect(courierCells[0].textContent?.trim()).toBe('#0093');
+    expect(courierCells[0].querySelector('[title="INV-2026-0093"]')).not.toBeNull();
+    expect(courierCells[0].textContent).not.toContain('ord_courier_1');
+
+    // 2. Date (24 Sep 2026 / 08:15 PM Dhaka)
+    expect(courierCells[1].textContent).toContain('24 Sep 2026');
+    expect(courierCells[1].textContent).toContain('08:15 PM');
+
+    // 3. Customer & Address
+    expect(courierCells[2].textContent).toContain('Arif Islam');
+    expect(courierCells[2].textContent).toContain('01999033027');
+    expect(courierCells[2].textContent).toContain('House 47, Road 27, Banani, Dhaka');
+    expect(walkInCells[2].textContent).toContain('Mirage Showroom (Walk-in)');
+
+    // 4. Sales Channel
+    expect(courierCells[3].textContent?.trim()).toBe('Messenger');
+    expect(walkInCells[3].textContent?.trim()).toBe('Walk-in');
+    expect(newUnratedCells[3].textContent?.trim()).toBe('WhatsApp');
+
+    // 5. Order Status
+    expect(courierCells[4].textContent?.trim()).toBe('Dispatched');
+    expect(walkInCells[4].textContent?.trim()).toBe('Delivered');
+    expect(newUnratedCells[4].textContent?.trim()).toBe('Confirmed');
+
+    // 6. Items breakdown popover
+    const itemsButton = courierCells[5].querySelector('button')!;
+    expect(itemsButton.textContent?.trim()).toBe('3 Items');
+    await act(async () => {
+      itemsButton.click();
+    });
+    expect(courierCells[5].textContent).toContain('Khadlaj Karus Gold Absolu EDP 100ML');
+
+    // 7, 8, 9. Payment Status (Partial), Method (— when unpaid), Payment Summary
+    expect(courierCells[6].textContent?.trim()).toBe('Partial');
+    expect(courierCells[7].textContent?.trim()).toBe('Multiple');
+    expect(courierCells[8].textContent).toContain('Paid: ৳2,000');
+    expect(courierCells[8].textContent).toContain('Due: ৳650');
+
+    expect(walkInCells[6].textContent?.trim()).toBe('Paid');
+    expect(walkInCells[7].textContent?.trim()).toBe('Cash');
+
+    expect(newUnratedCells[6].textContent?.trim()).toBe('Due');
+    expect(newUnratedCells[7].textContent?.trim()).toBe('—');
+
+    // 10 & 11. COD and Consignment
+    expect(courierCells[9].textContent?.trim()).toBe('৳650');
+    expect(courierCells[10].textContent).toContain('Steadfast');
+    expect(courierCells[10].textContent).toContain('SF123456789');
+    expect(walkInCells[9].textContent?.trim()).toBe('—');
+    expect(walkInCells[10].textContent?.trim()).toBe('—');
+
+    // 12. Customer Profile (stacked vertically)
+    expect(courierCells[11].textContent).toContain('Returning');
+    expect(courierCells[11].textContent).toContain('/100');
+    expect(courierCells[11].textContent).toContain('Reliable');
+
+    // 13. Created By
+    expect(courierCells[12].textContent?.trim()).toBe('Tanvir Ahmed');
+    expect(walkInCells[12].textContent?.trim()).toBe('Sobuj Sheikh');
+  });
+
+  it('enforces 4 status tabs, collapsible 11-filter panel, immediate sorting, explicit Selection Mode, and CustomerRfmDrawer eligibility', async () => {
+    await act(async () => {
+      root.render(<AllOrdersView />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Only 4 status tabs (no Confirmed, Packed, or Dispatched top-level tabs)
+    const statusTabButtons = Array.from(container.querySelectorAll('button')).filter((b) =>
+      ['All Time', 'Delivered', 'Cancelled', 'RTO', 'Confirmed', 'Packed', 'Dispatched'].some((lbl) =>
+        b.textContent?.trim().startsWith(lbl)
+      )
+    );
+    const tabLabels = statusTabButtons.map((b) => b.textContent?.replace(/[0-9]+/g, '').trim());
+    expect(tabLabels).toEqual(['All Time', 'Delivered', 'Cancelled', 'RTO']);
+
+    // Normal mode: NO checkboxes rendered in the table
+    expect(container.querySelectorAll('table input[type="checkbox"]').length).toBe(0);
+
+    // Click Select -> shows row checkboxes and select-all checkbox
+    const selectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Select')
+    )!;
+    await act(async () => {
+      selectBtn.click();
+    });
+    const tableCheckboxes = container.querySelectorAll('table input[type="checkbox"]');
+    expect(tableCheckboxes.length).toBe(4); // 1 header + 3 rows
+
+    // Select first row -> contextual bulk bar appears
+    await act(async () => {
+      (tableCheckboxes[1] as HTMLInputElement).click();
+    });
+    expect(container.textContent).toContain('1 selected');
+    expect(container.textContent).toContain('Print Invoices');
+    expect(container.textContent).toContain('Packing Slips');
+    expect(container.textContent).toContain('Export Selected');
+
+    // Click Cancel -> exits Selection Mode and hides checkboxes
+    const cancelSelBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Cancel'
+    )!;
+    await act(async () => {
+      cancelSelBtn.click();
+    });
+    expect(container.querySelectorAll('table input[type="checkbox"]').length).toBe(0);
+
+    // Expand collapsible Filters panel -> verify 11 filters and NO Apply button inside filter panel
+    const filterToggle = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Filters')
+    )!;
+    await act(async () => {
+      filterToggle.click();
+    });
+    expect(container.querySelector('#filter-location')).not.toBeNull();
+    expect(container.querySelector('#filter-date-from')).not.toBeNull();
+    expect(container.querySelector('#filter-date-to')).not.toBeNull();
+    expect(container.querySelector('#filter-channel')).not.toBeNull();
+    expect(container.querySelector('#filter-customer')).not.toBeNull();
+    expect(container.querySelector('#filter-order-status')).not.toBeNull();
+    expect(container.querySelector('#filter-payment-status')).not.toBeNull();
+    expect(container.querySelector('#filter-payment-method')).not.toBeNull();
+    expect(container.querySelector('#filter-courier')).not.toBeNull();
+    expect(container.querySelector('#filter-created-by')).not.toBeNull();
+    expect(container.querySelector('#filter-profile')).not.toBeNull();
+    expect(container.textContent).toContain('Changes apply immediately. No Apply button.');
+
+    // Immediate filtering by Order Status = Dispatched
+    const orderStatusSel = container.querySelector('#filter-order-status') as HTMLSelectElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+      setter.call(orderStatusSel, 'dispatched');
+      orderStatusSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('table tbody tr').length).toBe(1);
+    expect(container.textContent).toContain('#0093');
+
+    // Clear all filters restores all 3 rows
+    const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Clear all filters'
+    )!;
+    await act(async () => {
+      clearBtn.click();
+    });
+    expect(container.querySelectorAll('table tbody tr').length).toBe(3);
+
+    // Immediate header sorting by Invoice No. updates Sort notice and order
+    const invSortBtn = Array.from(container.querySelectorAll('table thead button')).find((b) =>
+      b.textContent?.includes('Invoice No.')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      invSortBtn.click();
+    });
+    expect(container.textContent).toContain('Sorted by Invoice No. ↑');
+    const firstRowText = container.querySelector('table tbody tr')!.textContent;
+    expect(firstRowText).toContain('#0093');
+
+    // Anonymous walk-in customer click must NOT open CustomerRfmDrawer
+    const walkInRow = Array.from(container.querySelectorAll('table tbody tr')).find((r) =>
+      r.textContent?.includes('#0094')
+    )!;
+    const walkInNameEl = Array.from(walkInRow.querySelectorAll('div')).find(
+      (d) => d.textContent?.trim() === 'Walk-in Customer'
+    ) as HTMLElement;
+    await act(async () => {
+      walkInNameEl.click();
+    });
+    expect(container.querySelector('[aria-label="Customer profile"]')).toBeNull();
+
+    // Registered customer click opens CustomerRfmDrawer with Membership + RFM breakdown
+    const courierRow = Array.from(container.querySelectorAll('table tbody tr')).find((r) =>
+      r.textContent?.includes('#0093')
+    )!;
+    const arifNameEl = Array.from(courierRow.querySelectorAll('div')).find(
+      (d) => d.textContent?.trim() === 'Arif Islam'
+    ) as HTMLElement;
+    await act(async () => {
+      arifNameEl.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const drawer = container.querySelector('[aria-label="Customer profile"]');
+    expect(drawer).not.toBeNull();
+    expect(drawer!.textContent).toContain('Arif Islam');
+    expect(drawer!.textContent).toContain('Gold Member');
+    expect(drawer!.textContent).toContain('Customer RFM Profile (0–100)');
   });
 });

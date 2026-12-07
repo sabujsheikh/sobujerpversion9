@@ -7,6 +7,30 @@ import {
 } from '../../lib/orderFinancials';
 
 export const PAGE_SIZE_OPTIONS = [25, 50, 100, 500, 1000, 0];
+export const ALL_ORDERS_PAGE_SIZE_OPTIONS = [8, 15, 25, 50, 100, 0];
+
+export function shortInvoiceRef(invoiceNumber?: string): string {
+  const raw = String(invoiceNumber || '').trim();
+  if (!raw) return '—';
+  const parts = raw.split('-');
+  const tail = parts[parts.length - 1] || raw;
+  return tail.startsWith('#') ? tail : `#${tail}`;
+}
+
+export function isEligibleCustomerProfile(
+  order?: Partial<Order> | null,
+  matchedCustomer?: Partial<Customer> | null
+): boolean {
+  if (!order && !matchedCustomer) return false;
+  if (order?.customer_id === 'cust_walkin_anon') return false;
+  if (matchedCustomer?.id === 'cust_walkin_anon' || matchedCustomer?.is_anonymous) return false;
+  const rawName = String(matchedCustomer?.name || order?.customer_name || '').trim();
+  if (/^walk-in customer$/i.test(rawName)) return false;
+  const rawPhone = String(matchedCustomer?.phone || order?.customer_phone || '').trim();
+  if (!rawPhone || rawPhone === '—' || rawPhone === '-') return false;
+  const digits = rawPhone.replace(/\D/g, '');
+  return digits.length >= 10;
+}
 
 export {
   computeOrderPaymentSummary,

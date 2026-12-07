@@ -345,6 +345,7 @@ export interface Customer {
   membership_birthday_month?: number;
   membership_last_activity_at?: string;
   membership_notes?: string;
+  advance_balance?: number;
 }
 
 export type MembershipTierKey = 'silver' | 'gold' | 'platinum';
@@ -1361,6 +1362,9 @@ export interface Supplier {
   currency: CurrencyCode;
   default_exchange_rate: number; // e.g. 33.0 for AED, 122.0 for USD
   balance_payable: number; // In BDT
+  advance_balance?: number; // Supplier prepayment / credit balance in BDT
+  opening_balance_payable?: number; // Explicit initial opening payable if seeded/created without PO
+  opening_payable_paid_bdt?: number; // Settled portion of opening_balance_payable
   payment_terms: string; // 'Advance' | 'Net 30' | '50% Advance, 50% on BL' | 'COD'
   tax_id_or_trade_license?: string;
   notes?: string;
@@ -3295,6 +3299,184 @@ export interface PaymentSyncHeartbeatRecord {
   rescan_requested_days: number;
   error_summary: string | null;
   received_at: string;
+}
+
+// --- RECEIVE / PAY MONEY MODULE TYPES ---
+
+export type PartyRoleType = 'customer' | 'supplier';
+
+export type PartyPaymentActionType =
+  | 'receive'
+  | 'pay'
+  | 'advance_apply'
+  | 'customer_refund'
+  | 'supplier_refund';
+
+export type PartyPaymentMethod = 'cash' | 'bkash' | 'nagad' | 'bank' | 'card' | 'advance';
+
+export type PartyTransactionKind =
+  | 'opening_balance'
+  | 'sale'
+  | 'payment_received'
+  | 'advance_receipt'
+  | 'advance_applied'
+  | 'sales_return'
+  | 'customer_refund'
+  | 'purchase'
+  | 'payment_made'
+  | 'supplier_advance'
+  | 'purchase_return'
+  | 'supplier_refund';
+
+export interface PartyPaymentAllocation {
+  invoice_id: string;
+  invoice_number: string;
+  invoice_date: string;
+  invoice_total: number;
+  amount_allocated: number;
+  remaining_due_after: number;
+}
+
+export interface PartyPaymentEditHistoryEntry {
+  edited_at: string;
+  edited_by: string;
+  edited_by_name: string;
+  previous_amount: number;
+  previous_payment_date: string;
+  previous_method: PartyPaymentMethod;
+  previous_account_id: string;
+  previous_note?: string;
+}
+
+export interface PartyPaymentRecord {
+  id: string;
+  voucher_number: string;
+  party_type: PartyRoleType;
+  party_id: string;
+  party_name: string;
+  party_phone?: string;
+  action_type: PartyPaymentActionType;
+  tx_kind: PartyTransactionKind;
+  amount: number;
+  allocated_total: number;
+  advance_delta: number;
+  payment_date: string; // YYYY-MM-DD
+  payment_method: PartyPaymentMethod;
+  payment_account_id: string;
+  payment_account_name: string;
+  transaction_ref?: string;
+  note?: string;
+  idempotency_key?: string;
+  allocations: PartyPaymentAllocation[];
+  linked_order_payment_ids?: { order_id: string; payment_id: string }[];
+  journal_entry_id?: string;
+  status: 'completed' | 'reversed';
+  reversed_at?: string;
+  reversed_by?: string;
+  reversed_by_name?: string;
+  reversal_reason?: string;
+  reversal_journal_entry_id?: string;
+  edit_history?: PartyPaymentEditHistoryEntry[];
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PartyUnpaidInvoice {
+  invoice_id: string;
+  invoice_number: string;
+  invoice_date: string;
+  total: number;
+  paid: number;
+  due: number;
+  source: 'order' | 'purchase_order' | 'opening_balance';
+  status_label?: string;
+}
+
+export interface PartyLedgerRow {
+  id: string;
+  date: string;
+  created_at: string;
+  tx_kind: PartyTransactionKind;
+  type_label: string;
+  reference: string;
+  details: string;
+  bill: number | null;
+  paid: number | null;
+  balance: number;
+  status: 'completed' | 'reversed';
+  action_type?: PartyPaymentActionType;
+  party_payment_id?: string;
+  order_id?: string;
+  purchase_order_id?: string;
+  return_id?: string;
+  payment_method?: string;
+  payment_account_id?: string;
+  payment_account_name?: string;
+  transaction_ref?: string;
+  note?: string;
+  allocations?: PartyPaymentAllocation[];
+  reversal_reason?: string;
+  reversed_at?: string;
+  reversed_by_name?: string;
+  created_by_name?: string;
+  can_view_detail: boolean;
+  can_print_voucher: boolean;
+  can_edit_reverse: boolean;
+}
+
+export interface PartyStatementResponse {
+  party_type: PartyRoleType;
+  party: {
+    id: string;
+    name: string;
+    phone: string;
+    address?: string;
+    currency?: CurrencyCode;
+  };
+  from_date: string | null;
+  to_date: string | null;
+  opening_balance_in_range: number;
+  summary: {
+    total_billed: number;
+    paid_or_returned: number;
+    outstanding_due: number;
+    advance_balance: number;
+    net_balance: number;
+    courier_cod_orders_count?: number;
+    courier_cod_total?: number;
+  };
+  unpaid_invoices: PartyUnpaidInvoice[];
+  transactions: PartyLedgerRow[];
+}
+
+export interface PartySummaryRow {
+  party_type: PartyRoleType;
+  party_id: string;
+  name: string;
+  phone: string;
+  total_billed: number;
+  paid_or_returned: number;
+  outstanding_due: number;
+  advance_balance: number;
+  net_balance: number;
+  unpaid_invoices_count: number;
+  last_activity_date?: string | null;
+}
+
+export interface ReceivePaySummaryResponse {
+  totals: {
+    total_customer_receivable: number;
+    total_customer_advance: number;
+    customers_with_due_count: number;
+    total_supplier_payable: number;
+    total_supplier_advance: number;
+    suppliers_with_due_count: number;
+    net_position: number;
+  };
+  customers: PartySummaryRow[];
+  suppliers: PartySummaryRow[];
 }
 
 

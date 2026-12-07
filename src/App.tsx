@@ -53,6 +53,7 @@ import { PaymentsView } from './components/accounting/PaymentsView';
 import { PaymentInboxView } from './components/payments/PaymentInboxView';
 import { PayableReceivableView } from './components/accounting/PayableReceivableView';
 import { ReconciliationView } from './components/accounting/ReconciliationView';
+import { ReceivePayMoneyView } from './components/accounting/receive-pay/ReceivePayMoneyView';
 import { PrintReportsView } from './components/dashboard/PrintReportsView';
 import { PricingEngineView } from './components/pricing/PricingEngineView';
 import { MarketIntelligenceView } from './components/pricing/MarketIntelligenceView';
@@ -227,6 +228,8 @@ const MainLayout: React.FC = () => {
         return <PaymentInboxView />;
       case '/accounting/payable-receivable':
         return <PayableReceivableView />;
+      case '/accounting/receive-pay':
+        return <ReceivePayMoneyView />;
       case '/accounting/payroll':
       case '/accounting/salary':
       case '/payroll':

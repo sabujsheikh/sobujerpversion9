@@ -39,6 +39,7 @@ export const LEGACY_PATH_ALIASES: Record<string, string> = {
   '/accounting/tax': '/accounting/reports',
   '/accounting/vat': '/accounting/reports',
   '/accounting/payment-accounts': '/accounting/payments',
+  '/accounting/receive-pay-money': '/accounting/receive-pay',
   '/accounting/journal': '/accounting/ledger',
   '/accounting/journals': '/accounting/ledger',
   '/operations/packaging': '/inventory/packaging',
@@ -67,6 +68,7 @@ export const PAGE_TITLE_OVERRIDES: Record<string, string> = {
   '/accounting/expenses': 'Expenses',
   '/accounting/payments': 'Payment Accounts',
   '/accounting/payment-accounts': 'Payment Accounts',
+  '/accounting/receive-pay': 'Receive / Pay Money',
   '/payment-inbox': 'Payment Inbox',
   '/accounting/payable-receivable': 'Payable & Receivable',
   '/accounting/payroll': 'Payroll',
@@ -264,6 +266,7 @@ export const NAV_CONFIG: NavItem[] = [
     ],
     children: [
       { label: 'Daily Cash', path: '/accounting/daily-cash', requiredCapabilities: ['manage_cashier_closing', 'view_accounts', 'manage_accounts', 'manage_accounting'] },
+      { label: 'Receive / Pay Money', path: '/accounting/receive-pay', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
       { label: 'Income & Sales', path: '/accounting/income', requiredCapabilities: ['view_accounts', 'view_sales_financial_ledger', 'manage_accounting'] },
       { label: 'Expenses', path: '/accounting/expenses', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },
       { label: 'Payment Accounts', path: '/accounting/payments', requiredCapabilities: ['view_accounts', 'manage_accounts', 'manage_accounting'] },

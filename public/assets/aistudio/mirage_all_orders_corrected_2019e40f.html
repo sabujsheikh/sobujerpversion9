@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirage ERP — All Sales & Orders (Corrected Prototype)</title>
+<style>
+:root{
+ --navy:#193653;--navy-hover:#244a6d;--ink:#202b38;--muted:#667085;--muted2:#8792a0;
+ --line:#e4e8ee;--line2:#eef1f5;--surface:#fff;--canvas:#f5f7fa;--header:#f8fafc;
+ --green:#16794b;--green-bg:#eaf6ef;--amber:#946200;--amber-bg:#fff5df;
+ --red:#ad3535;--red-bg:#fff0ef;--blue:#245a8d;--blue-bg:#edf4fb;--slate:#536273;--slate-bg:#f0f2f5;
+ --shadow:0 1px 2px rgba(16,24,40,.04),0 6px 22px rgba(16,24,40,.04);
+}
+*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font:13px Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Arial,sans-serif}
+button,input,select{font:inherit}button{cursor:pointer}
+.app{min-height:100vh;display:grid;grid-template-columns:190px minmax(0,1fr);grid-template-rows:48px minmax(0,1fr)}
+.topbar{grid-column:1/-1;height:48px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 18px;position:sticky;top:0;z-index:10}
+.brand{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:700;color:var(--navy)}.brand-mark{width:27px;height:27px;border-radius:7px;background:var(--navy);color:#fff;display:grid;place-items:center;font-weight:800}
+.top-actions{display:flex;align-items:center;gap:8px}.top-pill{border:1px solid var(--line);border-radius:7px;padding:6px 9px;background:#fff;color:var(--muted);font-size:11px}
+.sidebar{grid-row:2;background:#fff;border-right:1px solid var(--line);padding:13px 9px;min-height:calc(100vh - 48px)}
+.side-search{padding:8px 9px;margin:0 3px 13px;background:#f7f8fa;border:1px solid var(--line);border-radius:7px;color:#929ba7;font-size:11px}
+.nav-label{padding:9px 10px 5px;color:#8993a0;font-size:9px;font-weight:700;letter-spacing:.07em;text-transform:uppercase}
+.nav-item{height:33px;display:flex;align-items:center;gap:9px;padding:0 10px;border-radius:7px;margin:2px 0;color:#475467;font-size:11.5px}
+.nav-item.active{background:#edf2f7;color:var(--navy);font-weight:650;border-left:3px solid var(--navy);padding-left:7px}
+.nav-item.sub{padding-left:32px;height:29px}
+main{min-width:0;padding:19px 18px 28px}
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:13px}
+h1{font-size:19px;margin:0 0 4px;font-weight:650;letter-spacing:-.025em}.subtitle{font-size:11.5px;color:var(--muted)}
+.head-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 10px;color:#344054;font-size:11.5px;font-weight:550;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:#f8fafc;border-color:#cbd5e1}.btn.primary{background:var(--navy);border-color:var(--navy);color:#fff}.btn.primary:hover{background:var(--navy-hover)}
+.btn.selected{background:var(--navy);border-color:var(--navy);color:#fff}
+.view-toggle{display:flex;border:1px solid var(--line);padding:3px;border-radius:8px;background:#fff}.view-toggle button{border:0;background:transparent;color:var(--muted);padding:6px 9px;border-radius:6px;font-size:11px}.view-toggle button.selected{background:var(--navy);color:#fff;font-weight:600}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.status-strip{display:flex;align-items:center;gap:6px;overflow:auto;padding-bottom:10px;margin-bottom:0}
+.status-chip{flex:none;border:1px solid var(--line);border-radius:7px;padding:7px 10px;background:#fff;color:#536273;font-size:11.5px;display:flex;gap:8px;align-items:center}
+.status-chip strong{font-size:10.5px;color:#667085;background:#f0f2f5;border-radius:5px;padding:2px 5px}.status-chip.selected{background:var(--navy);border-color:var(--navy);color:#fff}.status-chip.selected strong{background:rgba(255,255,255,.17);color:#fff}
+.filter-card{margin-bottom:9px;overflow:visible}.filter-head{height:39px;padding:0 12px;display:flex;align-items:center;justify-content:space-between}
+.filter-toggle{border:0;background:transparent;color:#344054;font-size:11.5px;font-weight:650;display:flex;align-items:center;gap:8px;padding:3px}
+.funnel{height:19px;width:19px;border-radius:5px;background:#edf3f7;color:var(--navy);display:grid;place-items:center;font-size:10px}
+.filter-meta{font-size:10.5px;color:#7b8794;font-weight:400}.chev{color:#667085;transition:transform .15s}.filter-card.open .chev{transform:rotate(180deg)}
+.filter-body{display:none;border-top:1px solid var(--line2);padding:12px;grid-template-columns:repeat(4,minmax(130px,1fr));gap:10px 12px}
+.filter-card.open .filter-body{display:grid}.field{min-width:0}.field label{display:block;font-size:10.5px;color:#475467;font-weight:600;margin-bottom:4px}
+.field input,.field select{width:100%;height:31px;border:1px solid #d8dee7;background:#fff;border-radius:6px;padding:0 8px;color:#344054;font-size:11px;outline:none}
+.field input:focus,.field select:focus,.search:focus{border-color:#8aa0b7;box-shadow:0 0 0 3px rgba(25,54,83,.08)}
+.filter-foot{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding-top:2px}.link-btn{border:0;background:transparent;color:var(--navy);font-size:11px;font-weight:600;padding:4px}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;margin-bottom:8px;min-height:47px}
+.tool-left,.tool-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.count{font-size:10.8px;color:var(--muted);margin-right:2px;white-space:nowrap}
+.tiny-btn{height:30px;border:1px solid var(--line);background:#fff;border-radius:6px;padding:0 9px;color:#475467;font-size:11px;display:inline-flex;align-items:center;gap:5px}.tiny-btn:hover{background:#f8fafc}
+.tiny-btn.select-mode{border-color:#9aabba;color:var(--navy);background:#f3f6f9}.tiny-btn.select-mode.active{background:var(--navy);border-color:var(--navy);color:#fff}
+.search-wrap{position:relative}.search-icon{position:absolute;left:9px;top:8px;color:#8b96a4;font-size:11px}.search{height:30px;width:230px;border:1px solid #d8dee7;border-radius:7px;padding:0 9px 0 27px;font-size:11px;outline:none}
+.columns-wrap{position:relative}.column-menu,.bulk-menu{display:none;position:absolute;right:0;top:34px;background:#fff;border:1px solid var(--line);box-shadow:0 8px 28px rgba(16,24,40,.13);border-radius:8px;width:210px;padding:9px;z-index:8}
+.column-menu.show,.bulk-menu.show{display:block}.column-menu h4{margin:2px 4px 7px;font-size:11.5px}
+.column-option{display:flex;align-items:center;gap:7px;padding:5px 4px;color:#475467;font-size:10.8px}.column-option input{accent-color:var(--navy)}
+.selection-bar{display:none;align-items:center;gap:6px;flex-wrap:wrap}.selection-bar.show{display:flex}.selection-count{font-size:10.8px;color:var(--navy);font-weight:650;padding:0 4px}
+.table-card{overflow:hidden}.table-scroll{overflow:auto;max-width:100%;scrollbar-color:#c5ccd5 #f5f6f8;scrollbar-width:thin}
+table{border-collapse:separate;border-spacing:0;width:100%;min-width:1270px;table-layout:fixed}
+thead th{background:#f8fafc;border-bottom:1px solid #dfe5ec;border-right:1px solid #edf0f4;color:#667085;font-weight:650;font-size:9.2px;letter-spacing:.02em;text-transform:uppercase;text-align:left;padding:8px 6px;height:39px;line-height:1.15;white-space:normal;position:sticky;top:0;z-index:2}
+thead th:last-child{border-right:0}
+tbody td{height:66px;border-bottom:1px solid #edf0f4;padding:7px 7px;vertical-align:middle;font-size:10.8px;color:#344054;overflow:hidden;text-overflow:ellipsis}
+tbody tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfd}
+.sortable{border:0;background:none;padding:0;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer}.sort{color:#a1aab6;font-size:10px}.sort.active{color:var(--navy)}
+.invoice{font-weight:700;color:var(--navy);white-space:nowrap;font-size:11.5px}
+.date-main{font-size:10.8px;font-weight:550;color:#344054;white-space:nowrap}.subline{display:block;color:#84909e;font-size:10px;margin-top:2px;white-space:nowrap}
+.customer-name{font-weight:600;color:#273444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.customer-name.registered{cursor:pointer}.customer-name.registered:hover{color:var(--navy);text-decoration:underline}
+.customer-phone,.customer-address{font-size:9.8px;color:#7b8794;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.center{text-align:center}.right{text-align:right}.pill{display:inline-flex;align-items:center;justify-content:center;border-radius:5px;padding:3px 6px;font-size:9.8px;font-weight:600;white-space:nowrap}
+.green{background:var(--green-bg);color:var(--green)}.amber{background:var(--amber-bg);color:var(--amber)}.red{background:var(--red-bg);color:var(--red)}.blue{background:var(--blue-bg);color:var(--blue)}.gray{background:var(--slate-bg);color:var(--slate)}
+.channel{font-weight:550;color:#475467;white-space:nowrap}.num{font-weight:650;color:#344054;white-space:nowrap}
+.money{font-weight:600;color:#263546;white-space:nowrap}.money-sub{font-size:9.8px;white-space:nowrap;margin-top:2px}.money-sub.due{color:var(--red);font-weight:650}.money-sub.zero{color:#84909e;font-weight:400}
+.profile{display:flex;flex-direction:column;align-items:flex-start;gap:2px;line-height:1.1}.profile-rel{font-size:10px;font-weight:650;color:#344054}.profile-score{font-size:9.8px;color:#667085}.created{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;font-weight:550;color:#344054}
+.actions{display:flex;gap:2px;justify-content:center}.icon-btn{border:1px solid transparent;background:transparent;color:#667085;border-radius:5px;width:22px;height:23px;display:grid;place-items:center;font-size:12px}.icon-btn:hover{background:#eef2f6;color:var(--navy)}
+.row-select{width:13px;height:13px;accent-color:var(--navy);cursor:pointer}.select-cell{display:none;width:27px;text-align:center}.selection-mode .select-cell{display:table-cell}
+.bulk-tools{display:none;align-items:center;gap:6px;flex-wrap:wrap}.bulk-tools.show{display:flex}
+.table-foot{display:flex;align-items:center;justify-content:space-between;padding:9px 11px;color:#667085;font-size:10.8px;border-top:1px solid var(--line);background:#fff}
+.pagination{display:flex;align-items:center;gap:7px}.page-btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:4px 7px;color:#536273}.page-size{height:27px;border:1px solid var(--line);border-radius:6px;padding:0 6px;color:#475467;background:#fff;font-size:10.5px}
+.fin-cell{font-size:10.5px;white-space:nowrap}.drawer-backdrop{display:none;position:fixed;inset:0;background:rgba(16,24,40,.42);z-index:40}.drawer-backdrop.open{display:block}
+.drawer{position:absolute;right:0;top:0;height:100%;width:min(485px,94vw);background:#fff;box-shadow:-10px 0 30px rgba(16,24,40,.15);overflow:auto;padding:17px}
+.drawer-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid var(--line);padding-bottom:12px}
+.drawer-name{font-size:16px;font-weight:700}.drawer-sub{font-size:11px;color:var(--muted);margin-top:5px}
+.drawer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.metric{border:1px solid var(--line);border-radius:8px;padding:10px}.metric-label{font-size:9.5px;color:var(--muted);text-transform:uppercase;font-weight:650}.metric-value{font-size:17px;font-weight:700;margin-top:4px}
+.rfm-panel{background:#f7f8fa;border:1px solid var(--line);border-radius:9px;padding:12px;margin:12px 0}
+.rfm-triple{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.rfm-score-card{background:#fff;border:1px solid var(--line);border-radius:7px;padding:8px}
+.recent-order{border-top:1px solid var(--line);padding:9px 0}.toast{position:fixed;right:18px;bottom:18px;background:#243b53;color:#fff;padding:10px 13px;border-radius:8px;font-size:11px;box-shadow:0 8px 26px rgba(0,0,0,.18);display:none;z-index:60}.toast.show{display:block}
+.kpi-strip{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:10px}.kpi{padding:10px 11px}.kpi-label{font-size:9px;color:#667085;font-weight:650;text-transform:uppercase}.kpi-value{font-size:15px;font-weight:700;margin-top:3px}
+.notice{margin:8px 2px;color:#84909e;font-size:9.8px;display:flex;justify-content:space-between}
+@media(max-width:1350px){.app{grid-template-columns:60px minmax(0,1fr)}.sidebar{padding:10px 5px}.side-search,.nav-label,.nav-item span:not(.nav-dot){display:none}.nav-item{justify-content:center;padding:0}.nav-item.active{padding:0;border-left:0}main{padding:15px 12px}.filter-body{grid-template-columns:repeat(3,minmax(125px,1fr))}}
+@media(max-width:900px){.app{grid-template-columns:1fr}.sidebar{display:none}.page-head{display:block}.head-actions{margin-top:10px}.filter-body{grid-template-columns:repeat(2,minmax(0,1fr))}.toolbar{align-items:flex-start;flex-direction:column}.search{width:min(78vw,320px)}.kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.filter-body{grid-template-columns:1fr}.top-actions .top-pill:first-child{display:none}.head-actions{align-items:flex-start}.rfm-triple{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+ <div class="brand"><span class="brand-mark">M</span> Mirage Perfumes <span style="width:7px;height:7px;border-radius:50%;background:#2eaa75"></span></div>
+ <div class="top-actions">
+  <span class="top-pill">Workspace · Main Office</span>
+  <span class="top-pill">7 Dec 2026</span>
+  <label class="top-pill">Preview role:
+   <select id="roleSelect" style="border:0;background:transparent;color:#344054;font-size:11px"><option value="owner">Owner</option><option value="staff">Employee</option></select>
+  </label>
+ </div>
+</header>
+<aside class="sidebar">
+ <div class="side-search">⌕ &nbsp; Search menu...</div>
+ <div class="nav-item"><span class="nav-dot">▦</span><span>Dashboard</span></div>
+ <div class="nav-label">Sales & Operations</div>
+ <div class="nav-item active"><span class="nav-dot">▤</span><span>Orders</span></div>
+ <div class="nav-item sub"><span>All Sales & Orders</span></div>
+ <div class="nav-item sub"><span>New Order</span></div>
+ <div class="nav-item sub"><span>Walk-in Sale</span></div>
+ <div class="nav-item"><span class="nav-dot">♧</span><span>Customers</span></div>
+ <div class="nav-item"><span class="nav-dot">▧</span><span>Products & Inventory</span></div>
+ <div class="nav-item"><span class="nav-dot">⇢</span><span>Purchasing</span></div>
+ <div class="nav-item"><span class="nav-dot">▱</span><span>Courier</span></div>
+ <div class="nav-label">Administration</div>
+ <div class="nav-item"><span class="nav-dot">▣</span><span>Finance & Cash</span></div>
+ <div class="nav-item"><span class="nav-dot">♙</span><span>HR</span></div>
+</aside>
+<main>
+ <div class="page-head">
+  <div><h1>All Sales &amp; Orders</h1><div class="subtitle">Complete historical sales ledger across Walk-in POS, Messenger, Website, WhatsApp and other sales channels.</div></div>
+  <div class="head-actions">
+   <div class="view-toggle" id="viewToggle"><button id="operationalBtn">Operational View</button><button id="financialBtn" class="selected">Financial View (Owner)</button></div>
+   <button class="btn" id="orderCount">12 Orders</button><button class="btn" id="exportBtn">↓ Export CSV</button><button class="btn primary" id="addSaleBtn">＋ Add Sale</button>
+  </div>
+ </div>
+
+ <div class="kpi-strip" id="financialKpis">
+  <div class="card kpi"><div class="kpi-label">Recognized Sales (Filtered)</div><div class="kpi-value">৳28,550</div></div>
+  <div class="card kpi"><div class="kpi-label">Product COGS</div><div class="kpi-value">৳17,300</div></div>
+  <div class="card kpi"><div class="kpi-label">Confirmed Courier Cost</div><div class="kpi-value">৳490</div></div>
+  <div class="card kpi"><div class="kpi-label">Pending Courier Fees</div><div class="kpi-value">2 records</div></div>
+  <div class="card kpi"><div class="kpi-label">Net Contribution</div><div class="kpi-value">৳9,860</div></div>
+ </div>
+
+ <div class="status-strip" id="statusStrip">
+  <button class="status-chip selected" data-status="All">All Time <strong id="countAll">12</strong></button>
+  <button class="status-chip" data-status="Delivered">Delivered <strong id="countDelivered">6</strong></button>
+  <button class="status-chip" data-status="Cancelled">Cancelled <strong id="countCancelled">1</strong></button>
+  <button class="status-chip" data-status="RTO">RTO <strong id="countRto">1</strong></button>
+ </div>
+
+ <section class="card filter-card" id="filterCard">
+  <div class="filter-head">
+   <button class="filter-toggle" id="filterToggle"><span class="funnel">▽</span> Filters <span class="filter-meta" id="filterMeta">All records</span></button>
+   <span class="chev">⌄</span>
+  </div>
+  <div class="filter-body">
+   <div class="field"><label for="locationFilter">Business Location</label><select id="locationFilter"><option value="">All locations</option><option>Showroom / Retail</option><option>Main Warehouse</option><option>Online</option></select></div>
+   <div class="field"><label for="dateFrom">Date From</label><input type="date" id="dateFrom"></div>
+   <div class="field"><label for="dateTo">Date To</label><input type="date" id="dateTo"></div>
+   <div class="field"><label for="channelFilter">Sales Channel</label><select id="channelFilter"><option value="">All channels</option><option>Walk-in</option><option>Messenger</option><option>Website</option><option>WhatsApp</option><option>Phone</option></select></div>
+   <div class="field"><label for="customerFilter">Customer</label><input id="customerFilter" placeholder="Name or phone number"></div>
+   <div class="field"><label for="orderFilter">Order Status</label><select id="orderFilter"><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Dispatched</option><option>Delivered</option><option>Cancelled</option><option>RTO</option></select></div>
+   <div class="field"><label for="paymentFilter">Payment Status</label><select id="paymentFilter"><option value="">All payment statuses</option><option>Paid</option><option>Partial</option><option>Due</option><option>Refunded</option></select></div>
+   <div class="field"><label for="methodFilter">Payment Method</label><select id="methodFilter"><option value="">All methods</option><option>Cash</option><option>bKash</option><option>Nagad</option><option>Bank</option><option>Card</option><option>Multiple</option></select></div>
+   <div class="field"><label for="courierFilter">Courier / Fulfillment</label><select id="courierFilter"><option value="">All methods</option><option>Steadfast</option><option>Pathao</option><option>CarryBee</option><option>In-house Delivery</option><option>Self Pickup</option><option>Walk-in Pickup</option></select></div>
+   <div class="field"><label for="createdFilter">Created By</label><select id="createdFilter"><option value="">All employees</option><option>Sabuj Sheikh</option><option>Tanvir Ahmed</option><option>Rafi</option></select></div>
+   <div class="field"><label for="profileFilter">Customer Reliability</label><select id="profileFilter"><option value="">All profiles</option><option>Reliable</option><option>Review</option><option>High Risk</option><option>Unrated</option></select></div>
+   <div class="filter-foot"><span class="filter-meta">Changes apply immediately. No Apply button.</span><button class="link-btn" id="clearFilters">Clear all filters</button></div>
+  </div>
+ </section>
+
+ <section class="card toolbar">
+  <div class="tool-left">
+   <span class="count" id="showingCount">Showing 1–8 of 12</span>
+   <button class="tiny-btn" id="refreshBtn">↻ Refresh</button>
+   <button class="tiny-btn select-mode" id="selectBtn">☑ Select</button>
+   <div class="selection-bar" id="selectionBar">
+    <span class="selection-count" id="selectedCount">0 selected</span>
+    <button class="tiny-btn" id="printInvoicesBtn">▤ Print Invoices</button>
+    <button class="tiny-btn" id="printSlipsBtn">▤ Packing Slips</button>
+    <button class="tiny-btn" id="exportSelectedBtn">↓ Export Selected</button>
+    <button class="tiny-btn" id="cancelSelectionBtn">Cancel</button>
+   </div>
+   <div class="columns-wrap"><button class="tiny-btn" id="columnsBtn">☷ Columns ▾</button><div class="column-menu" id="columnMenu"><h4>Visible columns</h4><div id="columnOptions"></div></div></div>
+  </div>
+  <div class="tool-right"><div class="search-wrap"><span class="search-icon">⌕</span><input class="search" id="globalSearch" placeholder="Search invoice, customer, phone, consignment..."></div></div>
+ </section>
+
+ <section class="card table-card">
+  <div class="table-scroll" id="tableScroll">
+   <table id="ordersTable">
+    <colgroup id="colgroup"></colgroup>
+    <thead><tr id="tableHead"></tr></thead>
+    <tbody id="orderRows"></tbody>
+   </table>
+  </div>
+  <div class="table-foot"><span id="footerCount">Showing 1–8 of 12 orders</span><div class="pagination"><button class="page-btn" id="prevBtn">‹</button><span id="pageText">Page 1 of 2</span><button class="page-btn" id="nextBtn">›</button><select class="page-size" id="pageSize"><option>8</option><option>15</option><option>25</option><option>50</option></select></div></div>
+ </section>
+ <div class="notice"><span>Prototype data is illustrative. Filters and sorting update immediately.</span><span id="sortNote">Sorted by Date ↓</span></div>
+</main>
+</div>
+
+<div class="drawer-backdrop" id="drawerBackdrop">
+ <aside class="drawer" role="dialog" aria-modal="true" aria-label="Customer profile">
+  <div class="drawer-head">
+   <div><div class="drawer-name" id="drawerName">Customer Name</div><div class="drawer-sub" id="drawerPhone">Phone</div><div class="drawer-sub" id="drawerAddress">Address</div></div>
+   <button class="tiny-btn" id="closeDrawer">✕</button>
+  </div>
+  <div class="rfm-panel">
+   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px"><strong>Customer RFM Profile (0–100)</strong><strong id="drawerScore">82 / 100</strong></div>
+   <div class="rfm-triple">
+    <div class="rfm-score-card"><div class="metric-label">Recency (0–30)</div><div class="metric-value" id="drawerRecency">24</div><div class="drawer-sub">Recent purchase</div></div>
+    <div class="rfm-score-card"><div class="metric-label">Frequency (0–35)</div><div class="metric-value" id="drawerFrequency">28</div><div class="drawer-sub">Order history</div></div>
+    <div class="rfm-score-card"><div class="metric-label">Monetary (0–35)</div><div class="metric-value" id="drawerMonetary">30</div><div class="drawer-sub" id="drawerLifetime">Lifetime spend</div></div>
+   </div>
+  </div>
+  <div class="drawer-grid">
+   <div class="metric"><div class="metric-label">Lifetime Spend</div><div class="metric-value" id="drawerSpend">৳42,500</div></div>
+   <div class="metric"><div class="metric-label">Average Order Value</div><div class="metric-value" id="drawerAov">৳3,542</div></div>
+   <div class="metric"><div class="metric-label">Delivery Rate</div><div class="metric-value" id="drawerDelivery" style="color:var(--green)">96%</div></div>
+   <div class="metric"><div class="metric-label">RTO / Cancelled</div><div class="metric-value" id="drawerRto">1 / 0</div></div>
+  </div>
+  <div class="metric" style="margin-bottom:10px"><div class="metric-label">Preferred Channel / Fulfillment</div><div class="metric-value" style="font-size:12px" id="drawerPreference">Messenger · Steadfast</div></div>
+  <div class="metric-label" style="margin:12px 0 5px">Recent Orders</div>
+  <div id="drawerOrders"></div>
+ </aside>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const orders=[
+ {id:'o93',invoice:'INV-2026-0093',date:'2026-09-24T20:15:00',customer:'Imran Ahmed',phone:'01819000003',address:'Uttara, Dhaka',registered:true,channel:'Messenger',status:'Delivered',items:3,paymentStatus:'Partial',method:'bKash',paid:1500,due:2000,cod:2000,courier:'Steadfast',consignment:'SDF-240093',relation:'Returning',score:26,reliability:'Review',created:'Tanvir Ahmed',location:'Online',shippingFee:100,courierCharge:80,codFee:20,tax:0,adjustment:0,expectedPayout:1900,actualPayout:1900,variance:0,settlement:'Matched',revenue:8900,cogs:7000,spend:5500,ordersCount:5,delivered:2,rto:1,cancelled:0,recency:12,frequency:14,monetary:14,preferred:'Messenger · Steadfast'},
+ {id:'o92',invoice:'INV-2026-0092',date:'2026-09-24T08:15:00',customer:'Hasan Mahmud',phone:'01712000002',address:'Mirpur, Dhaka',registered:true,channel:'Walk-in',status:'Delivered',items:1,paymentStatus:'Paid',method:'bKash',paid:3400,due:0,cod:0,courier:'Walk-in pickup',consignment:'',relation:'Regular',score:26,reliability:'Reliable',created:'Tanvir Ahmed',location:'Showroom / Retail',shippingFee:0,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Not Applicable',revenue:3400,cogs:2100,spend:3400,ordersCount:2,delivered:2,rto:0,cancelled:0,recency:22,frequency:4,monetary:0,preferred:'Walk-in · Showroom'},
+ {id:'o91',invoice:'INV-2026-0091',date:'2026-09-24T17:30:00',customer:'Rafiq Islam',phone:'01712000001',address:'Dhanmondi, Dhaka',registered:true,channel:'Walk-in',status:'Delivered',items:1,paymentStatus:'Paid',method:'Cash',paid:2750,due:0,cod:0,courier:'Walk-in pickup',consignment:'',relation:'Regular',score:40,reliability:'Reliable',created:'Tanvir Ahmed',location:'Showroom / Retail',shippingFee:0,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Not Applicable',revenue:2750,cogs:1600,spend:5500,ordersCount:2,delivered:2,rto:0,cancelled:0,recency:25,frequency:7,monetary:8,preferred:'Walk-in · Showroom'},
+ {id:'o90',invoice:'INV-2026-0090',date:'2026-09-23T14:20:00',customer:'Nusrat Jahan',phone:'01912000004',address:'Banani, Dhaka',registered:true,channel:'Website',status:'Dispatched',items:2,paymentStatus:'Paid',method:'Multiple',paid:5250,due:0,cod:0,courier:'Pathao',consignment:'PTH-230090',relation:'VIP',score:91,reliability:'Reliable',created:'Sabuj Sheikh',location:'Online',shippingFee:100,courierCharge:90,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Pending',revenue:5250,cogs:3000,spend:42000,ordersCount:14,delivered:13,rto:0,cancelled:1,recency:30,frequency:32,monetary:29,preferred:'Website · Pathao'},
+ {id:'o89',invoice:'INV-2026-0089',date:'2026-09-22T19:05:00',customer:'Sajid Karim',phone:'01612000005',address:'Chattogram',registered:true,channel:'Messenger',status:'Packed',items:2,paymentStatus:'Due',method:'—',paid:0,due:4100,cod:4100,courier:'Steadfast',consignment:'SDF-220089',relation:'New',score:0,reliability:'Unrated',created:'Rafi',location:'Online',shippingFee:120,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:null,actualPayout:null,variance:null,settlement:'Pending',revenue:0,cogs:0,spend:0,ordersCount:1,delivered:0,rto:0,cancelled:0,recency:0,frequency:0,monetary:0,preferred:'Messenger · Steadfast'},
+ {id:'o88',invoice:'INV-2026-0088',date:'2026-09-22T11:40:00',customer:'Mim Akter',phone:'01512000006',address:'Sylhet',registered:true,channel:'WhatsApp',status:'Confirmed',items:1,paymentStatus:'Partial',method:'Nagad',paid:500,due:1750,cod:1750,courier:'CarryBee',consignment:'CB-220088',relation:'Returning',score:63,reliability:'Reliable',created:'Sabuj Sheikh',location:'Online',shippingFee:120,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:null,actualPayout:null,variance:null,settlement:'Pending',revenue:0,cogs:0,spend:7000,ordersCount:3,delivered:3,rto:0,cancelled:0,recency:20,frequency:18,monetary:25,preferred:'WhatsApp · CarryBee'},
+ {id:'o87',invoice:'INV-2026-0087',date:'2026-09-21T16:10:00',customer:'Arif Hossain',phone:'01312000007',address:'Gazipur',registered:true,channel:'Website',status:'RTO',items:1,paymentStatus:'Refunded',method:'Bank',paid:2300,due:0,cod:0,courier:'Steadfast',consignment:'SDF-210087',relation:'Returning',score:37,reliability:'High Risk',created:'Tanvir Ahmed',location:'Online',shippingFee:100,courierCharge:120,codFee:0,tax:0,adjustment:0,expectedPayout:-120,actualPayout:-120,variance:0,settlement:'Matched',revenue:0,cogs:0,spend:2300,ordersCount:3,delivered:1,rto:2,cancelled:0,recency:10,frequency:10,monetary:17,preferred:'Website · Steadfast'},
+ {id:'o86',invoice:'INV-2026-0086',date:'2026-09-21T10:25:00',customer:'Walk-in Customer',phone:'—',address:'Mirage Showroom (Walk-in)',registered:false,channel:'Walk-in',status:'Delivered',items:1,paymentStatus:'Paid',method:'Cash',paid:1200,due:0,cod:0,courier:'Walk-in pickup',consignment:'',relation:'New',score:0,reliability:'Unrated',created:'Sabuj Sheikh',location:'Showroom / Retail',shippingFee:0,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Not Applicable',revenue:1200,cogs:700,spend:0,ordersCount:0,delivered:0,rto:0,cancelled:0,recency:0,frequency:0,monetary:0,preferred:'Walk-in · Showroom'},
+ {id:'o85',invoice:'INV-2026-0085',date:'2026-09-20T18:22:00',customer:'Farhan Kabir',phone:'01700000085',address:'Mohammadpur, Dhaka',registered:true,channel:'Phone',status:'Cancelled',items:2,paymentStatus:'Due',method:'—',paid:0,due:2950,cod:0,courier:'—',consignment:'',relation:'Regular',score:52,reliability:'Review',created:'Rafi',location:'Online',shippingFee:0,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Not Applicable',revenue:0,cogs:0,spend:8500,ordersCount:4,delivered:3,rto:0,cancelled:1,recency:19,frequency:14,monetary:24,preferred:'Phone · In-house'},
+ {id:'o84',invoice:'INV-2026-0084',date:'2026-09-20T12:05:00',customer:'Sohana Rahman',phone:'01800000084',address:'Bashundhara, Dhaka',registered:true,channel:'Messenger',status:'Delivered',items:4,paymentStatus:'Paid',method:'Cash',paid:8400,due:0,cod:8400,courier:'Steadfast',consignment:'SDF-200084',relation:'VIP',score:88,reliability:'Reliable',created:'Sabuj Sheikh',location:'Online',shippingFee:100,courierCharge:80,codFee:84,tax:0,adjustment:0,expectedPayout:8236,actualPayout:8236,variance:0,settlement:'Matched',revenue:8400,cogs:5400,spend:68000,ordersCount:20,delivered:19,rto:1,cancelled:0,recency:29,frequency:35,monetary:24,preferred:'Messenger · Steadfast'},
+ {id:'o83',invoice:'INV-2026-0083',date:'2026-09-19T20:40:00',customer:'Mahin Chowdhury',phone:'01900000083',address:'Rajshahi',registered:true,channel:'Website',status:'Dispatched',items:1,paymentStatus:'Due',method:'—',paid:0,due:1800,cod:1800,courier:'CarryBee',consignment:'CB-190083',relation:'New',score:0,reliability:'Unrated',created:'Tanvir Ahmed',location:'Online',shippingFee:120,courierCharge:85,codFee:18,tax:0,adjustment:0,expectedPayout:1677,actualPayout:null,variance:null,settlement:'Pending',revenue:0,cogs:0,spend:0,ordersCount:1,delivered:0,rto:0,cancelled:0,recency:0,frequency:0,monetary:0,preferred:'Website · CarryBee'},
+ {id:'o82',invoice:'INV-2026-0082',date:'2026-09-19T09:15:00',customer:'Tanjim Noor',phone:'01600000082',address:'Mirpur DOHS, Dhaka',registered:true,channel:'Walk-in',status:'Delivered',items:2,paymentStatus:'Paid',method:'Cash',paid:6100,due:0,cod:0,courier:'Walk-in pickup',consignment:'',relation:'Returning',score:74,reliability:'Reliable',created:'Rafi',location:'Showroom / Retail',shippingFee:0,courierCharge:0,codFee:0,tax:0,adjustment:0,expectedPayout:0,actualPayout:0,variance:0,settlement:'Not Applicable',revenue:6100,cogs:3700,spend:12000,ordersCount:5,delivered:5,rto:0,cancelled:0,recency:27,frequency:22,monetary:25,preferred:'Walk-in · Showroom'}
+];
+const operationalCols=[
+ ['invoice','Invoice No.',90,'left',true],['date','Date',96,'left',true],['customer','Customer & Address',148,'left'],['channel','Sales Channel',85,'center'],['status','Order Status',94,'center'],['items','Items',62,'center'],['paymentStatus','Payment Status',92,'center'],['method','Payment Method',86,'left'],['summary','Payment Summary',112,'right'],['cod','COD',64,'right'],['consignment','Consignment',108,'left'],['profile','Customer Profile',108,'left'],['created','Created By',101,'left']
+];
+const financialCols=[
+ ['finRevenue','Product Revenue',100,'right'],['finCogs','COGS',78,'right'],['finShip','Customer Shipping',110,'right'],['finCourier','Courier Charge',105,'right'],['finCodFee','COD Fee',78,'right'],['finTax','VAT / Tax',72,'right'],['finExpected','Expected Payout',110,'right'],['finActual','Actual Payout',105,'right'],['finVariance','Variance',92,'right'],['finSettlement','Settlement',100,'center']
+];
+const quickCol=['actions','Actions',72,'center'];
+let role='owner',view='financial',statusTab='All',sortKey='date',sortDir='desc',page=1,pageSize=8,selectMode=false,selected=new Set(),visible=new Set(operationalCols.map(c=>c[0])),filtersOpen=false;
+const $=id=>document.getElementById(id);
+const money=n=>'৳'+Math.round(Number(n||0)).toLocaleString('en-BD');
+const shortInvoice=v=>'#'+String(v).split('-').pop();
+const dateMain=v=>new Date(v).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'Asia/Dhaka'});
+const timeMain=v=>new Date(v).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:true,timeZone:'Asia/Dhaka'});
+function toast(s){$('toast').textContent=s;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),2400)}
+function statusTone(s){return ({Delivered:'green',Paid:'green',Confirmed:'blue',Packed:'blue',Dispatched:'blue',Partial:'amber',Due:'red',Cancelled:'red',RTO:'red',Refunded:'gray','High Risk':'red',Reliable:'green',Review:'amber',Unrated:'gray',Matched:'green',Pending:'amber'})[s]||'gray'}
+function profileAllowed(o){return Boolean(o.registered && o.phone && o.phone!=='—' && o.phone.replace(/\D/g,'').length>=10)}
+function showDrawer(o){
+ if(!profileAllowed(o)){toast('Anonymous walk-in customers do not have a customer profile.');return}
+ $('drawerName').textContent=o.customer;$('drawerPhone').textContent='☎ '+o.phone;$('drawerAddress').textContent='⌖ '+o.address;
+ $('drawerScore').textContent=`${o.score} / 100`;$('drawerRecency').textContent=o.recency;$('drawerFrequency').textContent=o.frequency;$('drawerMonetary').textContent=o.monetary;$('drawerLifetime').textContent=money(o.spend)+' lifetime';
+ $('drawerSpend').textContent=money(o.spend);$('drawerAov').textContent=money(o.spend/Math.max(1,o.ordersCount));$('drawerDelivery').textContent=(o.ordersCount?Math.round(o.delivered/o.ordersCount*100):0)+'%';$('drawerRto').textContent=`${o.rto} / ${o.cancelled}`;$('drawerPreference').textContent=o.preferred;
+ const related=orders.filter(x=>x.phone===o.phone&&x.registered).slice(0,5);
+ $('drawerOrders').innerHTML=related.map(x=>`<div class="recent-order"><div style="display:flex;justify-content:space-between;gap:8px"><strong>${shortInvoice(x.invoice)} · ${x.status}</strong><strong>${money(x.paid+x.due)}</strong></div><div class="drawer-sub">${dateMain(x.date)} · ${x.channel}</div></div>`).join('')||'<div class="drawer-sub">No recent orders.</div>';
+ $('drawerBackdrop').classList.add('open');
+}
+function closeDrawer(){$('drawerBackdrop').classList.remove('open')}
+function getFiltered(){
+ const q=$('globalSearch').value.trim().toLowerCase(),from=$('dateFrom').value,to=$('dateTo').value;
+ let a=orders.filter(o=>{
+  const matchQ=!q||[o.invoice,o.customer,o.phone,o.address,o.consignment,o.created].join(' ').toLowerCase().includes(q),day=o.date.slice(0,10);
+  const loc=$('locationFilter').value;
+  return matchQ&&(!loc||(loc==='Online'?o.location==='Online':loc===o.location))&&(!from||day>=from)&&(!to||day<=to)&&(!$('channelFilter').value||o.channel===$('channelFilter').value)&&(!$('customerFilter').value||[o.customer,o.phone].join(' ').toLowerCase().includes($('customerFilter').value.toLowerCase()))&&(!$('orderFilter').value||o.status===$('orderFilter').value)&&(!$('paymentFilter').value||o.paymentStatus===$('paymentFilter').value)&&(!$('methodFilter').value||o.method===$('methodFilter').value)&&(!$('courierFilter').value||o.courier===$('courierFilter').value)&&(!$('createdFilter').value||o.created===$('createdFilter').value)&&(!$('profileFilter').value||o.reliability===$('profileFilter').value)&&(statusTab==='All'||o.status===statusTab);
+ });
+ a.sort((x,y)=>{let p=x[sortKey],qv=y[sortKey];if(sortKey==='date'){p=new Date(p).getTime();qv=new Date(qv).getTime()}else if(sortKey==='invoice'){p=Number(x.invoice.split('-').pop());qv=Number(y.invoice.split('-').pop())}return (p<qv?-1:p>qv?1:0)*(sortDir==='asc'?1:-1)});
+ return a;
+}
+function activeCols(){return operationalCols.filter(c=>visible.has(c[0])).concat(view==='financial'&&role==='owner'?financialCols:[]).concat([quickCol])}
+function buildHead(){
+ const cols=activeCols();
+ $('ordersTable').classList.toggle('selection-mode',selectMode);
+ $('colgroup').innerHTML=(selectMode?'<col style="width:28px">':'')+cols.map(c=>`<col style="width:${c[2]}px">`).join('');
+ const selectHeader=selectMode?'<th class="select-cell"><input class="row-select" type="checkbox" id="selectAll" title="Select current page"></th>':'';
+ $('tableHead').innerHTML=selectHeader+cols.map(c=>`<th class="${c[3]}">${['invoice','date','summary','cod'].includes(c[0])?`<button class="sortable" data-sort="${c[0]}">${c[1]} <span class="sort">${sortKey===c[0]?(sortDir==='asc'?'↑':'↓'):'↕'}</span></button>`:c[1]}</th>`).join('');
+ if(selectMode){$('selectAll').onchange=e=>{const list=getFiltered().slice((page-1)*pageSize,page*pageSize);list.forEach(o=>e.target.checked?selected.add(o.id):selected.delete(o.id));render()}}
+}
+function financialCell(o,key){
+ const v={finRevenue:money(o.revenue),finCogs:money(o.cogs),finShip:money(o.shippingFee),finCourier:o.courierCharge?money(o.courierCharge):'—',finCodFee:o.codFee?money(o.codFee):'—',finTax:o.tax?money(o.tax):'—',finExpected:o.expectedPayout===null?'Pending':money(o.expectedPayout),finActual:o.actualPayout===null?'Pending':money(o.actualPayout),finVariance:o.variance===null?'—':money(o.variance),finSettlement:o.settlement}[key];
+ return `<td class="right fin-cell">${key==='finSettlement'?`<span class="pill ${statusTone(o.settlement)}">${v}</span>`:v}</td>`;
+}
+function render(){
+ const all=getFiltered(),pages=Math.max(1,Math.ceil(all.length/pageSize));if(page>pages)page=pages;
+ const slice=all.slice((page-1)*pageSize,page*pageSize),cols=activeCols();
+ buildHead();
+ $('orderRows').innerHTML=slice.map(o=>{
+  const isSel=selected.has(o.id),reg=profileAllowed(o),relTone=statusTone(o.reliability);
+  let cells={
+   invoice:`<td><span class="invoice" title="${o.invoice}">${shortInvoice(o.invoice)}</span></td>`,
+   date:`<td><div class="date-main">${dateMain(o.date)}</div><span class="subline">${timeMain(o.date)}</span></td>`,
+   customer:`<td><div class="customer-name ${reg?'registered':''}" ${reg?`data-customer="${o.id}" title="Open customer profile"`:`title="Anonymous walk-in customer"`}>${o.customer}</div><div class="customer-phone">${o.phone}</div><div class="customer-address" title="${o.address}">${o.address}</div></td>`,
+   channel:`<td class="center"><span class="channel">${o.channel}</span></td>`,
+   status:`<td class="center"><span class="pill ${statusTone(o.status)}">${o.status}</span></td>`,
+   items:`<td class="center"><span class="num">${o.items} ${o.items===1?'Item':'Items'}</span></td>`,
+   paymentStatus:`<td class="center"><span class="pill ${statusTone(o.paymentStatus)}">${o.paymentStatus}</span></td>`,
+   method:`<td>${o.method}</td>`,
+   summary:`<td class="right"><div class="money">Paid: ${money(o.paid)}</div><div class="money-sub ${o.due>0?'due':'zero'}">Due: ${money(o.due)}</div></td>`,
+   cod:`<td class="right">${o.cod?money(o.cod):'—'}</td>`,
+   consignment:`<td><div class="consignment">${o.consignment?`<strong>${o.courier}</strong><span class="subline">${o.consignment}</span>`:'—'}</div></td>`,
+   profile:`<td><div class="profile"><span class="profile-rel">${o.relation}</span><span class="profile-score">${o.score}/100</span><span class="pill profile-risk ${relTone}">${o.reliability}</span></div></td>`,
+   created:`<td><div class="created" title="${o.created}">${o.created}</div></td>`,
+   actions:`<td><div class="actions"><button class="icon-btn" data-action="view" data-id="${o.id}" title="View">◉</button><button class="icon-btn" data-action="print" data-id="${o.id}" title="Print">⎙</button><button class="icon-btn" data-action="more" data-id="${o.id}" title="More">⋯</button></div></td>`
+  };
+  const selectCell=selectMode?`<td class="select-cell"><input class="row-select row-check" type="checkbox" data-id="${o.id}" ${isSel?'checked':''}></td>`:'';
+  const extra=view==='financial'&&role==='owner'?financialCols.map(c=>financialCell(o,c[0])).join(''):'';
+  return `<tr>${selectCell}${cols.map(c=>cells[c[0]]||'').slice(0,operationalCols.filter(x=>visible.has(x[0])).length).join('')}${extra}${cells.actions}</tr>`;
+ }).join('');
+ // Event handlers
+ document.querySelectorAll('[data-customer]').forEach(el=>el.onclick=e=>{e.stopPropagation();showDrawer(orders.find(o=>o.id===el.dataset.customer))});
+ document.querySelectorAll('.row-check').forEach(el=>el.onchange=e=>{const id=e.target.dataset.id;e.target.checked?selected.add(id):selected.delete(id);renderSelectionBar();});
+ document.querySelectorAll('[data-action]').forEach(el=>el.onclick=()=>toast(el.dataset.action==='print'?'Invoice print preview (demo)':el.dataset.action==='view'?'Order details (demo)':'More actions (demo)'));
+ document.querySelectorAll('thead [data-sort]').forEach(el=>el.onclick=()=>{const k=el.dataset.sort;sortDir=sortKey===k?(sortDir==='asc'?'desc':'asc'):'asc';sortKey=k;page=1;render()});
+ $('showingCount').textContent=`Showing ${all.length?(page-1)*pageSize+1:0}–${Math.min(page*pageSize,all.length)} of ${all.length}`;
+ $('footerCount').textContent=`Showing ${all.length?(page-1)*pageSize+1:0}–${Math.min(page*pageSize,all.length)} of ${all.length} orders`;
+ $('pageText').textContent=`Page ${page} of ${pages}`;$('orderCount').textContent=`${all.length} Orders`;
+ $('prevBtn').disabled=page<=1;$('nextBtn').disabled=page>=pages;
+ $('countAll').textContent=orders.length;$('countDelivered').textContent=orders.filter(o=>o.status==='Delivered').length;$('countCancelled').textContent=orders.filter(o=>o.status==='Cancelled').length;$('countRto').textContent=orders.filter(o=>o.status==='RTO').length;
+ $('filterMeta').textContent=activeFilterCount()?`${activeFilterCount()} active`:'All records';
+ $('sortNote').textContent=`Sorted by ${sortKey} ${sortDir==='asc'?'↑':'↓'}`;
+ document.querySelectorAll('.status-chip').forEach(b=>b.classList.toggle('selected',b.dataset.status===statusTab));
+ renderSelectionBar();
+}
+function activeFilterCount(){return ['locationFilter','dateFrom','dateTo','channelFilter','customerFilter','orderFilter','paymentFilter','methodFilter','courierFilter','createdFilter','profileFilter','globalSearch'].filter(id=>$(id).value).length}
+function renderSelectionBar(){
+ const show=selected.size>0;$('selectionBar').classList.toggle('show',show);$('selectedCount').textContent=`${selected.size} selected`;
+ $('selectBtn').classList.toggle('active',selectMode);
+ $('selectBtn').textContent=selectMode?'✓ Selection Mode':'☑ Select';
+}
+function setRole(){role=$('roleSelect').value;if(role==='owner'){view='financial'}else{view='operational'}$('financialBtn').style.display=role==='owner'?'':'none';$('financialKpis').style.display=role==='owner'&&view==='financial'?'grid':'none';$('viewToggle').style.display=role==='owner'?'flex':'none';$('operationalBtn').classList.toggle('selected',view==='operational');$('financialBtn').classList.toggle('selected',view==='financial');page=1;render()}
+$('roleSelect').onchange=setRole;
+$('operationalBtn').onclick=()=>{view='operational';$('operationalBtn').classList.add('selected');$('financialBtn').classList.remove('selected');$('financialKpis').style.display='none';render()};
+$('financialBtn').onclick=()=>{if(role!=='owner')return;view='financial';$('financialBtn').classList.add('selected');$('operationalBtn').classList.remove('selected');$('financialKpis').style.display='grid';render()};
+$('filterToggle').onclick=()=>$('filterCard').classList.toggle('open');
+document.querySelectorAll('.filter-body input,.filter-body select,#globalSearch').forEach(el=>el.addEventListener('input',()=>{page=1;render()}));
+document.querySelectorAll('.filter-body select').forEach(el=>el.addEventListener('change',()=>{page=1;render()}));
+$('clearFilters').onclick=()=>{document.querySelectorAll('.filter-body input').forEach(x=>x.value='');document.querySelectorAll('.filter-body select').forEach(x=>x.value='');$('globalSearch').value='';statusTab='All';page=1;render()};
+document.querySelectorAll('.status-chip').forEach(b=>b.onclick=()=>{statusTab=b.dataset.status;page=1;render()});
+$('selectBtn').onclick=()=>{selectMode=!selectMode;if(!selectMode)selected.clear();render();};
+$('cancelSelectionBtn').onclick=()=>{selectMode=false;selected.clear();render()};
+$('printInvoicesBtn').onclick=()=>toast(`Preparing ${selected.size} selected invoice(s) (demo).`);
+$('printSlipsBtn').onclick=()=>toast(`Preparing ${selected.size} packing slip(s) (demo).`);
+$('exportSelectedBtn').onclick=()=>exportCsv(getFiltered().filter(o=>selected.has(o.id)),'mirage-selected-orders.csv');
+$('columnsBtn').onclick=()=>$('columnMenu').classList.toggle('show');
+$('columnOptions').innerHTML=operationalCols.map(c=>`<label class="column-option"><input type="checkbox" data-col="${c[0]}" checked ${c[0]==='invoice'?'disabled':''}> ${c[1]}</label>`).join('');
+document.querySelectorAll('[data-col]').forEach(el=>el.onchange=()=>{if(el.checked)visible.add(el.dataset.col);else visible.delete(el.dataset.col);render()});
+$('refreshBtn').onclick=()=>{render();toast('Order list refreshed (prototype).')};
+$('pageSize').onchange=e=>{pageSize=Number(e.target.value);page=1;render()};
+$('prevBtn').onclick=()=>{page=Math.max(1,page-1);render()};$('nextBtn').onclick=()=>{page++;render()};
+function exportCsv(list,name){const rows=[['Invoice No','Date','Customer','Phone','Address','Channel','Status','Items','Payment Status','Method','Paid','Due','COD','Courier','Consignment','Relationship','RFM Score','Reliability','Created By'],...list.map(o=>[o.invoice,o.date,o.customer,o.phone,o.address,o.channel,o.status,o.items,o.paymentStatus,o.method,o.paid,o.due,o.cod,o.courier,o.consignment,o.relation,o.score,o.reliability,o.created])];const csv=rows.map(r=>r.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=name;a.click();URL.revokeObjectURL(a.href)}
+$('exportBtn').onclick=()=>exportCsv(getFiltered(),'mirage-all-orders.csv');
+$('closeDrawer').onclick=closeDrawer;$('drawerBackdrop').onclick=e=>{if(e.target===$('drawerBackdrop'))closeDrawer()};
+$('addSaleBtn').onclick=()=>toast('Add Sale opens the existing ERP workflow.');
+setRole();
+</script>
+</body></html>

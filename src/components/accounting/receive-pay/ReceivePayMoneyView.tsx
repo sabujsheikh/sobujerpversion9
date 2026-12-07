@@ -1,0 +1,1186 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import {
+  Plus,
+  Printer,
+  Eye,
+  Edit3,
+  ChevronDown,
+  Search,
+  Wallet,
+  Check,
+  LayoutList,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Truck,
+} from 'lucide-react';
+import { useApp } from '../../../context/AppContext';
+import { useAuth } from '../../../context/AuthContext';
+import { apiFetch, parseJsonResponse } from '../../../lib/fetchAuth';
+import { generatePartyStatementPdf, generatePaymentVoucherPdf } from '../../../lib/partyStatementPdf';
+import { QuickCustomerModal } from './QuickCustomerModal';
+import { ReceivePayModal } from './ReceivePayModal';
+import { TransactionDetailModal } from './TransactionDetailModal';
+import { SupplierFormModal } from '../../purchasing/SupplierFormModal';
+import type {
+  Customer,
+  PartyLedgerRow,
+  PartyPaymentActionType,
+  PartyPaymentRecord,
+  PartyRoleType,
+  PartyStatementResponse,
+  PartyTransactionKind,
+  ReceivePaySummaryResponse,
+  Supplier,
+} from '../../../types';
+
+type ActiveTab = 'customer' | 'supplier' | 'summary';
+
+const fmtNum = (val: number | null | undefined): string =>
+  Number(val || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const TYPE_LABEL_CLASSES: Record<PartyTransactionKind, string> = {
+  opening_balance: 'text-slate-600 dark:text-slate-300 font-medium',
+  sale: 'text-blue-600 dark:text-blue-400 font-medium',
+  payment_received: 'text-emerald-600 dark:text-emerald-400 font-medium',
+  advance_receipt: 'text-indigo-600 dark:text-indigo-400 font-medium',
+  advance_applied: 'text-cyan-600 dark:text-cyan-400 font-medium',
+  sales_return: 'text-amber-600 dark:text-amber-400 font-medium',
+  customer_refund: 'text-rose-600 dark:text-rose-400 font-medium',
+  purchase: 'text-blue-600 dark:text-blue-400 font-medium',
+  payment_made: 'text-emerald-600 dark:text-emerald-400 font-medium',
+  supplier_advance: 'text-indigo-600 dark:text-indigo-400 font-medium',
+  purchase_return: 'text-amber-600 dark:text-amber-400 font-medium',
+  supplier_refund: 'text-rose-600 dark:text-rose-400 font-medium',
+};
+
+export const ReceivePayMoneyView: React.FC = () => {
+  const { customers, suppliers, paymentAccounts, refreshAll } = useApp();
+  const { can } = useAuth();
+  const canManageAccounts = can('manage_accounts') || can('manage_accounting');
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('customer');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
+
+  // Searchable party dropdown state
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [partySearch, setPartySearch] = useState('');
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  // Date range filters
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+
+  // Transaction table filters
+  const [txFilterText, setTxFilterText] = useState('');
+  const [txTypeFilter, setTxTypeFilter] = useState<string>('all');
+
+  // Statement & Summary data
+  const [statement, setStatement] = useState<PartyStatementResponse | null>(null);
+  const [loadingStatement, setLoadingStatement] = useState(false);
+  const [statementError, setStatementError] = useState('');
+
+  const [summaryData, setSummaryData] = useState<ReceivePaySummaryResponse | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [summarySearch, setSummarySearch] = useState('');
+
+  // Modals
+  const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
+  const [showNewSupplierModal, setShowNewSupplierModal] = useState(false);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentModalAction, setPaymentModalAction] = useState<PartyPaymentActionType>('receive');
+  const [preselectedInvoiceId, setPreselectedInvoiceId] = useState<string | null>(null);
+
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [detailRow, setDetailRow] = useState<PartyLedgerRow | null>(null);
+  const [detailInitialMode, setDetailInitialMode] = useState<'view' | 'edit' | 'reverse'>('view');
+
+  // Close party combobox on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Auto-select initial customer/supplier if empty and records exist
+  useEffect(() => {
+    if (!selectedCustomerId && customers.length > 0) {
+      setSelectedCustomerId(customers[0].id);
+    }
+  }, [customers, selectedCustomerId]);
+
+  useEffect(() => {
+    if (!selectedSupplierId && suppliers.length > 0) {
+      const withPayable = suppliers.find((s) => (s.balance_payable || 0) > 0);
+      setSelectedSupplierId((withPayable || suppliers[0]).id);
+    }
+  }, [suppliers, selectedSupplierId]);
+
+  const currentPartyType: PartyRoleType = activeTab === 'supplier' ? 'supplier' : 'customer';
+  const currentPartyId = activeTab === 'supplier' ? selectedSupplierId : selectedCustomerId;
+
+  const loadStatement = useCallback(
+    async (partyType: PartyRoleType, partyId: string, from?: string, to?: string) => {
+      if (!partyId) {
+        setStatement(null);
+        return;
+      }
+      setLoadingStatement(true);
+      setStatementError('');
+      try {
+        const qs = new URLSearchParams();
+        if (from) qs.set('from', from);
+        if (to) qs.set('to', to);
+        const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+        const res = await apiFetch(
+          `/api/finance/receive-pay/party/${partyType}/${encodeURIComponent(partyId)}${queryStr}`
+        );
+        const data = await parseJsonResponse<PartyStatementResponse>(res);
+        setStatement(data);
+      } catch (err: any) {
+        setStatementError(err.message || 'Failed to load party ledger');
+      } finally {
+        setLoadingStatement(false);
+      }
+    },
+    []
+  );
+
+  const loadSummary = useCallback(async () => {
+    setLoadingSummary(true);
+    try {
+      const res = await apiFetch('/api/finance/receive-pay/summary');
+      const data = await parseJsonResponse<ReceivePaySummaryResponse>(res);
+      setSummaryData(data);
+    } catch (err: any) {
+      setStatementError(err.message || 'Failed to load summary');
+    } finally {
+      setLoadingSummary(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'summary') {
+      loadSummary();
+    } else if (currentPartyId) {
+      loadStatement(currentPartyType, currentPartyId, fromDate, toDate);
+    } else {
+      setStatement(null);
+    }
+  }, [activeTab, currentPartyType, currentPartyId, fromDate, toDate, loadStatement, loadSummary]);
+
+  const handleAfterMutation = async (_record?: PartyPaymentRecord) => {
+    await refreshAll();
+    if (activeTab === 'summary') {
+      await loadSummary();
+    } else if (currentPartyId) {
+      await loadStatement(currentPartyType, currentPartyId, fromDate, toDate);
+    }
+  };
+
+  const selectedCustomerObj = useMemo(
+    () => customers.find((c) => c.id === selectedCustomerId) || null,
+    [customers, selectedCustomerId]
+  );
+
+  const selectedSupplierObj = useMemo(
+    () => suppliers.find((s) => s.id === selectedSupplierId) || null,
+    [suppliers, selectedSupplierId]
+  );
+
+  const partyOptions = useMemo(() => {
+    const q = partySearch.trim().toLowerCase();
+    if (activeTab === 'supplier') {
+      return suppliers
+        .filter((s) => s.active !== false)
+        .filter(
+          (s) =>
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            (s.phone || '').toLowerCase().includes(q)
+        )
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          phone: s.phone || '',
+          sub: (s.balance_payable || 0) > 0 ? `Payable ৳${fmtNum(s.balance_payable)}` : '',
+        }));
+    }
+    return customers
+      .filter(
+        (c) =>
+          !q ||
+          c.name.toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q)
+      )
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        phone: c.phone || '',
+        sub: (c.advance_balance || 0) > 0 ? `Adv ৳${fmtNum(c.advance_balance)}` : '',
+      }));
+  }, [activeTab, customers, suppliers, partySearch]);
+
+  const filteredTransactions = useMemo(() => {
+    if (!statement) return [];
+    const q = txFilterText.trim().toLowerCase();
+    return statement.transactions.filter((row) => {
+      if (txTypeFilter !== 'all' && row.tx_kind !== txTypeFilter) return false;
+      if (!q) return true;
+      return (
+        row.date.toLowerCase().includes(q) ||
+        row.type_label.toLowerCase().includes(q) ||
+        row.reference.toLowerCase().includes(q) ||
+        row.details.toLowerCase().includes(q) ||
+        (row.transaction_ref || '').toLowerCase().includes(q) ||
+        (row.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [statement, txFilterText, txTypeFilter]);
+
+  const openPaymentModal = (action: PartyPaymentActionType, invoiceId?: string | null) => {
+    setPaymentModalAction(action);
+    setPreselectedInvoiceId(invoiceId || null);
+    setPaymentModalOpen(true);
+  };
+
+  const openDetailModal = (row: PartyLedgerRow, mode: 'view' | 'edit' | 'reverse' = 'view') => {
+    setDetailRow(row);
+    setDetailInitialMode(mode);
+    setDetailModalOpen(true);
+  };
+
+  const handlePrintVoucherRow = async (row: PartyLedgerRow) => {
+    if (!statement) return;
+    if (row.party_payment_id) {
+      try {
+        const res = await apiFetch(`/api/finance/receive-pay/${encodeURIComponent(row.party_payment_id)}`);
+        const rec = await parseJsonResponse<PartyPaymentRecord>(res);
+        generatePaymentVoucherPdf({
+          voucher_number: rec.voucher_number,
+          party_type: rec.party_type,
+          party_name: rec.party_name,
+          party_phone: rec.party_phone || statement.party.phone,
+          payment_date: rec.payment_date,
+          type_label: row.type_label,
+          amount: rec.amount,
+          payment_method: rec.payment_method,
+          payment_account_name: rec.payment_account_name,
+          transaction_ref: rec.transaction_ref,
+          note: rec.note,
+          allocations: rec.allocations,
+          status: rec.status,
+          reversal_reason: rec.reversal_reason,
+          created_by_name: rec.created_by_name,
+        });
+        return;
+      } catch {
+        // fallback to row fields below
+      }
+    }
+    generatePaymentVoucherPdf({
+      voucher_number: row.reference,
+      party_type: statement.party_type,
+      party_name: statement.party.name,
+      party_phone: statement.party.phone,
+      payment_date: row.date,
+      type_label: row.type_label,
+      amount: row.paid ?? row.bill ?? 0,
+      payment_method: row.payment_method,
+      payment_account_name: row.payment_account_name,
+      transaction_ref: row.transaction_ref,
+      note: row.note || row.details,
+      allocations: row.allocations,
+      status: row.status,
+      reversal_reason: row.reversal_reason,
+      created_by_name: row.created_by_name,
+    });
+  };
+
+  const filteredSummaryCustomers = useMemo(() => {
+    if (!summaryData) return [];
+    const q = summarySearch.trim().toLowerCase();
+    if (!q) return summaryData.customers;
+    return summaryData.customers.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q)
+    );
+  }, [summaryData, summarySearch]);
+
+  const filteredSummarySuppliers = useMemo(() => {
+    if (!summaryData) return [];
+    const q = summarySearch.trim().toLowerCase();
+    if (!q) return summaryData.suppliers;
+    return summaryData.suppliers.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.phone.toLowerCase().includes(q)
+    );
+  }, [summaryData, summarySearch]);
+
+  const selectedLabel =
+    activeTab === 'supplier'
+      ? selectedSupplierObj
+        ? `${selectedSupplierObj.name}${selectedSupplierObj.phone ? ` ${selectedSupplierObj.phone}` : ''}`
+        : ''
+      : selectedCustomerObj
+      ? `${selectedCustomerObj.name}${selectedCustomerObj.phone ? ` ${selectedCustomerObj.phone}` : ''}`
+      : '';
+
+  return (
+    <div className="erp-page-workspace space-y-4">
+      {/* Top Header & Party Controls Card */}
+      <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-base sm:text-lg font-semibold text-[var(--text)]">
+              Receive / Pay Money
+            </h1>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Direct customer receipts, supplier payments, advance balances &amp; invoice settlements
+            </p>
+          </div>
+
+          {/* Customer | Supplier | Summary segmented switcher */}
+          <div
+            role="tablist"
+            aria-label="Receive Pay View Mode"
+            className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] overflow-hidden"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'customer'}
+              onClick={() => {
+                setActiveTab('customer');
+                setDropdownOpen(false);
+                setPartySearch('');
+                setTxTypeFilter('all');
+                setTxFilterText('');
+              }}
+              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                activeTab === 'customer'
+                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs border-r border-[var(--border)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] border-r border-[var(--border)]'
+              }`}
+            >
+              Customer
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'supplier'}
+              onClick={() => {
+                setActiveTab('supplier');
+                setDropdownOpen(false);
+                setPartySearch('');
+                setTxTypeFilter('all');
+                setTxFilterText('');
+              }}
+              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                activeTab === 'supplier'
+                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs border-r border-[var(--border)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] border-r border-[var(--border)]'
+              }`}
+            >
+              Supplier
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'summary'}
+              onClick={() => {
+                setActiveTab('summary');
+                setDropdownOpen(false);
+              }}
+              className={`px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                activeTab === 'summary'
+                  ? 'bg-[var(--card)] text-[var(--accent)] font-semibold shadow-2xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+              Summary
+            </button>
+          </div>
+        </div>
+
+        {/* Party Selector Row (Customer / Supplier tabs only) */}
+        {activeTab !== 'summary' && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-1 min-w-[260px] max-w-2xl">
+              {/* Searchable Party Combobox */}
+              <div ref={dropdownRef} className="relative flex-1">
+                <button
+                  type="button"
+                  onClick={() => setDropdownOpen((o) => !o)}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--surface)] border border-[var(--border)] rounded-lg text-left hover:border-[var(--accent)] focus:outline-none focus:border-[var(--accent)] transition-colors cursor-pointer"
+                >
+                  <span
+                    className={`truncate ${
+                      selectedLabel ? 'text-[var(--text)] font-medium' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {selectedLabel ||
+                      (activeTab === 'supplier' ? 'Select supplier...' : 'Select customer...')}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                </button>
+
+                {dropdownOpen && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-[var(--card)] border border-[var(--border)] rounded-lg shadow-lg overflow-hidden">
+                    <div className="p-2 border-b border-[var(--border)] bg-[var(--surface-sunken)]">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          autoFocus
+                          value={partySearch}
+                          onChange={(e) => setPartySearch(e.target.value)}
+                          placeholder={
+                            activeTab === 'supplier'
+                              ? 'Search supplier by name or phone...'
+                              : 'Search customer by name or phone...'
+                          }
+                          className="erp-input w-full pl-8 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto divide-y divide-[var(--border)]/60">
+                      {partyOptions.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-[var(--text-muted)]">
+                          No matching {activeTab === 'supplier' ? 'suppliers' : 'customers'}
+                        </div>
+                      ) : (
+                        partyOptions.map((opt) => {
+                          const isSelected = opt.id === currentPartyId;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                if (activeTab === 'supplier') setSelectedSupplierId(opt.id);
+                                else setSelectedCustomerId(opt.id);
+                                setDropdownOpen(false);
+                                setPartySearch('');
+                              }}
+                              className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-[var(--surface-hover)] cursor-pointer transition-colors ${
+                                isSelected ? 'bg-[var(--surface-sunken)] font-semibold' : ''
+                              }`}
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                                <div className="min-w-0">
+                                  <div className="text-[var(--text)] truncate">{opt.name}</div>
+                                  {opt.phone && (
+                                    <div className="text-[10px] text-[var(--text-muted)] font-num">
+                                      {opt.phone}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              {opt.sub && (
+                                <span className="text-[10px] text-[var(--text-muted)] font-num shrink-0">
+                                  {opt.sub}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* + New Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeTab === 'supplier') setShowNewSupplierModal(true);
+                  else setShowNewCustomerModal(true);
+                }}
+                className="px-3 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New
+              </button>
+            </div>
+
+            {/* Primary Receive / Pay CTA */}
+            {canManageAccounts && (
+              <button
+                type="button"
+                disabled={!currentPartyId}
+                onClick={() =>
+                  openPaymentModal(activeTab === 'supplier' ? 'pay' : 'receive', null)
+                }
+                className={`px-4 py-2 rounded-lg text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed shrink-0 ${
+                  activeTab === 'supplier'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                {activeTab === 'supplier' ? 'Pay Money' : 'Receive Money'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {statementError && (
+        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-xs">
+          {statementError}
+        </div>
+      )}
+
+      {/* ==================== SUMMARY TAB ==================== */}
+      {activeTab === 'summary' && (
+        <div className="space-y-4">
+          {/* 4 Summary KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Customer Receivables</div>
+              <div className="text-lg font-bold text-rose-600 dark:text-rose-400 font-num mt-1">
+                ৳{fmtNum(summaryData?.totals.total_customer_receivable || 0)}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] mt-0.5 font-num">
+                {summaryData?.totals.customers_with_due_count || 0} customers with due
+              </div>
+            </div>
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Customer Advances</div>
+              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 font-num mt-1">
+                ৳{fmtNum(summaryData?.totals.total_customer_advance || 0)}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                Unapplied customer credit
+              </div>
+            </div>
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Supplier Payables</div>
+              <div className="text-lg font-bold text-amber-600 dark:text-amber-400 font-num mt-1">
+                ৳{fmtNum(summaryData?.totals.total_supplier_payable || 0)}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] mt-0.5 font-num">
+                {summaryData?.totals.suppliers_with_due_count || 0} suppliers with payable
+              </div>
+            </div>
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Supplier Advances</div>
+              <div className="text-lg font-bold text-cyan-600 dark:text-cyan-400 font-num mt-1">
+                ৳{fmtNum(summaryData?.totals.total_supplier_advance || 0)}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                Prepaid supplier deposits
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-[var(--text)]">Party Balances Overview</h2>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={summarySearch}
+                  onChange={(e) => setSummarySearch(e.target.value)}
+                  placeholder="Search customer or supplier..."
+                  className="erp-input w-full pl-8 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            {loadingSummary && !summaryData ? (
+              <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+                Loading party summary...
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {/* Customers Summary Table */}
+                <div className="border border-[var(--border)] rounded-lg overflow-hidden">
+                  <div className="px-3.5 py-2.5 bg-[var(--surface-sunken)] border-b border-[var(--border)] flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      Customers ({filteredSummaryCustomers.length})
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      Direct sales only (Courier COD excluded)
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-96">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface)]">
+                          <th className="py-2 px-3 font-medium">Customer</th>
+                          <th className="py-2 px-3 font-medium text-right">Due</th>
+                          <th className="py-2 px-3 font-medium text-right">Advance</th>
+                          <th className="py-2 px-3 font-medium text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {filteredSummaryCustomers.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="py-6 text-center text-[var(--text-muted)]">
+                              No customer balances found
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSummaryCustomers.map((c) => (
+                            <tr key={c.party_id} className="hover:bg-[var(--surface-hover)]/50">
+                              <td className="py-2 px-3">
+                                <div className="font-medium text-[var(--text)]">{c.name}</div>
+                                <div className="text-[10px] text-[var(--text-muted)] font-num">
+                                  {c.phone} · Sales ৳{fmtNum(c.total_billed)}
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 text-right font-num font-semibold text-rose-600 dark:text-rose-400">
+                                {fmtNum(c.outstanding_due)}
+                              </td>
+                              <td className="py-2 px-3 text-right font-num font-semibold text-emerald-600 dark:text-emerald-400">
+                                {fmtNum(c.advance_balance)}
+                              </td>
+                              <td className="py-2 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCustomerId(c.party_id);
+                                    setActiveTab('customer');
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-medium cursor-pointer"
+                                >
+                                  Open
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Suppliers Summary Table */}
+                <div className="border border-[var(--border)] rounded-lg overflow-hidden">
+                  <div className="px-3.5 py-2.5 bg-[var(--surface-sunken)] border-b border-[var(--border)] flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      Suppliers ({filteredSummarySuppliers.length})
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      Purchase orders &amp; opening payable
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-96">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface)]">
+                          <th className="py-2 px-3 font-medium">Supplier</th>
+                          <th className="py-2 px-3 font-medium text-right">Payable</th>
+                          <th className="py-2 px-3 font-medium text-right">Advance</th>
+                          <th className="py-2 px-3 font-medium text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {filteredSummarySuppliers.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="py-6 text-center text-[var(--text-muted)]">
+                              No supplier balances found
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSummarySuppliers.map((s) => (
+                            <tr key={s.party_id} className="hover:bg-[var(--surface-hover)]/50">
+                              <td className="py-2 px-3">
+                                <div className="font-medium text-[var(--text)]">{s.name}</div>
+                                <div className="text-[10px] text-[var(--text-muted)] font-num">
+                                  {s.phone || 'No phone'} · Purchases ৳{fmtNum(s.total_billed)}
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 text-right font-num font-semibold text-rose-600 dark:text-rose-400">
+                                {fmtNum(s.outstanding_due)}
+                              </td>
+                              <td className="py-2 px-3 text-right font-num font-semibold text-cyan-600 dark:text-cyan-400">
+                                {fmtNum(s.advance_balance)}
+                              </td>
+                              <td className="py-2 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSupplierId(s.party_id);
+                                    setActiveTab('supplier');
+                                  }}
+                                  className="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-medium cursor-pointer"
+                                >
+                                  Open
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== CUSTOMER / SUPPLIER LEDGER VIEW ==================== */}
+      {activeTab !== 'summary' && (
+        <>
+          {!currentPartyId ? (
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-10 text-center text-xs text-[var(--text-muted)]">
+              Select a {activeTab} above or click <span className="font-semibold">+ New</span> to begin.
+            </div>
+          ) : loadingStatement && !statement ? (
+            <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-10 text-center text-xs text-[var(--text-muted)]">
+              Loading ledger...
+            </div>
+          ) : statement ? (
+            <>
+              {/* Selected Party Header + Date Filter + 4 KPI Cards */}
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold text-[var(--text)]">
+                        {statement.party.name}
+                      </h2>
+                      {activeTab === 'customer' &&
+                        (statement.summary.courier_cod_orders_count || 0) > 0 && (
+                          <span
+                            title="Steadfast COD orders are reconciled separately in Courier Reconciliation and excluded from direct cash receipts."
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-[var(--surface-sunken)] border border-[var(--border)] text-[var(--text-muted)]"
+                          >
+                            <Truck className="w-3 h-3" />
+                            {statement.summary.courier_cod_orders_count} Courier COD orders tracked separately
+                          </span>
+                        )}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] font-num">
+                      {statement.party.phone || 'No phone on record'}
+                      {statement.party.address ? ` · ${statement.party.address}` : ''}
+                    </div>
+                  </div>
+
+                  {/* Date Range Filter & Print Statement */}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div>
+                      <label className="block text-[10px] text-[var(--text-muted)] mb-0.5">
+                        From
+                      </label>
+                      <input
+                        type="date"
+                        value={fromDate}
+                        onChange={(e) => setFromDate(e.target.value)}
+                        className="erp-input py-1.5 text-xs font-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[var(--text-muted)] mb-0.5">
+                        To
+                      </label>
+                      <input
+                        type="date"
+                        value={toDate}
+                        onChange={(e) => setToDate(e.target.value)}
+                        className="erp-input py-1.5 text-xs font-num"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFromDate('');
+                        setToDate('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text)] cursor-pointer transition-colors"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => generatePartyStatementPdf(statement)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print Statement
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4 Financial KPI Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {activeTab === 'supplier' ? 'Total purchases' : 'Total sales'}
+                    </div>
+                    <div className="text-base font-bold text-[var(--text)] font-num mt-1">
+                      {fmtNum(statement.summary.total_billed)}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                    <div className="text-[11px] text-[var(--text-muted)]">Paid / returned</div>
+                    <div className="text-base font-bold text-[var(--text)] font-num mt-1">
+                      {fmtNum(statement.summary.paid_or_returned)}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5">
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {activeTab === 'supplier' ? 'Due (you owe them)' : 'Due (they owe you)'}
+                    </div>
+                    <div className="text-base font-bold text-rose-600 dark:text-rose-400 font-num mt-1">
+                      {fmtNum(statement.summary.outstanding_due)}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)]/70 p-3.5 flex flex-col justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] text-[var(--text-muted)]">Advance balance</div>
+                      <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 font-num mt-1">
+                        {fmtNum(statement.summary.advance_balance)}
+                      </div>
+                    </div>
+                    {canManageAccounts && statement.summary.advance_balance > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {statement.summary.outstanding_due > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openPaymentModal('advance_apply', null)}
+                            className="px-2 py-0.5 rounded bg-cyan-600/15 hover:bg-cyan-600/25 text-cyan-700 dark:text-cyan-300 border border-cyan-600/25 text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <ArrowDownLeft className="w-3 h-3" />
+                            Apply advance
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPaymentModal(
+                              activeTab === 'supplier' ? 'supplier_refund' : 'customer_refund',
+                              null
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-rose-600/15 hover:bg-rose-600/25 text-rose-700 dark:text-rose-300 border border-rose-600/25 text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <ArrowUpRight className="w-3 h-3" />
+                          {activeTab === 'supplier' ? 'Record refund' : 'Refund'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Unpaid Invoices Card */}
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <span className="font-semibold text-[var(--text)]">Unpaid invoices</span>{' '}
+                    <span className="text-[var(--text-muted)]">
+                      (money is applied to the oldest first)
+                    </span>
+                  </div>
+                  {statement.unpaid_invoices.length > 0 && (
+                    <span className="text-[11px] text-[var(--text-muted)] font-num">
+                      {statement.unpaid_invoices.length} open
+                    </span>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                        <th className="py-2 pr-3 font-medium">Date</th>
+                        <th className="py-2 px-3 font-medium">Reference</th>
+                        <th className="py-2 px-3 font-medium text-right">Total</th>
+                        <th className="py-2 pl-3 font-medium text-right">Due</th>
+                        {canManageAccounts && <th className="py-2 pl-3 font-medium text-right w-20"></th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]/70">
+                      {statement.unpaid_invoices.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={canManageAccounts ? 5 : 4}
+                            className="py-4 text-center text-[var(--text-muted)]"
+                          >
+                            Nothing due ✓
+                          </td>
+                        </tr>
+                      ) : (
+                        statement.unpaid_invoices.map((inv) => (
+                          <tr key={inv.invoice_id} className="hover:bg-[var(--surface-hover)]/40">
+                            <td className="py-2 pr-3 text-[var(--text)] font-num whitespace-nowrap">
+                              {inv.invoice_date || '-'}
+                            </td>
+                            <td className="py-2 px-3 text-[var(--text)] font-medium font-num">
+                              {inv.invoice_number}
+                            </td>
+                            <td className="py-2 px-3 text-right text-[var(--text)] font-num">
+                              {fmtNum(inv.total)}
+                            </td>
+                            <td className="py-2 pl-3 text-right font-semibold text-[var(--text)] font-num">
+                              {fmtNum(inv.due)}
+                            </td>
+                            {canManageAccounts && (
+                              <td className="py-2 pl-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPaymentModal(
+                                      activeTab === 'supplier' ? 'pay' : 'receive',
+                                      inv.invoice_id
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[10px] font-medium text-[var(--text)] cursor-pointer"
+                                >
+                                  Settle
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* All Transactions Table Card */}
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold text-[var(--text)]">All transactions</h3>
+                    <span className="text-[11px] text-[var(--text-muted)] font-num">
+                      ({filteredTransactions.length})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={txTypeFilter}
+                      onChange={(e) => setTxTypeFilter(e.target.value)}
+                      className="erp-select py-1.5 text-xs"
+                    >
+                      <option value="all">All Types</option>
+                      {activeTab === 'customer' ? (
+                        <>
+                          <option value="sale">Sale</option>
+                          <option value="payment_received">Payment received</option>
+                          <option value="advance_receipt">Advance receipt</option>
+                          <option value="advance_applied">Advance applied</option>
+                          <option value="sales_return">Sale return</option>
+                          <option value="customer_refund">Customer refund</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="opening_balance">Opening balance</option>
+                          <option value="purchase">Purchase</option>
+                          <option value="payment_made">Payment made</option>
+                          <option value="supplier_advance">Supplier advance</option>
+                          <option value="advance_applied">Advance applied</option>
+                          <option value="purchase_return">Purchase return</option>
+                          <option value="supplier_refund">Supplier refund</option>
+                        </>
+                      )}
+                    </select>
+                    <input
+                      type="text"
+                      value={txFilterText}
+                      onChange={(e) => setTxFilterText(e.target.value)}
+                      placeholder="Filter..."
+                      className="erp-input py-1.5 text-xs w-48"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[var(--text-muted)]">
+                        <th className="py-2 pr-3 font-medium">Date</th>
+                        <th className="py-2 px-3 font-medium">Type</th>
+                        <th className="py-2 px-3 font-medium">Reference</th>
+                        <th className="py-2 px-3 font-medium">Details</th>
+                        <th className="py-2 px-3 font-medium text-right">Bill</th>
+                        <th className="py-2 px-3 font-medium text-right">Paid</th>
+                        <th className="py-2 px-3 font-medium text-right">Balance</th>
+                        <th className="py-2 pl-3 font-medium text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]/70">
+                      {filteredTransactions.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-[var(--text-muted)]">
+                            No transactions
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTransactions.map((row) => {
+                          const isReversed = row.status === 'reversed';
+                          const typeClass =
+                            TYPE_LABEL_CLASSES[row.tx_kind] || 'text-[var(--text)] font-medium';
+                          return (
+                            <tr
+                              key={row.id}
+                              className={`hover:bg-[var(--surface-hover)]/45 transition-colors ${
+                                isReversed ? 'opacity-60' : ''
+                              }`}
+                            >
+                              <td className="py-2.5 pr-3 font-num whitespace-nowrap text-[var(--text)]">
+                                {row.date}
+                              </td>
+                              <td className={`py-2.5 px-3 whitespace-nowrap ${typeClass}`}>
+                                <span>{row.type_label}</span>
+                                {isReversed && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                                    Reversed
+                                  </span>
+                                )}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 font-num text-[var(--text)] max-w-[160px] truncate ${
+                                  isReversed ? 'line-through' : ''
+                                }`}
+                                title={row.reference}
+                              >
+                                {row.reference}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-[var(--text-muted)] max-w-[240px] truncate ${
+                                  isReversed ? 'line-through' : ''
+                                }`}
+                                title={row.details}
+                              >
+                                {row.details}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-num text-[var(--text)] ${
+                                  isReversed ? 'line-through' : ''
+                                }`}
+                              >
+                                {row.bill !== null ? fmtNum(row.bill) : ''}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-num text-[var(--text)] ${
+                                  isReversed ? 'line-through' : ''
+                                }`}
+                              >
+                                {row.paid !== null ? fmtNum(row.paid) : ''}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-num font-semibold text-[var(--text)]">
+                                {fmtNum(row.balance)}
+                              </td>
+                              <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {row.can_print_voucher && (
+                                    <button
+                                      type="button"
+                                      title="Print Voucher"
+                                      onClick={() => handlePrintVoucherRow(row)}
+                                      className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="View Details"
+                                    onClick={() => openDetailModal(row, 'view')}
+                                    className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
+                                  {row.can_edit_reverse && canManageAccounts && !isReversed && (
+                                    <button
+                                      type="button"
+                                      title="Edit / Reverse"
+                                      onClick={() => openDetailModal(row, 'edit')}
+                                      className="p-1.5 rounded border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </>
+      )}
+
+      {/* Quick Customer Modal */}
+      <QuickCustomerModal
+        isOpen={showNewCustomerModal}
+        onClose={() => setShowNewCustomerModal(false)}
+        onSuccess={async (created: Customer) => {
+          await refreshAll();
+          setSelectedCustomerId(created.id);
+          setActiveTab('customer');
+        }}
+      />
+
+      {/* Quick Supplier Modal (native SupplierFormModal) */}
+      <SupplierFormModal
+        isOpen={showNewSupplierModal}
+        onClose={() => setShowNewSupplierModal(false)}
+        onSuccess={async (created: Supplier) => {
+          await refreshAll();
+          setSelectedSupplierId(created.id);
+          setActiveTab('supplier');
+        }}
+      />
+
+      {/* Receive / Pay Money Modal */}
+      {statement && (
+        <ReceivePayModal
+          isOpen={paymentModalOpen}
+          onClose={() => setPaymentModalOpen(false)}
+          partyType={statement.party_type}
+          partyId={statement.party.id}
+          partyName={statement.party.name}
+          actionType={paymentModalAction}
+          totalDue={statement.summary.outstanding_due}
+          advanceBalance={statement.summary.advance_balance}
+          unpaidInvoices={statement.unpaid_invoices}
+          paymentAccounts={paymentAccounts}
+          preselectedInvoiceId={preselectedInvoiceId}
+          onSuccess={handleAfterMutation}
+        />
+      )}
+
+      {/* Transaction Detail / Edit / Reverse Modal */}
+      {statement && (
+        <TransactionDetailModal
+          isOpen={detailModalOpen}
+          onClose={() => setDetailModalOpen(false)}
+          row={detailRow}
+          partyType={statement.party_type}
+          partyName={statement.party.name}
+          partyPhone={statement.party.phone}
+          paymentAccounts={paymentAccounts}
+          canManageAccounts={canManageAccounts}
+          initialMode={detailInitialMode}
+          onUpdated={handleAfterMutation}
+        />
+      )}
+    </div>
+  );
+};
