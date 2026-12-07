@@ -209,7 +209,6 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
     'manage_cashier_closing',
     'view_inventory_stock',
     'view_courier',
-    'view_pricing',
     'view_customers',
     'manage_customers',
     'view_crm',
@@ -234,7 +233,6 @@ export const ROLE_TEMPLATES: Record<RoleKey, readonly Capability[]> = {
   inventory: [
     'view_inventory_stock',
     'view_inventory_reports',
-    'view_cost_margin',
     'create_edit_products',
     'receive_stock',
     'receive_inventory',

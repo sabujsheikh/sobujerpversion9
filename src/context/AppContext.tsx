@@ -145,6 +145,22 @@ export interface AppContextType {
   focusedProductId: string | null;
   focusProductInCatalog: (productId: string) => void;
   clearFocusedProduct: () => void;
+  focusedPricingProductId: string | null;
+  focusProductInPricing: (productId: string) => void;
+  clearFocusedPricingProduct: () => void;
+  resolveOrderPrices: (
+    productIds?: string[]
+  ) => Promise<
+    Record<
+      string,
+      {
+        selling_price: number;
+        wholesale_price: number;
+        wholesale_type: 'same_as_retail' | 'separate';
+        effective_wholesale_price: number;
+      }
+    >
+  >;
   goBack?: () => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
@@ -271,7 +287,20 @@ export interface AppContextType {
   savePricingRule: (data: any) => Promise<PricingRule>;
   createPricingCampaign: (data: any) => Promise<PricingCampaign>;
   togglePricingCampaign: (id: string, active: boolean) => Promise<PricingCampaign>;
-  applyRepricing: (productId: string, newPrice: number, reason: string) => Promise<Product>;
+  applyRepricing: (
+    productIdOrParams:
+      | string
+      | {
+          product_id: string;
+          new_selling_price?: number;
+          new_wholesale_price?: number;
+          wholesale_type?: 'same_as_retail' | 'separate';
+          reason: string;
+          is_manual?: boolean;
+        },
+    newPrice?: number,
+    reason?: string
+  ) => Promise<Product>;
   generate2FASetup: (userId: string) => Promise<{ secret: string; qr_code_uri: string; backup_codes: string[] }>;
   verifyAndEnable2FA: (data: any) => Promise<User>;
   disable2FA: (userId: string) => Promise<User>;
@@ -424,6 +453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activePath = navState.activePath;
   const previousPath = navState.history.length > 0 ? navState.history[navState.history.length - 1] : null;
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
+  const [focusedPricingProductId, setFocusedPricingProductId] = useState<string | null>(null);
   const setActivePath = useCallback((nextPath: string) => {
     if (!nextPath) return;
     setNavState(prev => {
@@ -441,6 +471,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [setActivePath]);
   const clearFocusedProduct = useCallback(() => {
     setFocusedProductId(null);
+  }, []);
+  const focusProductInPricing = useCallback((productId: string) => {
+    if (!productId) return;
+    setFocusedPricingProductId(productId);
+    setActivePath('/pricing/engine');
+  }, [setActivePath]);
+  const clearFocusedPricingProduct = useCallback(() => {
+    setFocusedPricingProductId(null);
   }, []);
   const goBack = useCallback(() => {
     setNavState(prev => {
@@ -2983,14 +3021,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return cmp;
   };
 
-  const applyRepricing = async (productId: string, newPrice: number, reason: string): Promise<Product> => {
-    const payload = {
-      product_id: productId,
-      new_price: newPrice,
-      reason,
-      actor_id: currentUser?.id || 'system',
-      actor_name: currentUser?.name || 'Owner',
-    };
+  const applyRepricing = async (
+    productIdOrParams:
+      | string
+      | {
+          product_id: string;
+          new_selling_price?: number;
+          new_wholesale_price?: number;
+          wholesale_type?: 'same_as_retail' | 'separate';
+          reason: string;
+          is_manual?: boolean;
+        },
+    newPrice?: number,
+    reason?: string
+  ): Promise<Product> => {
+    const payload =
+      typeof productIdOrParams === 'string'
+        ? {
+            product_id: productIdOrParams,
+            new_price: newPrice,
+            reason: reason || '',
+            actor_id: currentUser?.id || 'system',
+            actor_name: currentUser?.name || 'Owner',
+          }
+        : {
+            ...productIdOrParams,
+            actor_id: currentUser?.id || 'system',
+            actor_name: currentUser?.name || 'Owner',
+          };
     const res = await authFetch('/api/pricing/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3004,6 +3062,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await fetchAllData();
     return prod;
   };
+
+  const resolveOrderPrices = useCallback(
+    async (productIds?: string[]) => {
+      const res = await authFetch('/api/orders/resolve-prices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(productIds && productIds.length > 0 ? { product_ids: productIds } : {}),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to resolve order prices');
+      }
+      const data = await res.json();
+      return data.prices || {};
+    },
+    [authFetch]
+  );
 
   const generate2FASetup = async (userId: string): Promise<{ secret: string; qr_code_uri: string; backup_codes: string[] }> => {
     const res = await authFetch('/api/security/2fa/setup', {
@@ -3380,6 +3455,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         focusedProductId,
         focusProductInCatalog,
         clearFocusedProduct,
+        focusedPricingProductId,
+        focusProductInPricing,
+        clearFocusedPricingProduct,
+        resolveOrderPrices,
         recordOrderPayment,
         deleteOrder,
         bulkDeleteOrders,

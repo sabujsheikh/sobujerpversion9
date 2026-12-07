@@ -169,7 +169,7 @@ export const StockAlertsView: React.FC = () => {
   const handleOpenReceive = (product: Product) => {
     setReceiveTargetProduct(product);
     setReceiveQty('1');
-    setReceiveCost(product.avg_cost ? String(product.avg_cost) : '');
+    setReceiveCost(can('view_cost_margin') && product.avg_cost ? String(product.avg_cost) : '');
     setReceiveWarehouse('wh_shop');
     setReceiveSupplier('');
   };
@@ -387,8 +387,14 @@ export const StockAlertsView: React.FC = () => {
                 filteredAlertList.map((product) => {
                   const avail = product.stock_available ?? 0;
                   const isOut = avail <= 0;
-                  const shopStock = product.stock_by_warehouse?.find((w) => w.warehouse_id === 'wh_shop')?.on_hand ?? 0;
-                  const mainStock = product.stock_by_warehouse?.find((w) => w.warehouse_id === 'wh_main')?.on_hand ?? 0;
+                  const whShop = product.stock_by_warehouse?.find((w) => w.warehouse_id === 'wh_shop');
+                  const whMain = product.stock_by_warehouse?.find((w) => w.warehouse_id === 'wh_main');
+                  const shopStock = whShop
+                    ? (whShop.available ?? Math.max(0, (whShop.on_hand ?? 0) - (whShop.reserved ?? 0)))
+                    : 0;
+                  const mainStock = whMain
+                    ? (whMain.available ?? Math.max(0, (whMain.on_hand ?? 0) - (whMain.reserved ?? 0)))
+                    : 0;
                   const reservedStock = product.stock_reserved ?? 0;
                   const linkedOrders = activeOrdersByProduct.get(product.id) || [];
 
@@ -652,9 +658,13 @@ export const StockAlertsView: React.FC = () => {
                       <div className="text-[11px] text-[var(--text-secondary)]">
                         Qty: <strong>{lot.quantity_remaining}</strong> / {lot.quantity_received} units
                       </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        Cost: ৳{(lot.purchase_cost || 0).toLocaleString()}
-                      </div>
+                      {can('view_cost_margin') && (
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {lot.purchase_cost && lot.purchase_cost > 0
+                            ? `Cost: ৳${lot.purchase_cost.toLocaleString()}`
+                            : 'Cost Pending'}
+                        </div>
+                      )}
                       <div className="text-[10px] text-[var(--text-muted)]">
                         Arrival: {lot.import_date || (lot.received_at ? new Date(lot.received_at).toLocaleDateString() : '—')}
                       </div>

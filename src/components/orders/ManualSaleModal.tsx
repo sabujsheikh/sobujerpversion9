@@ -59,8 +59,34 @@ export const ManualSaleModal: React.FC<ManualSaleModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { products, accounts, users, settings, createOrder } = useApp();
+  const { products, accounts, users, settings, createOrder, resolveOrderPrices } = useApp();
   const { currentUser } = useAuth();
+  const [resolvedPriceMap, setResolvedPriceMap] = useState<
+    Record<
+      string,
+      {
+        selling_price: number;
+        wholesale_price: number;
+        wholesale_type: 'same_as_retail' | 'separate';
+        effective_wholesale_price: number;
+      }
+    >
+  >({});
+
+  React.useEffect(() => {
+    if (!isOpen || typeof resolveOrderPrices !== 'function') return;
+    let cancelled = false;
+    resolveOrderPrices()
+      .then(map => {
+        if (!cancelled && map && typeof map === 'object') {
+          setResolvedPriceMap(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, resolveOrderPrices]);
 
   const todayStr = useMemo(() => {
     return new Intl.DateTimeFormat('en-CA', {
@@ -120,8 +146,20 @@ export const ManualSaleModal: React.FC<ManualSaleModalProps> = ({
 
   // Wholesale helper
   const getProductWholesalePrice = (p: Product): number => {
-    if (p.wholesale_price && p.wholesale_price > 0) return p.wholesale_price;
-    return Math.round(p.selling_price * 0.85);
+    const resolved = resolvedPriceMap[p.id];
+    if (resolved && typeof resolved.effective_wholesale_price === 'number') {
+      return resolved.effective_wholesale_price;
+    }
+    if (
+      p.wholesale_type === 'separate' ||
+      (p.wholesale_type === undefined &&
+        typeof p.wholesale_price === 'number' &&
+        p.wholesale_price > 0 &&
+        p.wholesale_price !== (p.selling_price ?? 0))
+    ) {
+      return typeof p.wholesale_price === 'number' ? p.wholesale_price : p.selling_price;
+    }
+    return p.selling_price;
   };
 
   // Add Item to sale

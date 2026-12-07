@@ -43,7 +43,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   // Products & Catalog
   'GET /api/products': {
     kind: 'any',
-    capabilities: ['view_inventory_stock', 'view_sales_orders', 'create_edit_products', 'view_pricing'],
+    capabilities: ['view_inventory_stock', 'view_sales_orders', 'create_edit_products', 'view_pricing', 'manage_pricing'],
     description: 'List products and stock summary',
   },
   'POST /api/products': { kind: 'any', capabilities: ['create_edit_products'], description: 'Create product SKU' },
@@ -73,6 +73,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'POST /api/inventory/stock-checks/:id/cancel': { kind: 'any', capabilities: ['adjust_stock'], description: 'Cancel draft weekly stock check session' },
 
   // Orders & Fulfillment
+  'POST /api/orders/resolve-prices': { kind: 'any', capabilities: ['create_edit_orders', 'view_pricing', 'manage_pricing'], description: 'Resolve retail and wholesale selling prices for order entry' },
   'POST /api/orders/parse-messenger': { kind: 'any', capabilities: ['create_edit_orders'], description: 'Parse Messenger order text' },
   'POST /api/orders/check-duplicate': { kind: 'any', capabilities: ['create_edit_orders', 'view_sales_orders'], description: 'Check for duplicate customer/parcel orders within configured window' },
   'POST /api/orders/:id/acknowledge-instant': { kind: 'any', capabilities: ['pack_orders', 'dispatch_orders', 'create_edit_orders', 'view_sales_orders'], description: 'Acknowledge urgent 1-hour instant delivery order in packing queue' },

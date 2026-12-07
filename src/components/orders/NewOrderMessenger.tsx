@@ -63,8 +63,35 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     messengerDrafts = [],
     saveMessengerDraft,
     deleteMessengerDraft,
+    resolveOrderPrices,
   } = useApp();
   const { currentUser } = useAuth();
+  const [resolvedPriceMap, setResolvedPriceMap] = useState<
+    Record<
+      string,
+      {
+        selling_price: number;
+        wholesale_price: number;
+        wholesale_type: 'same_as_retail' | 'separate';
+        effective_wholesale_price: number;
+      }
+    >
+  >({});
+
+  useEffect(() => {
+    if (typeof resolveOrderPrices !== 'function') return;
+    let cancelled = false;
+    resolveOrderPrices()
+      .then((map) => {
+        if (!cancelled && map && typeof map === 'object') {
+          setResolvedPriceMap(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveOrderPrices, products.length]);
 
   // Search & Auto-Add Refs
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -189,18 +216,25 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   } | null>(null);
 
   // Wholesale pricing logic from POS (Product Master prices remain untouched)
-  const getProductWholesalePrice = useCallback((prod: Product): number => {
-    if (
-      prod.wholesale_type === 'separate' ||
-      (prod.wholesale_type === undefined &&
-        typeof prod.wholesale_price === 'number' &&
-        prod.wholesale_price > 0 &&
-        prod.wholesale_price !== (prod.selling_price ?? 0))
-    ) {
-      return typeof prod.wholesale_price === 'number' ? prod.wholesale_price : prod.selling_price;
-    }
-    return prod.selling_price;
-  }, []);
+  const getProductWholesalePrice = useCallback(
+    (prod: Product): number => {
+      const resolved = resolvedPriceMap[prod.id];
+      if (resolved && typeof resolved.effective_wholesale_price === 'number') {
+        return resolved.effective_wholesale_price;
+      }
+      if (
+        prod.wholesale_type === 'separate' ||
+        (prod.wholesale_type === undefined &&
+          typeof prod.wholesale_price === 'number' &&
+          prod.wholesale_price > 0 &&
+          prod.wholesale_price !== (prod.selling_price ?? 0))
+      ) {
+        return typeof prod.wholesale_price === 'number' ? prod.wholesale_price : prod.selling_price;
+      }
+      return prod.selling_price;
+    },
+    [resolvedPriceMap]
+  );
 
   // Focus search input on initial mount
   useEffect(() => {
@@ -453,12 +487,36 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
   const handleApplyOrderPricingToAllItems = (type: 'retail' | 'wholesale') => {
     setSaleType(type);
     setItems(prev =>
-      prev.map(it => ({
-        ...it,
-        price_type: type,
-        unit_price: type === 'wholesale' ? it.wholesale_price : it.retail_price,
-      }))
+      prev.map(it => {
+        const resolvedWp = resolvedPriceMap[it.product_id]?.effective_wholesale_price;
+        const nextWp = typeof resolvedWp === 'number' ? resolvedWp : it.wholesale_price;
+        return {
+          ...it,
+          wholesale_price: nextWp,
+          price_type: type,
+          unit_price: type === 'wholesale' ? nextWp : it.retail_price,
+        };
+      })
     );
+    if (type === 'wholesale' && typeof resolveOrderPrices === 'function') {
+      resolveOrderPrices()
+        .then(map => {
+          if (!map || typeof map !== 'object') return;
+          setResolvedPriceMap(map);
+          setItems(prev =>
+            prev.map(it => {
+              const resolvedWp = map[it.product_id]?.effective_wholesale_price;
+              if (typeof resolvedWp !== 'number') return it;
+              return {
+                ...it,
+                wholesale_price: resolvedWp,
+                unit_price: it.price_type === 'wholesale' ? resolvedWp : it.unit_price,
+              };
+            })
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   // Calculated totals

@@ -29,7 +29,8 @@ import {
 
 export const StockReportView: React.FC = () => {
   const { setActivePath, products: cachedProducts } = useApp();
-  const { sessionToken, currentUser } = useAuth();
+  const { sessionToken, currentUser, can } = useAuth();
+  const canViewCost = can('view_cost_margin');
 
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -190,14 +191,13 @@ export const StockReportView: React.FC = () => {
       'Main Store On Hand',
       'Main Store Available',
       'Unit Selling Price (BDT)',
-      'Landed Avg Cost (BDT)',
+      ...(canViewCost ? ['Landed Avg Cost (BDT)'] : []),
       'Current Stock',
       'Stock Status',
       'Available Stock',
-      'Closing Value Purchase (BDT)',
+      ...(canViewCost ? ['Closing Value Purchase (BDT)'] : []),
       'Closing Value Sale (BDT)',
-      'Potential Profit (BDT)',
-      'Profit Margin (%)',
+      ...(canViewCost ? ['Potential Profit (BDT)', 'Profit Margin (%)'] : []),
       'Total Unit Sold',
       'Total Transferred',
       'Total Adjusted',
@@ -214,14 +214,13 @@ export const StockReportView: React.FC = () => {
       item.store_on_hand ?? '',
       item.store_available ?? '',
       item.selling_price,
-      item.avg_cost,
+      ...(canViewCost ? [item.avg_cost ?? 'Cost Pending'] : []),
       item.current_stock,
       item.current_stock === 0 ? '"Out of Stock"' : item.current_stock <= lowStockThreshold ? `"Low Stock (<= ${lowStockThreshold})"` : '"In Stock"',
       item.available_stock,
-      item.closing_stock_value_purchase,
+      ...(canViewCost ? [item.closing_stock_value_purchase ?? 0] : []),
       item.closing_stock_value_sale,
-      item.potential_profit,
-      `${item.profit_margin_pct}%`,
+      ...(canViewCost ? [item.potential_profit ?? 0, `${item.profit_margin_pct ?? 0}%`] : []),
       item.total_unit_sold,
       item.total_transferred,
       item.total_adjusted,
@@ -288,25 +287,33 @@ export const StockReportView: React.FC = () => {
 
       {/* Ledger Summary Strip */}
       <div className="bg-[var(--card)] border border-[var(--border)] rounded-md px-3 py-2 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs font-mono">
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--text-muted)] text-[11px] font-sans">Stock Value (Cost):</span>
-          <span className="font-bold text-[var(--text)]">৳{summary ? summary.closing_stock_value_purchase.toLocaleString() : '0'}</span>
-        </div>
-        <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
+        {canViewCost && (
+          <>
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--text-muted)] text-[11px] font-sans">Stock Value (Cost):</span>
+              <span className="font-bold text-[var(--text)]">৳{(summary?.closing_stock_value_purchase ?? 0).toLocaleString()}</span>
+            </div>
+            <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
+          </>
+        )}
         <div className="flex items-center gap-2">
           <span className="text-[var(--text-muted)] text-[11px] font-sans">Stock Value (Sale):</span>
           <span className="font-bold text-emerald-600 dark:text-emerald-400">৳{summary ? summary.closing_stock_value_sale.toLocaleString() : '0'}</span>
         </div>
-        <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--text-muted)] text-[11px] font-sans">Potential Profit:</span>
-          <span className="font-bold text-[var(--accent-secondary)]">৳{summary ? summary.potential_profit.toLocaleString() : '0'}</span>
-        </div>
-        <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--text-muted)] text-[11px] font-sans">Margin:</span>
-          <span className="font-bold text-purple-600 dark:text-purple-400">{summary ? `${summary.profit_margin_pct}%` : '0%'}</span>
-        </div>
+        {canViewCost && (
+          <>
+            <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--text-muted)] text-[11px] font-sans">Potential Profit:</span>
+              <span className="font-bold text-[var(--accent-secondary)]">৳{(summary?.potential_profit ?? 0).toLocaleString()}</span>
+            </div>
+            <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--text-muted)] text-[11px] font-sans">Margin:</span>
+              <span className="font-bold text-purple-600 dark:text-purple-400">{summary?.profit_margin_pct !== null && summary?.profit_margin_pct !== undefined ? `${summary.profit_margin_pct}%` : '0%'}</span>
+            </div>
+          </>
+        )}
         <div className="h-3 w-px bg-[var(--border)] hidden sm:block" />
         <div className="flex items-center gap-2">
           <span className="text-[var(--text-muted)] text-[11px] font-sans">Total Units:</span>
@@ -559,24 +566,28 @@ export const StockReportView: React.FC = () => {
                     <ArrowUpDown className="w-3 h-3 text-[var(--text-muted)]" />
                   </div>
                 </th>
-                <th
-                  onClick={() => handleSort('value_purchase')}
-                  className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
-                >
-                  Stock Value (Cost)
-                </th>
+                {canViewCost && (
+                  <th
+                    onClick={() => handleSort('value_purchase')}
+                    className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
+                  >
+                    Stock Value (Cost)
+                  </th>
+                )}
                 <th
                   onClick={() => handleSort('value_sale')}
                   className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
                 >
                   Stock Value (Sale)
                 </th>
-                <th
-                  onClick={() => handleSort('potential_profit')}
-                  className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
-                >
-                  Potential Profit
-                </th>
+                {canViewCost && (
+                  <th
+                    onClick={() => handleSort('potential_profit')}
+                    className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
+                  >
+                    Potential Profit
+                  </th>
+                )}
                 <th
                   onClick={() => handleSort('units_sold')}
                   className="py-3 px-3 text-right cursor-pointer hover:text-[var(--text)] whitespace-nowrap"
@@ -606,7 +617,7 @@ export const StockReportView: React.FC = () => {
             <tbody className="divide-y divide-[var(--border)]">
               {loading ? (
                 <tr>
-                  <td colSpan={15} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canViewCost ? 15 : 13} className="py-12 text-center text-[var(--text-muted)]">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RefreshCw className="w-6 h-6 animate-spin text-[var(--accent)]" />
                       <span>Loading stock report...</span>
@@ -615,7 +626,7 @@ export const StockReportView: React.FC = () => {
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canViewCost ? 15 : 13} className="py-12 text-center text-[var(--text-muted)]">
                     No products matching your search and filter criteria.
                   </td>
                 </tr>
@@ -704,9 +715,13 @@ export const StockReportView: React.FC = () => {
                       {/* Unit Price */}
                       <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
                         <div className="font-bold text-[var(--text)]">৳{item.selling_price.toLocaleString()}</div>
-                        <div className="text-[10px] text-[var(--text-muted)]">
-                          Cost: ৳{item.avg_cost.toLocaleString()}
-                        </div>
+                        {canViewCost && (
+                          <div className="text-[10px] text-[var(--text-muted)]">
+                            {item.avg_cost !== null && item.avg_cost !== undefined && item.avg_cost > 0
+                              ? `Cost: ৳${item.avg_cost.toLocaleString()}`
+                              : 'Cost Pending'}
+                          </div>
+                        )}
                       </td>
 
                       {/* Current Stock */}
@@ -750,9 +765,13 @@ export const StockReportView: React.FC = () => {
                       </td>
 
                       {/* Stock Value (Cost) */}
-                      <td className="py-2.5 px-3 text-right font-mono font-medium text-[var(--text-secondary)] whitespace-nowrap">
-                        ৳{item.closing_stock_value_purchase.toLocaleString()}
-                      </td>
+                      {canViewCost && (
+                        <td className="py-2.5 px-3 text-right font-mono font-medium text-[var(--text-secondary)] whitespace-nowrap">
+                          {item.closing_stock_value_purchase !== null && item.closing_stock_value_purchase !== undefined
+                            ? `৳${item.closing_stock_value_purchase.toLocaleString()}`
+                            : 'Cost Pending'}
+                        </td>
+                      )}
 
                       {/* Stock Value (Sale) */}
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
@@ -760,14 +779,22 @@ export const StockReportView: React.FC = () => {
                       </td>
 
                       {/* Potential Profit */}
-                      <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                        <div className="font-bold text-[var(--accent-secondary)]">
-                          ৳{item.potential_profit.toLocaleString()}
-                        </div>
-                        <div className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">
-                          {item.profit_margin_pct}% margin
-                        </div>
-                      </td>
+                      {canViewCost && (
+                        <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                          {item.potential_profit !== null && item.potential_profit !== undefined ? (
+                            <>
+                              <div className="font-bold text-[var(--accent-secondary)]">
+                                ৳{item.potential_profit.toLocaleString()}
+                              </div>
+                              <div className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">
+                                {item.profit_margin_pct ?? 0}% margin
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-[10px] text-[var(--text-muted)]">Cost Pending</span>
+                          )}
+                        </td>
+                      )}
 
                       {/* Total Sold */}
                       <td className="py-2.5 px-3 text-right font-mono font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">

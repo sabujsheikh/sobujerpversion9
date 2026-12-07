@@ -11540,7 +11540,8 @@ export class MirageDB {
   // --- Phase 9: Dynamic Pricing & Competitor Tracking (Section 22, 40.9) ---
 
   public recordCompetitorPrice(params: {
-    product_id: string;
+    product_id?: string | null;
+    competitor_product_name?: string;
     competitor_name: string;
     competitor_price: number;
     competitor_url?: string;
@@ -11549,15 +11550,22 @@ export class MirageDB {
     actor_id: string;
     actor_name: string;
   }): CompetitorPriceRecord {
-    const prod = this.products.get(params.product_id);
-    if (!prod) throw new Error(`Product not found: ${params.product_id}`);
+    const rawProductId = typeof params.product_id === 'string' ? params.product_id.trim() : '';
+    const isExplicitUnmatched = !rawProductId || rawProductId.toLowerCase() === 'unmatched';
+    const prod = !isExplicitUnmatched ? this.products.get(rawProductId) : undefined;
+    if (!isExplicitUnmatched && !prod) {
+      throw new Error(`Product not found: ${rawProductId}`);
+    }
 
+    const compProductName = params.competitor_product_name?.trim() || prod?.display_name || 'Unmatched Product';
     const id = `cp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const record: CompetitorPriceRecord = {
       id,
-      product_id: prod.id,
-      product_name: prod.display_name,
-      sku: prod.sku,
+      product_id: prod ? prod.id : null,
+      product_name: prod ? prod.display_name : compProductName,
+      sku: prod ? prod.sku : 'UNMATCHED',
+      competitor_product_name: compProductName,
+      matching_status: prod ? 'matched' : 'unmatched',
       competitor_name: params.competitor_name.trim(),
       competitor_price: Number(params.competitor_price) || 0,
       competitor_url: params.competitor_url?.trim(),
@@ -11574,7 +11582,7 @@ export class MirageDB {
       'competitor_price_logged',
       'competitor_price',
       id,
-      `Logged competitor price for ${prod.display_name}: \u09F3${record.competitor_price} (${record.competitor_name})`
+      `Logged competitor price for ${record.product_name}: \u09F3${record.competitor_price} (${record.competitor_name})`
     );
 
     return record;
@@ -11642,21 +11650,31 @@ export class MirageDB {
       active: true,
     };
 
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
     const suggestions: RepricingSuggestion[] = [];
 
     this.products.forEach(prod => {
-      const cost = prod.avg_cost || 2200;
-      const currentPrice = prod.regular_price ?? prod.selling_price;
-      // Floor price ensures minimum margin
-      const floorPrice = Math.round(cost / (1 - activeRule.minimum_margin_percent / 100));
-      const targetPrice = Math.round(cost / (1 - activeRule.target_margin_percent / 100));
+      const cost = Number(prod.avg_cost || 0);
+      const costMissing = !Number.isFinite(cost) || cost <= 0;
+      const currentPrice = Number(prod.regular_price ?? prod.selling_price ?? 0);
+      const effectiveWholesalePrice =
+        prod.wholesale_type === 'separate' && Number(prod.wholesale_price || 0) > 0
+          ? Number(prod.wholesale_price)
+          : currentPrice;
 
-      // Fetch competitor prices for this product
-      const compPrices = Array.from(this.competitorPrices.values()).filter(cp => cp.product_id === prod.id && cp.in_stock);
+      // Only include fresh (<= 30 days) and in-stock competitor observations for current repricing suggestions
+      const compPrices = Array.from(this.competitorPrices.values()).filter(cp => {
+        if (cp.product_id !== prod.id || cp.in_stock === false) return false;
+        const ts = cp.recorded_at ? new Date(cp.recorded_at).getTime() : NaN;
+        if (!Number.isFinite(ts)) return false;
+        return nowMs - ts <= THIRTY_DAYS_MS;
+      });
 
       let lowestCompPrice: number | undefined;
       let lowestCompName: string | undefined;
       let avgMarketPrice: number | undefined;
+      let latestRecordedAt: string | undefined;
 
       if (compPrices.length > 0) {
         const sorted = [...compPrices].sort((a, b) => a.competitor_price - b.competitor_price);
@@ -11664,11 +11682,49 @@ export class MirageDB {
         lowestCompName = sorted[0].competitor_name;
         const total = compPrices.reduce((s, cp) => s + cp.competitor_price, 0);
         avgMarketPrice = Math.round(total / compPrices.length);
+        const byRecency = [...compPrices].sort((a, b) => (b.recorded_at || '').localeCompare(a.recorded_at || ''));
+        latestRecordedAt = byRecency[0]?.recorded_at;
       }
+
+      const retailMarginPct =
+        !costMissing && currentPrice > 0 ? ((currentPrice - cost) / currentPrice) * 100 : null;
+      const wholesaleMarginPct =
+        !costMissing && effectiveWholesalePrice > 0
+          ? ((effectiveWholesalePrice - cost) / effectiveWholesalePrice) * 100
+          : null;
+
+      if (costMissing) {
+        suggestions.push({
+          product_id: prod.id,
+          product_name: prod.display_name,
+          sku: prod.sku,
+          category_name: prod.category_name,
+          current_price: currentPrice,
+          cost_price: 0,
+          cost_missing: true,
+          floor_price: 0,
+          lowest_competitor_price: lowestCompPrice,
+          lowest_competitor_name: lowestCompName,
+          average_market_price: avgMarketPrice,
+          competitor_recorded_at: latestRecordedAt,
+          suggested_price: currentPrice,
+          projected_margin_percent: 0,
+          retail_margin_percent: null,
+          wholesale_margin_percent: null,
+          price_difference_vs_current: 0,
+          recommendation_reason: 'Cost Pending — excluded from cost-based repricing until stock cost is recorded.',
+          status: 'missing_cost',
+        });
+        return;
+      }
+
+      // Floor price ensures minimum margin using gross margin formula (price - cost) / price
+      const floorPrice = Math.round(cost / (1 - activeRule.minimum_margin_percent / 100));
+      const targetPrice = Math.round(cost / (1 - activeRule.target_margin_percent / 100));
 
       let suggestedPrice = currentPrice;
       let recommendationReason = 'Current price is aligned with target margin.';
-      let status: 'optimal' | 'undervalued' | 'overpriced' | 'below_floor' = 'optimal';
+      let status: RepricingSuggestion['status'] = 'optimal';
 
       if (currentPrice < floorPrice) {
         suggestedPrice = floorPrice;
@@ -11680,20 +11736,28 @@ export class MirageDB {
           if (undercutTarget >= floorPrice) {
             suggestedPrice = undercutTarget;
             recommendationReason = `Undercut ${lowestCompName} (\u09F3${lowestCompPrice}) by \u09F3${activeRule.undercut_amount} while preserving safe margin.`;
-            status = currentPrice > lowestCompPrice ? 'overpriced' : 'optimal';
+            if (currentPrice > lowestCompPrice) status = 'overpriced';
+            else if (suggestedPrice > currentPrice) status = 'undervalued';
+            else status = 'optimal';
           } else {
             suggestedPrice = floorPrice;
             recommendationReason = `Market lowest (\u09F3${lowestCompPrice}) is below margin floor. Suggested price set to safe floor \u09F3${floorPrice}.`;
-            status = 'overpriced';
+            status = currentPrice > floorPrice ? 'overpriced' : 'optimal';
           }
         } else if (activeRule.strategy === 'market_match' && avgMarketPrice) {
           suggestedPrice = Math.max(floorPrice, avgMarketPrice);
-          recommendationReason = `Matched average market price across competitors.`;
+          recommendationReason = 'Matched average market price across fresh competitor observations.';
+          status = suggestedPrice > currentPrice ? 'undervalued' : suggestedPrice < currentPrice ? 'overpriced' : 'optimal';
+        } else {
+          suggestedPrice = Math.max(floorPrice, targetPrice);
+          recommendationReason = `Targeting ${activeRule.target_margin_percent}% margin on landed cost.`;
+          status = suggestedPrice > currentPrice ? 'undervalued' : suggestedPrice < currentPrice ? 'overpriced' : 'optimal';
         }
       } else {
-        // No competitor data -> use target margin
+        // No fresh in-stock competitor data -> use target margin
         suggestedPrice = Math.max(floorPrice, targetPrice);
         recommendationReason = `Targeting ${activeRule.target_margin_percent}% margin on landed cost.`;
+        status = suggestedPrice > currentPrice ? 'undervalued' : suggestedPrice < currentPrice ? 'overpriced' : 'optimal';
       }
 
       const projectedMarginPct = suggestedPrice > 0 ? ((suggestedPrice - cost) / suggestedPrice) * 100 : 0;
@@ -11706,12 +11770,16 @@ export class MirageDB {
         category_name: prod.category_name,
         current_price: currentPrice,
         cost_price: cost,
+        cost_missing: false,
         floor_price: floorPrice,
         lowest_competitor_price: lowestCompPrice,
         lowest_competitor_name: lowestCompName,
         average_market_price: avgMarketPrice,
+        competitor_recorded_at: latestRecordedAt,
         suggested_price: suggestedPrice,
         projected_margin_percent: projectedMarginPct,
+        retail_margin_percent: retailMarginPct,
+        wholesale_margin_percent: wholesaleMarginPct,
         price_difference_vs_current: diffVsCurrent,
         recommendation_reason: recommendationReason,
         status,
@@ -11721,6 +11789,129 @@ export class MirageDB {
     return suggestions;
   }
 
+  public applyRepricingDecision(params: {
+    product_id: string;
+    new_selling_price?: number;
+    new_wholesale_price?: number;
+    wholesale_type?: 'same_as_retail' | 'separate';
+    reason?: string;
+    is_manual?: boolean;
+    actor_id: string;
+    actor_name: string;
+  }): {
+    product: Product;
+    previous_selling_price: number;
+    previous_wholesale_price: number | null;
+    previous_wholesale_type: 'same_as_retail' | 'separate';
+    retail_changed: boolean;
+    wholesale_changed: boolean;
+  } {
+    const prod = this.products.get(params.product_id);
+    if (!prod) throw new Error(`Product not found: ${params.product_id}`);
+
+    const reasonText = String(params.reason || '').trim();
+    if (params.is_manual && !reasonText) {
+      throw new Error('A repricing reason is required for manual price edits.');
+    }
+
+    const previousSellingPrice = Number(prod.selling_price ?? 0);
+    const previousWholesalePrice = prod.wholesale_price !== undefined ? Number(prod.wholesale_price) : null;
+    const previousWholesaleType: 'same_as_retail' | 'separate' =
+      prod.wholesale_type === 'separate' ||
+      (prod.wholesale_type !== 'same_as_retail' &&
+        previousWholesalePrice !== null &&
+        previousWholesalePrice > 0 &&
+        previousWholesalePrice !== previousSellingPrice)
+        ? 'separate'
+        : 'same_as_retail';
+
+    let retailChanged = false;
+    let wholesaleChanged = false;
+    const changes: string[] = [];
+
+    if (params.new_selling_price !== undefined && params.new_selling_price !== null) {
+      const nextRetail = Number(params.new_selling_price);
+      if (!Number.isFinite(nextRetail) || nextRetail <= 0) {
+        throw new Error('Retail selling price must be greater than zero.');
+      }
+      if (nextRetail !== previousSellingPrice) {
+        prod.selling_price = nextRetail;
+        prod.regular_price = nextRetail;
+        retailChanged = true;
+        changes.push(`retail \u09F3${previousSellingPrice} -> \u09F3${nextRetail}`);
+      } else {
+        prod.regular_price = nextRetail;
+      }
+    }
+
+    const nextWholesaleType: 'same_as_retail' | 'separate' =
+      params.wholesale_type === 'same_as_retail' || params.wholesale_type === 'separate'
+        ? params.wholesale_type
+        : previousWholesaleType;
+
+    if (params.wholesale_type && nextWholesaleType !== previousWholesaleType) {
+      prod.wholesale_type = nextWholesaleType;
+      wholesaleChanged = true;
+      changes.push(`wholesale mode ${previousWholesaleType} -> ${nextWholesaleType}`);
+    }
+
+    if (nextWholesaleType === 'same_as_retail') {
+      if (params.new_wholesale_price !== undefined && prod.wholesale_price !== Number(params.new_wholesale_price)) {
+        prod.wholesale_price = Number(params.new_wholesale_price) || 0;
+      }
+    } else if (params.new_wholesale_price !== undefined && params.new_wholesale_price !== null) {
+      const nextWholesale = Number(params.new_wholesale_price);
+      if (!Number.isFinite(nextWholesale) || nextWholesale < 0) {
+        throw new Error('Wholesale price cannot be negative.');
+      }
+      if (nextWholesale !== (previousWholesalePrice ?? 0)) {
+        prod.wholesale_price = nextWholesale;
+        wholesaleChanged = true;
+        changes.push(`wholesale \u09F3${previousWholesalePrice ?? 0} -> \u09F3${nextWholesale}`);
+      }
+    }
+
+    if (retailChanged || wholesaleChanged) {
+      prod.price_updated_at = new Date().toISOString();
+    }
+
+    const finalReason = reasonText || 'Applied suggested pricing rule';
+    this.logAudit(
+      params.actor_id,
+      params.actor_name,
+      'product_repriced',
+      'product',
+      prod.id,
+      {
+        summary:
+          changes.length > 0
+            ? `Repriced ${prod.display_name}: ${changes.join(', ')}. Reason: ${finalReason}`
+            : `Verified pricing for ${prod.display_name}. Reason: ${finalReason}`,
+        reason: finalReason,
+        changes,
+      },
+      {
+        selling_price: previousSellingPrice,
+        wholesale_price: previousWholesalePrice,
+        wholesale_type: previousWholesaleType,
+      },
+      {
+        selling_price: prod.selling_price,
+        wholesale_price: prod.wholesale_price ?? null,
+        wholesale_type: prod.wholesale_type ?? nextWholesaleType,
+      }
+    );
+
+    return {
+      product: prod,
+      previous_selling_price: previousSellingPrice,
+      previous_wholesale_price: previousWholesalePrice,
+      previous_wholesale_type: previousWholesaleType,
+      retail_changed: retailChanged,
+      wholesale_changed: wholesaleChanged,
+    };
+  }
+
   public applyRepricingSuggestion(
     productId: string,
     newPrice: number,
@@ -11728,44 +11919,58 @@ export class MirageDB {
     actorId: string,
     actorName: string
   ): Product {
-    const prod = this.products.get(productId);
-    if (!prod) throw new Error(`Product not found: ${productId}`);
-
-    const oldPrice = prod.regular_price;
-    const targetPrice = Number(newPrice);
-    prod.regular_price = targetPrice;
-    if (prod.selling_price !== targetPrice) {
-      prod.selling_price = targetPrice;
-      prod.price_updated_at = new Date().toISOString();
-    }
-
-    this.logAudit(
-      actorId,
-      actorName,
-      'product_repriced',
-      'product',
-      productId,
-      `Repriced ${prod.display_name} from ${oldPrice === undefined ? 'n/a' : '\u09F3' + oldPrice} to \u09F3${targetPrice}. Reason: ${reason}`
-    );
-
-    return prod;
+    const result = this.applyRepricingDecision({
+      product_id: productId,
+      new_selling_price: newPrice,
+      reason,
+      actor_id: actorId,
+      actor_name: actorName,
+    });
+    return result.product;
   }
 
-  // Point 3.2: a selling-price change creates a moderator-facing in-app
-  // notification. It's a broadcast (all users can see it in the bell; each
-  // user's per-user toggle filters it client-side).
+  // Point 3.2: a selling or wholesale price change creates an in-app broadcast
+  // notification visible to authorized staff (each user's per-user toggle filters client-side).
   public pushPriceChangedNotification(params: {
     product_id: string;
     product_name: string;
     old_price?: number;
     new_price: number;
+    old_wholesale_price?: number | null;
+    new_wholesale_price?: number | null;
     actor_name: string;
   }): void {
-    const { product_id, product_name, old_price, new_price, actor_name } = params;
+    const {
+      product_id,
+      product_name,
+      old_price,
+      new_price,
+      old_wholesale_price,
+      new_wholesale_price,
+      actor_name,
+    } = params;
+    const parts: string[] = [];
+    if (old_price !== undefined && old_price !== new_price) {
+      parts.push(`Retail \u09F3${old_price} \u2192 \u09F3${new_price}`);
+    } else if (old_wholesale_price === undefined && new_wholesale_price === undefined) {
+      parts.push(`Retail \u09F3${new_price}`);
+    }
+    if (
+      new_wholesale_price !== undefined &&
+      new_wholesale_price !== null &&
+      old_wholesale_price !== new_wholesale_price
+    ) {
+      parts.push(
+        `Wholesale ${old_wholesale_price !== undefined && old_wholesale_price !== null ? `\u09F3${old_wholesale_price} \u2192 ` : ''}\u09F3${new_wholesale_price}`
+      );
+    }
+    if (parts.length === 0) {
+      parts.push(`\u09F3${new_price}`);
+    }
     this.notifications.unshift({
       id: `NOTIF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       type: 'price_changed',
-      message: `Selling price updated: ${product_name} ${old_price !== undefined ? `\u09F3${old_price} \u2192 ` : ''}\u09F3${new_price} (${actor_name})`,
+      message: `Price updated: ${product_name} (${parts.join(', ')}) (${actor_name})`,
       ref_type: 'product',
       ref_id: product_id,
       read: false,

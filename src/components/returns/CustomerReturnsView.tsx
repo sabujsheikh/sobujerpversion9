@@ -161,7 +161,7 @@ export const CustomerReturnsView: React.FC = () => {
           condition: 'restockable' as ItemReturnCondition,
           restock_warehouse_id: 'wh_shop',
           unit_price: it.unit_price,
-          unit_cost: it.unit_cost_at_sale || 2200,
+          unit_cost: it.unit_cost_at_sale ?? 0,
         }))
       );
 

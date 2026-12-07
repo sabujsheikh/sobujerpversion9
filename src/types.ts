@@ -2262,9 +2262,11 @@ export interface TrialBalanceReport {
 
 export interface CompetitorPriceRecord {
   id: string;
-  product_id: string;
-  product_name: string;
-  sku: string;
+  product_id?: string | null;
+  product_name?: string;
+  sku?: string;
+  competitor_product_name?: string;
+  matching_status?: 'matched' | 'unmatched';
   competitor_name: string; // "Sundora", "Perfume BD", "Bangla Shoppers", "Scentsation", "Buy Perfume in BD"
   competitor_price: number;
   competitor_url?: string;
@@ -2303,15 +2305,19 @@ export interface RepricingSuggestion {
   category_name?: string;
   current_price: number;
   cost_price: number;
+  cost_missing?: boolean;
   floor_price: number;
   lowest_competitor_price?: number;
   lowest_competitor_name?: string;
   average_market_price?: number;
+  competitor_recorded_at?: string;
   suggested_price: number;
   projected_margin_percent: number;
+  retail_margin_percent?: number | null;
+  wholesale_margin_percent?: number | null;
   price_difference_vs_current: number;
   recommendation_reason: string;
-  status: 'optimal' | 'undervalued' | 'overpriced' | 'below_floor';
+  status: 'optimal' | 'undervalued' | 'overpriced' | 'below_floor' | 'missing_cost';
 }
 
 // --- Phase 10: System Hardening, 2FA & Backups (Section 31, 40.10) ---

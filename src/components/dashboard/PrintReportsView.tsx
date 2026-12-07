@@ -90,7 +90,7 @@ export const PrintReportsView: React.FC = () => {
   const totalRevenue = completedOrders.reduce((s, o) => s + o.total, 0);
   const totalItemsSold = completedOrders.reduce((s, o) => s + o.items.reduce((sum, it) => sum + it.quantity, 0), 0);
   const totalCogs = completedOrders.reduce(
-    (s, o) => s + o.items.reduce((sum, it) => sum + it.quantity * (it.unit_cost_at_sale || 2200), 0),
+    (s, o) => s + o.items.reduce((sum, it) => sum + it.quantity * (it.unit_cost_at_sale ?? 0), 0),
     0
   );
   const grossProfit = totalRevenue - totalCogs;
@@ -128,7 +128,7 @@ export const PrintReportsView: React.FC = () => {
         ? ['Invoice #', 'Customer', 'Channel', 'Fulfillment', 'Bottles', 'Order Total (BDT)', 'Landed Cost (BDT)', 'Gross Margin (BDT)']
         : ['Invoice #', 'Customer', 'Channel', 'Fulfillment', 'Bottles', 'Order Total (BDT)'];
       rows = completedOrders.map((o) => {
-        const orderCogs = o.items.reduce((s, it) => s + it.quantity * (it.unit_cost_at_sale || 2200), 0);
+        const orderCogs = o.items.reduce((s, it) => s + it.quantity * (it.unit_cost_at_sale ?? 0), 0);
         const margin = o.total - orderCogs;
         const base = [
           o.invoice_number,
@@ -334,7 +334,7 @@ export const PrintReportsView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 font-num text-[11px]">
                 {completedOrders.map((o) => {
-                  const orderCogs = o.items.reduce((s, it) => s + it.quantity * (it.unit_cost_at_sale || 2200), 0);
+                  const orderCogs = o.items.reduce((s, it) => s + it.quantity * (it.unit_cost_at_sale ?? 0), 0);
                   const margin = o.total - orderCogs;
                   const marginPct = o.total > 0 ? (margin / o.total) * 100 : 0;
 

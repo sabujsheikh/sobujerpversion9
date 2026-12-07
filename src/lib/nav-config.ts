@@ -54,6 +54,7 @@ export const LEGACY_PATH_ALIASES: Record<string, string> = {
   '/hr/offboarding': '/staff',
   '/reports': '/reports/daily-sales',
   '/reports/stock': '/inventory/stock-report',
+  '/pricing': '/pricing/engine',
 };
 
 export const PAGE_TITLE_OVERRIDES: Record<string, string> = {
@@ -110,6 +111,9 @@ export const PAGE_TITLE_OVERRIDES: Record<string, string> = {
   '/reports/financial-summary': 'Executive P&L & Balance Sheet',
   '/reports/stock-history': 'Product Stock History',
   '/inventory/stock-history': 'Product Stock History',
+  '/pricing': 'Product Price List',
+  '/pricing/engine': 'Product Price List',
+  '/pricing/market': 'Market Intelligence',
 };
 
 export function resolveNavPath(path: string): string {
@@ -291,12 +295,12 @@ export const NAV_CONFIG: NavItem[] = [
   },
   {
     id: 'pricing',
-    label: 'Pricing',
+    label: 'Product & Pricing',
     icon: 'Tag',
-    requiredCapabilities: ['view_pricing', 'manage_pricing', 'manage_campaigns'],
+    requiredCapabilities: ['view_pricing', 'manage_pricing'],
     children: [
-      { label: 'Pricing Engine', path: '/pricing/engine', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
-      { label: 'Market/Competitor Data', path: '/pricing/market', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
+      { label: 'Product Price List', path: '/pricing/engine', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
+      { label: 'Market Intelligence', path: '/pricing/market', requiredCapabilities: ['view_pricing', 'manage_pricing'] },
     ],
   },
   {
@@ -317,7 +321,6 @@ export const NAV_CONFIG: NavItem[] = [
       { label: 'Inventory Valuation & Reorder Sheet', path: '/reports/inventory-valuation', requiredCapabilities: ['view_reports', 'view_inventory_reports'] },
       { label: 'Steadfast Courier & RTO Audit', path: '/reports/courier-rto', requiredCapabilities: ['view_reports', 'view_courier', 'reconcile_courier'] },
       { label: 'Executive P&L & Balance Sheet', path: '/reports/financial-summary', requiredCapabilities: ['view_full_accounting_pnl', 'view_reports'] },
-      { label: 'Product Stock History', path: '/reports/stock-history', requiredCapabilities: ['view_reports', 'view_inventory_reports', 'view_inventory_stock'] },
     ],
   },
   {

@@ -228,11 +228,11 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       expect(Object.keys(mat).some((k) => k.includes('cost') || k.includes('value'))).toBe(false);
     }
 
-    // Inventory role now includes view_cost_margin -> unit_cost is preserved
+    // Inventory role no longer includes view_cost_margin -> unit_cost is stripped
     const invMatRes = await apiReq(baseUrl, inventorySession.token, 'GET', '/api/packaging/materials');
     expect(invMatRes.status).toBe(200);
     if (invMatRes.json.length > 0) {
-      expect('unit_cost' in invMatRes.json[0]).toBe(true);
+      expect('unit_cost' in invMatRes.json[0]).toBe(false);
     }
 
     // Owner / Accountant have view_cost_margin -> unit_cost is preserved
@@ -277,8 +277,8 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
 
     // 3e. Pricing & Market Intelligence:
     // - manager & owner have manage_pricing + edit_product_prices (read + apply)
-    // - sales & accountant have read-only view_pricing (GET 200, apply 403)
-    // - packing & inventory have neither (GET 403, apply 403)
+    // - accountant has read-only view_pricing + view_cost_margin (GET 200, apply 403)
+    // - sales, packing, & inventory have neither (GET 403, apply 403)
     expect((await apiReq(baseUrl, managerSession.token, 'GET', '/api/pricing/rules')).status).toBe(200);
     expect((await apiReq(baseUrl, managerSession.token, 'POST', '/api/pricing/apply', {
       product_id: firstProduct.id,
@@ -286,15 +286,13 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
       reason: 'Manager pricing verification',
     })).status).toBe(200);
 
-    for (const readOnlySess of [salesSession, accountantSession]) {
-      expect((await apiReq(baseUrl, readOnlySess.token, 'GET', '/api/pricing/rules')).status).toBe(200);
-      expect((await apiReq(baseUrl, readOnlySess.token, 'POST', '/api/pricing/apply', {
-        product_id: firstProduct.id,
-        new_price: firstProduct.selling_price + 10,
-      })).status).toBe(403);
-    }
+    expect((await apiReq(baseUrl, accountantSession.token, 'GET', '/api/pricing/rules')).status).toBe(200);
+    expect((await apiReq(baseUrl, accountantSession.token, 'POST', '/api/pricing/apply', {
+      product_id: firstProduct.id,
+      new_price: firstProduct.selling_price + 10,
+    })).status).toBe(403);
 
-    for (const deniedSess of [packingSession, inventorySession]) {
+    for (const deniedSess of [salesSession, packingSession, inventorySession]) {
       expect((await apiReq(baseUrl, deniedSess.token, 'GET', '/api/pricing/rules')).status).toBe(403);
       expect((await apiReq(baseUrl, deniedSess.token, 'POST', '/api/pricing/apply', {
         product_id: firstProduct.id,
@@ -585,11 +583,14 @@ describe('Authorization Phase 0.5 — Central Route Map, 6 Roles, Overrides & Es
     expect((await apiReq(baseUrl, targetNewSess.token, 'GET', '/api/orders')).status).toBe(401);
   });
 
-  it('7. Enforces Role Template Corrections: manager lacks manage_users/delete_orders, inventory has view_cost_margin, accountant cannot see salary/payroll while retaining accounting visibility', async () => {
+  it('7. Enforces Role Template Corrections: manager lacks manage_users/delete_orders, inventory lacks view_cost_margin, sales lacks view_pricing, accountant cannot see salary/payroll while retaining accounting visibility', async () => {
     // Template assertions
     expect(ROLE_TEMPLATES.manager).not.toContain('manage_users');
     expect(ROLE_TEMPLATES.manager).not.toContain('delete_orders');
-    expect(ROLE_TEMPLATES.inventory).toContain('view_cost_margin');
+    expect(ROLE_TEMPLATES.inventory).not.toContain('view_cost_margin');
+    expect(ROLE_TEMPLATES.sales).not.toContain('view_pricing');
+    expect(ROLE_TEMPLATES.accountant).toContain('view_pricing');
+    expect(ROLE_TEMPLATES.accountant).toContain('view_cost_margin');
     expect(ROLE_TEMPLATES.accountant).not.toContain('view_salary_data');
     expect(ROLE_TEMPLATES.accountant).not.toContain('manage_payroll');
 

@@ -269,8 +269,28 @@ const MainLayout: React.FC = () => {
         return <SupplierProfileView />;
       case '/pricing':
       case '/pricing/engine':
+        if (!can('view_pricing') && !can('manage_pricing')) {
+          return (
+            <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--card)] border border-[var(--border)] rounded-xl text-center space-y-2">
+              <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                You do not have permission to view Product & Pricing.
+              </p>
+            </div>
+          );
+        }
         return <PricingEngineView />;
       case '/pricing/market':
+        if (!can('view_pricing') && !can('manage_pricing')) {
+          return (
+            <div className="max-w-lg mx-auto mt-12 p-6 bg-[var(--card)] border border-[var(--border)] rounded-xl text-center space-y-2">
+              <h2 className="text-base font-bold text-[var(--text)]">Access Restricted</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                You do not have permission to view Market Intelligence.
+              </p>
+            </div>
+          );
+        }
         return <MarketIntelligenceView />;
       case '/staff':
       case '/hr':

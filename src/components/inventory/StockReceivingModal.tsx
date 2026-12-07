@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Truck, Scan, X, CheckCircle2, AlertCircle, Sparkles, MapPin } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { Product } from '../../types';
 import { parseLocation, formatLocation, getProductLocation } from '../../lib/locationHelpers';
 
@@ -16,11 +17,15 @@ export const StockReceivingModal: React.FC<StockReceivingModalProps> = ({
   initialProduct,
 }) => {
   const { products, receiveStock, updateProduct } = useApp();
+  const { can } = useAuth();
+  const canViewCost = can('view_cost_margin');
 
   const [productId, setProductId] = useState<string>(initialProduct?.id || products[0]?.id || '');
   const [warehouseId, setWarehouseId] = useState<string>('wh_shop');
   const [qtyReceived, setQtyReceived] = useState<number>(10);
-  const [landedCost, setLandedCost] = useState<number>(initialProduct?.avg_cost || 2000);
+  const [landedCost, setLandedCost] = useState<number>(
+    canViewCost && initialProduct?.avg_cost ? initialProduct.avg_cost : 0
+  );
   const [supplierName, setSupplierName] = useState<string>('Dubai Luxury Imports LLC');
   const [notes, setNotes] = useState<string>('Shipment received via air cargo');
   
@@ -56,7 +61,7 @@ export const StockReceivingModal: React.FC<StockReceivingModalProps> = ({
     setProductId(id);
     const prod = products.find((p) => p.id === id);
     if (prod) {
-      setLandedCost(prod.avg_cost || 2000);
+      setLandedCost(canViewCost && prod.avg_cost ? prod.avg_cost : 0);
     }
   };
 
@@ -98,7 +103,7 @@ export const StockReceivingModal: React.FC<StockReceivingModalProps> = ({
       setSuccessMsg(
         `${qtyReceived} good units received${result.batch ? ` (batch ${result.batch.batch_code})` : ''}${
           qtyDamaged > 0 ? `, ${qtyDamaged} damaged → routed to damaged stock` : ''
-        }. New Avg Cost: ৳${result.new_avg_cost}`
+        }.${canViewCost ? ` New Avg Cost: ৳${result.new_avg_cost}` : ''}`
       );
       setTimeout(() => {
         onClose();
@@ -153,7 +158,12 @@ export const StockReceivingModal: React.FC<StockReceivingModalProps> = ({
             >
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
-                  [{p.sku}] {p.display_name} (Current Cost: ৳{p.avg_cost})
+                  [{p.sku}] {p.display_name}
+                  {canViewCost
+                    ? p.avg_cost && p.avg_cost > 0
+                      ? ` (Current Cost: ৳${p.avg_cost})`
+                      : ' (Cost Pending)'
+                    : ''}
                 </option>
               ))}
             </select>

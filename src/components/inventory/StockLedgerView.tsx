@@ -740,7 +740,12 @@ export const StockLedgerView: React.FC = () => {
                 >
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      [{p.sku}] {p.display_name} (Cost: ৳{p.avg_cost})
+                      [{p.sku}] {p.display_name}
+                      {can("view_cost_margin")
+                        ? p.avg_cost && p.avg_cost > 0
+                          ? ` (Cost: ৳${p.avg_cost})`
+                          : " (Cost Pending)"
+                        : ""}
                     </option>
                   ))}
                 </select>

@@ -110,7 +110,7 @@ export const PurchaseReturnsView: React.FC = () => {
       {
         product_id: prod.id,
         quantity: 1,
-        unit_cost_bdt: prod.avg_cost || 2000,
+        unit_cost_bdt: prod.avg_cost ?? 0,
       },
     ]);
   };

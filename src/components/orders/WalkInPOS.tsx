@@ -115,8 +115,35 @@ export const WalkInPOS: React.FC = () => {
   const counterDismissWalkInDraftMismatch = appCtx?.counterDismissWalkInDraftMismatch;
   const completeWalkInDraft = appCtx?.completeWalkInDraft;
   const checkDuplicateOrders = appCtx?.checkDuplicateOrders;
+  const resolveOrderPrices = appCtx?.resolveOrderPrices;
 
   const { currentUser } = useAuth();
+  const [resolvedPriceMap, setResolvedPriceMap] = useState<
+    Record<
+      string,
+      {
+        selling_price: number;
+        wholesale_price: number;
+        wholesale_type: 'same_as_retail' | 'separate';
+        effective_wholesale_price: number;
+      }
+    >
+  >({});
+
+  useEffect(() => {
+    if (typeof resolveOrderPrices !== 'function') return;
+    let cancelled = false;
+    resolveOrderPrices()
+      .then((map: any) => {
+        if (!cancelled && map && typeof map === 'object') {
+          setResolvedPriceMap(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveOrderPrices, products.length]);
 
   const holdMinutes = settings?.pos_draft_hold_minutes ?? DEFAULT_HOLD_MINUTES;
   const maxTestersPerOrder = settings?.max_testers_per_order ?? DEFAULT_MAX_TESTERS_PER_ORDER;
@@ -156,6 +183,8 @@ export const WalkInPOS: React.FC = () => {
   const [showCustSug, setShowCustSug] = useState<boolean>(false);
   const [phoneTouched, setPhoneTouched] = useState<boolean>(false);
   const custBoxRef = useRef<HTMLDivElement | null>(null);
+  const [lastAddedProductId, setLastAddedProductId] = useState<string | null>(null);
+  const cartItemRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const [cart, setCart] = useState<CartLine[]>(() => {
     try {
@@ -370,18 +399,25 @@ export const WalkInPOS: React.FC = () => {
     return () => document.removeEventListener('click', handleDocClick);
   }, []);
 
-  const wholesalePriceFor = useCallback((prod: Product): number => {
-    if (
-      prod.wholesale_type === 'separate' ||
-      (prod.wholesale_type === undefined &&
-        typeof prod.wholesale_price === 'number' &&
-        prod.wholesale_price > 0 &&
-        prod.wholesale_price !== (prod.selling_price ?? 0))
-    ) {
-      return typeof prod.wholesale_price === 'number' ? prod.wholesale_price : prod.selling_price;
-    }
-    return prod.selling_price;
-  }, []);
+  const wholesalePriceFor = useCallback(
+    (prod: Product): number => {
+      const resolved = resolvedPriceMap[prod.id];
+      if (resolved && typeof resolved.effective_wholesale_price === 'number') {
+        return resolved.effective_wholesale_price;
+      }
+      if (
+        prod.wholesale_type === 'separate' ||
+        (prod.wholesale_type === undefined &&
+          typeof prod.wholesale_price === 'number' &&
+          prod.wholesale_price > 0 &&
+          prod.wholesale_price !== (prod.selling_price ?? 0))
+      ) {
+        return typeof prod.wholesale_price === 'number' ? prod.wholesale_price : prod.selling_price;
+      }
+      return prod.selling_price;
+    },
+    [resolvedPriceMap]
+  );
 
   const productAvailableQty = useCallback((prod: Product): number => {
     if (typeof prod.stock_available === 'number') return prod.stock_available;
@@ -422,14 +458,38 @@ export const WalkInPOS: React.FC = () => {
         setRedeemPointsInput(0);
       }
       updateCart(prev =>
-        prev.map(it => ({
-          ...it,
-          priceType: wholesale ? 'wholesale' : 'retail',
-          unitPrice: wholesale ? it.wholesalePrice : it.retailPrice,
-        }))
+        prev.map(it => {
+          const resolvedWp = resolvedPriceMap[it.product.id]?.effective_wholesale_price;
+          const nextWp = typeof resolvedWp === 'number' ? resolvedWp : it.wholesalePrice;
+          return {
+            ...it,
+            wholesalePrice: nextWp,
+            priceType: wholesale ? 'wholesale' : 'retail',
+            unitPrice: wholesale ? nextWp : it.retailPrice,
+          };
+        })
       );
+      if (wholesale && typeof resolveOrderPrices === 'function') {
+        resolveOrderPrices()
+          .then((map: any) => {
+            if (!map || typeof map !== 'object') return;
+            setResolvedPriceMap(map);
+            updateCart(prev =>
+              prev.map(it => {
+                const resolvedWp = map[it.product.id]?.effective_wholesale_price;
+                if (typeof resolvedWp !== 'number') return it;
+                return {
+                  ...it,
+                  wholesalePrice: resolvedWp,
+                  unitPrice: it.priceType === 'wholesale' ? resolvedWp : it.unitPrice,
+                };
+              })
+            );
+          })
+          .catch(() => {});
+      }
     },
-    [updateCart]
+    [updateCart, resolvedPriceMap, resolveOrderPrices]
   );
 
   const addProductToCart = useCallback(
@@ -477,6 +537,15 @@ export const WalkInPOS: React.FC = () => {
           },
         ]);
       }
+
+      setLastAddedProductId(prod.id);
+      setTimeout(() => {
+        const rowEl = cartItemRowRefs.current.get(prod.id);
+        if (rowEl) {
+          rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }, 50);
+      window.setTimeout(() => setLastAddedProductId(null), 3000);
 
       return {
         ok: true,
@@ -1396,7 +1465,7 @@ export const WalkInPOS: React.FC = () => {
     };
 
     return (
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] flex flex-col gap-[14px] min-w-0">
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] flex flex-col gap-[14px] min-w-0 h-full">
         <div ref={!isReadOnly ? custBoxRef : undefined} className="relative">
           <label className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
             Customer name
@@ -2060,8 +2129,8 @@ export const WalkInPOS: React.FC = () => {
 
       {/* VIEW 1: NEW SALE */}
       {view === 'new' && (
-        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-start">
-          <div className="@container min-w-0 overflow-hidden bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px]">
+        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-stretch">
+          <div className="@container min-w-0 overflow-hidden bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] h-full flex flex-col">
             <div className="flex gap-2 flex-wrap mb-3">
               <div ref={searchBoxRef} className="flex-[1_1_220px] min-w-0 relative">
                 <input
@@ -2165,18 +2234,138 @@ export const WalkInPOS: React.FC = () => {
                   <span />
                 </div>
 
-                {cart.map((item, idx) => {
-                  const lineTotal = item.unitPrice * item.quantity - item.discount;
-                  const avail = productAvailableQty(item.product);
-                  return (
+                <div className="max-h-[360px] overflow-y-auto pr-1 space-y-1">
+                  {cart.map((item, idx) => {
+                    const lineTotal = item.unitPrice * item.quantity - item.discount;
+                    const avail = productAvailableQty(item.product);
+                    const isNewlyAdded = lastAddedProductId === item.product.id;
+                    return (
+                      <div
+                        key={item.product.id}
+                        ref={el => {
+                          if (el) cartItemRowRefs.current.set(item.product.id, el);
+                          else cartItemRowRefs.current.delete(item.product.id);
+                        }}
+                        className={`grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-2 items-center py-2.5 px-2 border-b border-[var(--border)] relative transition-colors duration-300 ${
+                          isNewlyAdded ? 'bg-[var(--accent)]/[0.08] ring-1 ring-[var(--accent)]/30 rounded-lg' : ''
+                        }`}
+                      >
+                        <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-12 @[580px]:pr-0 min-w-0">
+                          <b className="font-semibold text-[var(--text)] block break-words">{item.product.display_name}</b>
+                          <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                            SKU: {item.product.sku} · {avail} available
+                          </div>
+                        </div>
+
+                        <div className="[grid-area:q] @[580px]:[grid-area:auto] min-w-0">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(idx, -1)}
+                              aria-label={`Decrease quantity for ${item.product.display_name}`}
+                              className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                            >
+                              −
+                            </button>
+                            <span className="min-w-[24px] text-center tabular-nums">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(idx, 1)}
+                              aria-label={`Increase quantity for ${item.product.display_name}`}
+                              className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="[grid-area:p] @[580px]:[grid-area:auto] min-w-0">
+                          {wholesaleMode && (
+                            <div className="flex mb-1">
+                              <button
+                                type="button"
+                                onClick={() => setCartLineMode(idx, 'R')}
+                                className={`flex-1 h-[36px] @[580px]:h-[34px] border border-[var(--border)] rounded-l-lg text-[13px] cursor-pointer ${
+                                  item.priceType === 'retail'
+                                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
+                                    : 'bg-[var(--surface)] text-[var(--text)]'
+                                }`}
+                              >
+                                R
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCartLineMode(idx, 'W')}
+                                className={`flex-1 h-[36px] @[580px]:h-[34px] border border-l-0 border-[var(--border)] rounded-r-lg text-[13px] cursor-pointer ${
+                                  item.priceType === 'wholesale'
+                                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
+                                    : 'bg-[var(--surface)] text-[var(--text)]'
+                                }`}
+                              >
+                                W
+                              </button>
+                            </div>
+                          )}
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            aria-label={`Price for ${item.product.display_name}`}
+                            value={String(item.unitPrice)}
+                            onChange={e => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, '');
+                              setCartLinePrice(idx, Number(cleaned || 0));
+                            }}
+                            className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
+                          />
+                        </div>
+
+                        <div className="[grid-area:d] @[580px]:[grid-area:auto] min-w-0">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            aria-label={`Discount for ${item.product.display_name}`}
+                            value={String(item.discount)}
+                            onChange={e => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, '');
+                              setCartLineDiscount(idx, Number(cleaned || 0));
+                            }}
+                            className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
+                          />
+                        </div>
+
+                        <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
+                          {formatCurrency(lineTotal)}
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-label="Remove"
+                          onClick={() => updateCart(prev => prev.filter((_, i) => i !== idx))}
+                          className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {selectedTesters.map((tester, tIdx) => (
                     <div
-                      key={item.product.id}
+                      key={`${tester.product_id}-${tIdx}`}
                       className="grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-2 items-center py-2.5 border-b border-[var(--border)] relative"
                     >
                       <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-12 @[580px]:pr-0 min-w-0">
-                        <b className="font-semibold text-[var(--text)] block break-words">{item.product.display_name}</b>
+                        <b className="font-semibold text-[var(--text)]">{tester.product_name}</b>{' '}
+                        <span
+                          className="text-[12px] px-2 py-0.5 rounded-lg inline-block"
+                          style={{ background: 'var(--greenSoft)', color: 'var(--green)' }}
+                        >
+                          FREE TESTER
+                        </span>
                         <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-                          SKU: {item.product.sku} · {avail} available
+                          SKU: {tester.sku}
                         </div>
                       </div>
 
@@ -2184,19 +2373,31 @@ export const WalkInPOS: React.FC = () => {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => updateCartQty(idx, -1)}
-                            aria-label={`Decrease quantity for ${item.product.display_name}`}
+                            onClick={() =>
+                              setSelectedTesters(prev =>
+                                prev
+                                  .map((t, i) =>
+                                    i === tIdx ? (t.quantity > 1 ? { ...t, quantity: t.quantity - 1 } : null) : t
+                                  )
+                                  .filter((t): t is SelectedTester => t !== null)
+                              )
+                            }
                             className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                           >
                             −
                           </button>
-                          <span className="min-w-[24px] text-center tabular-nums">
-                            {item.quantity}
-                          </span>
+                          <span className="min-w-[24px] text-center tabular-nums">{tester.quantity}</span>
                           <button
                             type="button"
-                            onClick={() => updateCartQty(idx, 1)}
-                            aria-label={`Increase quantity for ${item.product.display_name}`}
+                            onClick={() => {
+                              if (totalTesterCount + 1 > maxTestersPerOrder) {
+                                showToast(`Maximum ${maxTestersPerOrder} testers per order`);
+                                return;
+                              }
+                              setSelectedTesters(prev =>
+                                prev.map((t, i) => (i === tIdx ? { ...t, quantity: t.quantity + 1 } : t))
+                              );
+                            }}
                             className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                           >
                             +
@@ -2204,149 +2405,26 @@ export const WalkInPOS: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="[grid-area:p] @[580px]:[grid-area:auto] min-w-0">
-                        {wholesaleMode && (
-                          <div className="flex mb-1">
-                            <button
-                              type="button"
-                              onClick={() => setCartLineMode(idx, 'R')}
-                              className={`flex-1 h-[36px] @[580px]:h-[34px] border border-[var(--border)] rounded-l-lg text-[13px] cursor-pointer ${
-                                item.priceType === 'retail'
-                                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
-                                  : 'bg-[var(--surface)] text-[var(--text)]'
-                              }`}
-                            >
-                              R
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCartLineMode(idx, 'W')}
-                              className={`flex-1 h-[36px] @[580px]:h-[34px] border border-l-0 border-[var(--border)] rounded-r-lg text-[13px] cursor-pointer ${
-                                item.priceType === 'wholesale'
-                                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
-                                  : 'bg-[var(--surface)] text-[var(--text)]'
-                              }`}
-                            >
-                              W
-                            </button>
-                          </div>
-                        )}
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          aria-label={`Price for ${item.product.display_name}`}
-                          value={String(item.unitPrice)}
-                          onChange={e => {
-                            const cleaned = e.target.value.replace(/[^0-9]/g, '');
-                            setCartLinePrice(idx, Number(cleaned || 0));
-                          }}
-                          className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
-                        />
+                      <div className="[grid-area:p] @[580px]:[grid-area:auto] text-[13px] text-[var(--green)] font-medium">
+                        Free (৳0)
                       </div>
-
-                      <div className="[grid-area:d] @[580px]:[grid-area:auto] min-w-0">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          aria-label={`Discount for ${item.product.display_name}`}
-                          value={String(item.discount)}
-                          onChange={e => {
-                            const cleaned = e.target.value.replace(/[^0-9]/g, '');
-                            setCartLineDiscount(idx, Number(cleaned || 0));
-                          }}
-                          className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
-                        />
+                      <div className="[grid-area:d] @[580px]:[grid-area:auto] text-[var(--text-muted)] text-right">
+                        —
                       </div>
-
-                      <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
-                        {formatCurrency(lineTotal)}
+                      <div className="[grid-area:t] @[580px]:[grid-area:auto] self-center text-right font-semibold tabular-nums text-[var(--green)] whitespace-nowrap">
+                        Free (৳0)
                       </div>
-
                       <button
                         type="button"
-                        aria-label="Remove"
-                        onClick={() => updateCart(prev => prev.filter((_, i) => i !== idx))}
+                        aria-label="Remove tester"
+                        onClick={() => setSelectedTesters(prev => prev.filter((_, i) => i !== tIdx))}
                         className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
                       >
                         ×
                       </button>
                     </div>
-                  );
-                })}
-
-                {selectedTesters.map((tester, tIdx) => (
-                  <div
-                    key={`${tester.product_id}-${tIdx}`}
-                    className="grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-2 items-center py-2.5 border-b border-[var(--border)] relative"
-                  >
-                    <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-12 @[580px]:pr-0 min-w-0">
-                      <b className="font-semibold text-[var(--text)]">{tester.product_name}</b>{' '}
-                      <span
-                        className="text-[12px] px-2 py-0.5 rounded-lg inline-block"
-                        style={{ background: 'var(--greenSoft)', color: 'var(--green)' }}
-                      >
-                        FREE TESTER
-                      </span>
-                      <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-                        SKU: {tester.sku}
-                      </div>
-                    </div>
-
-                    <div className="[grid-area:q] @[580px]:[grid-area:auto] min-w-0">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedTesters(prev =>
-                              prev
-                                .map((t, i) =>
-                                  i === tIdx ? (t.quantity > 1 ? { ...t, quantity: t.quantity - 1 } : null) : t
-                                )
-                                .filter((t): t is SelectedTester => t !== null)
-                            )
-                          }
-                          className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
-                        >
-                          −
-                        </button>
-                        <span className="min-w-[24px] text-center tabular-nums">{tester.quantity}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (totalTesterCount + 1 > maxTestersPerOrder) {
-                              showToast(`Maximum ${maxTestersPerOrder} testers per order`);
-                              return;
-                            }
-                            setSelectedTesters(prev =>
-                              prev.map((t, i) => (i === tIdx ? { ...t, quantity: t.quantity + 1 } : t))
-                            );
-                          }}
-                          className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="[grid-area:p] @[580px]:[grid-area:auto] text-[13px] text-[var(--green)] font-medium">
-                      Free (৳0)
-                    </div>
-                    <div className="[grid-area:d] @[580px]:[grid-area:auto] text-[var(--text-muted)] text-right">
-                      —
-                    </div>
-                    <div className="[grid-area:t] @[580px]:[grid-area:auto] self-center text-right font-semibold tabular-nums text-[var(--green)] whitespace-nowrap">
-                      Free (৳0)
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Remove tester"
-                      onClick={() => setSelectedTesters(prev => prev.filter((_, i) => i !== tIdx))}
-                      className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -2529,8 +2607,8 @@ export const WalkInPOS: React.FC = () => {
 
       {/* VIEW 3: COUNTER VERIFICATION */}
       {view === 'counter' && counterDraft && (
-        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-start">
-          <div className="min-w-0 bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px]">
+        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-stretch">
+          <div className="min-w-0 bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] h-full flex flex-col">
             <div className="flex items-start justify-between gap-2 flex-wrap mb-2">
               <div>
                 <b className="font-semibold text-[var(--text)]">

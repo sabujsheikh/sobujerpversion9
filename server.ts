@@ -360,6 +360,26 @@ export function createApp() {
     };
   };
 
+  const sanitizeProductForViewer = <T extends Record<string, any>>(product: T, viewer?: User | null): T => {
+    const canViewCostMargin = Boolean(viewer && hasEffectiveCapability(viewer, 'view_cost_margin'));
+    const canViewWholesale = Boolean(
+      viewer &&
+        (hasEffectiveCapability(viewer, 'view_pricing') ||
+          hasEffectiveCapability(viewer, 'manage_pricing') ||
+          hasEffectiveCapability(viewer, 'edit_product_prices') ||
+          hasEffectiveCapability(viewer, 'view_cost_margin'))
+    );
+    const out: Record<string, any> = { ...product };
+    if (!canViewCostMargin) {
+      delete out.avg_cost;
+    }
+    if (!canViewWholesale) {
+      delete out.wholesale_price;
+      delete out.wholesale_type;
+    }
+    return out as T;
+  };
+
   // Global /api authentication middleware with explicit allowlist
   app.use('/api', (req, res, next) => {
     // Allowlisted public / self-authenticated endpoints
@@ -1166,15 +1186,19 @@ export function createApp() {
 
   // 3. Products
   app.get('/api/products', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
     const prods = Array.from(db.products.values()).map(p => {
       const stock = db.getProductStockSummary(p.id);
-      return {
-        ...p,
-        stock_on_hand: stock.on_hand,
-        stock_reserved: stock.reserved,
-        stock_available: stock.available,
-        stock_by_warehouse: stock.byWarehouse,
-      };
+      return sanitizeProductForViewer(
+        {
+          ...p,
+          stock_on_hand: stock.on_hand,
+          stock_reserved: stock.reserved,
+          stock_available: stock.available,
+          stock_by_warehouse: stock.byWarehouse,
+        },
+        viewer
+      );
     });
     res.json(prods);
   });
@@ -1182,6 +1206,9 @@ export function createApp() {
   app.post('/api/products', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
+      const canEditPrice =
+        hasEffectiveCapability(actor.user, 'edit_product_prices') ||
+        hasEffectiveCapability(actor.user, 'manage_pricing');
       const {
         brand,
         name,
@@ -1196,6 +1223,7 @@ export function createApp() {
         wholesale_price,
         wholesale_type,
         low_stock_threshold,
+        batch_tracked,
         photo_url,
         location_shop,
         location_main,
@@ -1210,8 +1238,36 @@ export function createApp() {
         manual_verify_allowed,
       } = req.body;
 
-      if (!brand || !name || !selling_price) {
-        return res.status(400).json({ error: 'Brand, Name, and Selling Price are required' });
+      if (
+        'avg_cost' in req.body &&
+        avg_cost !== undefined &&
+        avg_cost !== null &&
+        avg_cost !== '' &&
+        Number(avg_cost) > 0
+      ) {
+        return res.status(400).json({
+          error:
+            'Average landed cost cannot be set manually during product creation. Cost is calculated automatically from opening stock, stock receiving, or purchase orders.',
+        });
+      }
+
+      const isSettingSellingPrice = selling_price !== undefined && Number(selling_price) > 0;
+      const isSettingWholesale =
+        (wholesale_price !== undefined && Number(wholesale_price) > 0) ||
+        wholesale_type === 'separate';
+
+      if ((isSettingSellingPrice || isSettingWholesale) && !canEditPrice) {
+        return res.status(403).json({
+          error:
+            'Access denied: edit_product_prices or manage_pricing capability required to set initial retail or wholesale prices.',
+        });
+      }
+
+      if (!brand || !name) {
+        return res.status(400).json({ error: 'Brand and Name are required' });
+      }
+      if (selling_price !== undefined && Number(selling_price) < 0) {
+        return res.status(400).json({ error: 'Selling Price cannot be negative' });
       }
 
       const isOwnerActor = actor.user.role_key === 'owner' || actor.user.tier === 1;
@@ -1222,7 +1278,20 @@ export function createApp() {
       }
 
       const allowManual = Boolean(manual_verify_allowed);
-      const generatedSku = sku || `${brand.slice(0, 3).toUpperCase()}${String(db.products.size + 1).padStart(3, '0')}`;
+      const generatedSku = (
+        typeof sku === 'string' && sku.trim()
+          ? sku.trim()
+          : `${brand.slice(0, 3).toUpperCase()}${String(db.products.size + 1).padStart(3, '0')}`
+      );
+      const dupSku = Array.from(db.products.values()).find(
+        (p) => p.active !== false && p.sku && p.sku.trim().toLowerCase() === generatedSku.toLowerCase()
+      );
+      if (dupSku) {
+        return res.status(409).json({
+          error: `SKU "${generatedSku}" is already assigned to ${dupSku.display_name}.`,
+        });
+      }
+
       const rawBarcode = typeof barcode === 'string' ? barcode.trim() : '';
       if (rawBarcode) {
         const dupBarcode = Array.from(db.products.values()).find(
@@ -1242,6 +1311,17 @@ export function createApp() {
       const conc = concentration || 'EDP';
       const size = size_variant || '100ML';
       const displayName = is_bundle ? name : `${brand} ${name} ${conc} ${size}`;
+      const resolvedSellingPrice = Number(selling_price) || 0;
+      const resolvedWholesaleType: 'same_as_retail' | 'separate' =
+        wholesale_type === 'separate' || wholesale_type === 'same_as_retail'
+          ? wholesale_type
+          : wholesale_price !== undefined && Number(wholesale_price) > 0 && Number(wholesale_price) !== resolvedSellingPrice
+          ? 'separate'
+          : 'same_as_retail';
+      const resolvedWholesalePrice =
+        resolvedWholesaleType === 'separate' && wholesale_price !== undefined
+          ? Number(wholesale_price) || 0
+          : resolvedSellingPrice;
 
       const newProd = {
         id,
@@ -1263,17 +1343,13 @@ export function createApp() {
         base_notes: Array.isArray(base_notes) ? base_notes : [],
         main_accords: Array.isArray(main_accords) ? main_accords : [],
         gross_weight: gross_weight !== undefined && gross_weight !== null && gross_weight !== '' ? Number(gross_weight) || 0 : undefined,
-        avg_cost: Number(avg_cost) || 0,
-        selling_price: Number(selling_price) || 0,
-        wholesale_price: wholesale_price !== undefined ? Number(wholesale_price) || 0 : undefined,
-        wholesale_type:
-          wholesale_type === 'separate' || wholesale_type === 'same_as_retail'
-            ? wholesale_type
-            : wholesale_price !== undefined && Number(wholesale_price) > 0 && Number(wholesale_price) !== Number(selling_price)
-            ? 'separate'
-            : 'same_as_retail',
+        avg_cost: 0,
+        selling_price: resolvedSellingPrice,
+        wholesale_price: resolvedWholesalePrice,
+        wholesale_type: resolvedWholesaleType,
         price_updated_at: new Date().toISOString(),
         low_stock_threshold: Number(low_stock_threshold) || 3,
+        batch_tracked: batch_tracked === undefined ? true : Boolean(batch_tracked),
         is_bundle: Boolean(is_bundle),
         bundle_components: bundle_components || [],
         manual_verify_allowed: allowManual || undefined,
@@ -1291,13 +1367,28 @@ export function createApp() {
           warehouse_id: wh.id,
           on_hand: 0,
           reserved: 0,
-          avg_cost: newProd.avg_cost,
+          avg_cost: 0,
         });
       });
 
-      db.logAudit(actor.id, actor.name, 'product_created', 'product', id, `Created product ${displayName}`);
+      db.logAudit(
+        actor.id,
+        actor.name,
+        'product_created',
+        'product',
+        id,
+        `Created product ${displayName}`,
+        null,
+        {
+          sku: newProd.sku,
+          display_name: newProd.display_name,
+          selling_price: newProd.selling_price,
+          wholesale_price: newProd.wholesale_price,
+          wholesale_type: newProd.wholesale_type,
+        }
+      );
 
-      res.json(newProd);
+      res.json(sanitizeProductForViewer(newProd, actor.user));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -1325,9 +1416,11 @@ export function createApp() {
         sku,
         barcode,
         selling_price,
+        avg_cost,
         wholesale_price,
         wholesale_type,
         low_stock_threshold,
+        batch_tracked,
         photo_url,
         location_shop,
         location_main,
@@ -1338,7 +1431,21 @@ export function createApp() {
         main_accords,
         gross_weight,
         active,
+        price_change_reason,
       } = req.body;
+
+      // Average landed cost is read-only and derived from receiving / opening stock / POs only
+      if (
+        'avg_cost' in req.body &&
+        avg_cost !== undefined &&
+        avg_cost !== null &&
+        avg_cost !== '' &&
+        Number(avg_cost) !== Number(prod.avg_cost ?? 0)
+      ) {
+        return res.status(400).json({
+          error: 'Average landed cost cannot be edited manually. Cost must come from stock receiving, opening stock, or purchase orders.',
+        });
+      }
 
       // Fine-grained price-edit guard: modifying selling/wholesale price requires edit_product_prices or manage_pricing
       const isSellingPriceChanged =
@@ -1369,6 +1476,7 @@ export function createApp() {
         'sku',
         'barcode',
         'low_stock_threshold',
+        'batch_tracked',
         'photo_url',
         'location_shop',
         'location_main',
@@ -1378,6 +1486,8 @@ export function createApp() {
         'base_notes',
         'main_accords',
         'gross_weight',
+        'is_bundle',
+        'bundle_components',
         'active',
       ];
       const hasMetadataChanges = metadataKeys.some((k) => k in req.body && req.body[k] !== undefined);
@@ -1386,6 +1496,21 @@ export function createApp() {
           error: 'Access denied: create_edit_products capability required to modify product metadata.',
         });
       }
+
+      // Capture before-state BEFORE any mutations
+      const prevSellingPrice = Number(prod.selling_price ?? 0);
+      const prevWholesalePrice = prod.wholesale_price !== undefined ? Number(prod.wholesale_price) : null;
+      const prevWholesaleType = prod.wholesale_type ?? 'same_as_retail';
+      const oldSnapshot = {
+        sku: prod.sku,
+        barcode: prod.barcode,
+        display_name: prod.display_name,
+        selling_price: prevSellingPrice,
+        wholesale_price: prevWholesalePrice,
+        wholesale_type: prevWholesaleType,
+        low_stock_threshold: prod.low_stock_threshold,
+        batch_tracked: prod.batch_tracked,
+      };
 
       if ('sku' in req.body && typeof sku === 'string') {
         const nextSku = sku.trim();
@@ -1440,6 +1565,19 @@ export function createApp() {
         const gw = req.body.gross_weight;
         prod.gross_weight = gw !== undefined && gw !== null && gw !== '' ? Number(gw) || 0 : undefined;
       }
+
+      if (selling_price !== undefined) {
+        prod.selling_price = Number(selling_price);
+        prod.regular_price = Number(selling_price);
+        if (req.body.price_scope === 'all_active_stock') {
+          db.batches.forEach(b => {
+            if (b.product_id === prod.id && b.quantity_remaining > 0) {
+              b.selling_price = prod.selling_price;
+            }
+          });
+        }
+      }
+
       if (wholesale_price !== undefined) prod.wholesale_price = Number(wholesale_price) || 0;
       if (wholesale_type === 'separate' || wholesale_type === 'same_as_retail') {
         prod.wholesale_type = wholesale_type;
@@ -1457,54 +1595,13 @@ export function createApp() {
         prod.wholesale_type = 'separate';
       }
 
-      // Detect a real selling-price change: stamp price_updated_at and signal
-      // other staff via SSE broadcast (Point 3.2/3.3). Wholesale-only changes
-      // do not trigger the moderator-facing highlight.
-      const prevSellingPrice = prod.selling_price;
-      const prevWholesalePrice = prod.wholesale_price;
-      if (selling_price !== undefined && Number(selling_price) !== prevSellingPrice) {
-        prod.selling_price = Number(selling_price);
-        prod.price_updated_at = new Date().toISOString();
-        db.pushPriceChangedNotification({
-          product_id: prod.id,
-          product_name: prod.display_name,
-          old_price: prevSellingPrice,
-          new_price: prod.selling_price,
-          actor_name: actor.name,
-        });
-        broadcastEvent('price_updated', {
-          product_id: prod.id,
-          product_name: prod.display_name,
-          sku: prod.sku,
-          previous_selling_price: prevSellingPrice,
-          new_selling_price: prod.selling_price,
-          previous_wholesale_price: prevWholesalePrice ?? 0,
-          new_wholesale_price: prod.wholesale_price ?? 0,
-          updated_at: prod.price_updated_at,
-        });
-
-        // Price Update Scope (User Rule: Price Update choice)
-        // 1. 'all_active_stock': Updates selling price of all active batches with remaining stock.
-        // 2. 'incoming_only': Active batches retain their current selling price, only future incoming stock uses new price.
-        if (req.body.price_scope === 'all_active_stock') {
-          db.batches.forEach(b => {
-            if (b.product_id === prod.id && b.quantity_remaining > 0) {
-              b.selling_price = prod.selling_price;
-            }
-          });
-        }
-      } else if (selling_price !== undefined) {
-        prod.selling_price = Number(selling_price);
-        if (req.body.price_scope === 'all_active_stock') {
-          db.batches.forEach(b => {
-            if (b.product_id === prod.id && b.quantity_remaining > 0) {
-              b.selling_price = prod.selling_price;
-            }
-          });
-        }
-      }
       if (low_stock_threshold !== undefined) prod.low_stock_threshold = Number(low_stock_threshold);
-      if (photo_url) prod.photo_url = photo_url;
+      if (batch_tracked !== undefined) prod.batch_tracked = Boolean(batch_tracked);
+      if ('photo_url' in req.body && photo_url !== undefined) {
+        prod.photo_url = typeof photo_url === 'string' && photo_url.trim() ? photo_url.trim() : undefined;
+      }
+      if ('is_bundle' in req.body) prod.is_bundle = Boolean(req.body.is_bundle);
+      if (Array.isArray(req.body.bundle_components)) prod.bundle_components = req.body.bundle_components;
       if ('location_shop' in req.body) prod.location_shop = req.body.location_shop || undefined;
       if ('location_main' in req.body) prod.location_main = req.body.location_main || undefined;
       if (active !== undefined) prod.active = Boolean(active);
@@ -1523,8 +1620,68 @@ export function createApp() {
 
       prod.display_name = prod.is_bundle ? prod.name : `${prod.brand} ${prod.name} ${prod.concentration} ${prod.size_variant}`;
 
-      db.logAudit(actor.id, actor.name, 'product_updated', 'product', id, `Updated product details for ${prod.display_name}`);
-      res.json(prod);
+      const nextRetail = Number(prod.selling_price ?? 0);
+      const nextWholesale = prod.wholesale_price !== undefined ? Number(prod.wholesale_price) : null;
+      const nextWholesaleType = prod.wholesale_type ?? 'same_as_retail';
+      const didRetailChange = nextRetail !== prevSellingPrice;
+      const didWholesaleChange =
+        nextWholesale !== prevWholesalePrice || nextWholesaleType !== prevWholesaleType;
+
+      if (didRetailChange || didWholesaleChange) {
+        prod.price_updated_at = new Date().toISOString();
+        db.pushPriceChangedNotification({
+          product_id: prod.id,
+          product_name: prod.display_name,
+          old_price: prevSellingPrice,
+          new_price: nextRetail,
+          old_wholesale_price: prevWholesalePrice,
+          new_wholesale_price: nextWholesale,
+          actor_name: actor.name,
+        });
+        broadcastEvent('price_updated', {
+          product_id: prod.id,
+          product_name: prod.display_name,
+          sku: prod.sku,
+          previous_selling_price: prevSellingPrice,
+          new_selling_price: nextRetail,
+          previous_wholesale_price: prevWholesalePrice ?? 0,
+          new_wholesale_price: nextWholesale ?? 0,
+          updated_at: prod.price_updated_at,
+        });
+      }
+
+      const priceChanges: string[] = [];
+      if (didRetailChange) priceChanges.push(`retail \u09F3${prevSellingPrice} -> \u09F3${nextRetail}`);
+      if (nextWholesale !== prevWholesalePrice) priceChanges.push(`wholesale \u09F3${prevWholesalePrice ?? 0} -> \u09F3${nextWholesale ?? 0}`);
+      if (nextWholesaleType !== prevWholesaleType) priceChanges.push(`wholesale mode ${prevWholesaleType} -> ${nextWholesaleType}`);
+
+      db.logAudit(
+        actor.id,
+        actor.name,
+        didRetailChange || didWholesaleChange ? 'product_repriced' : 'product_updated',
+        'product',
+        id,
+        {
+          summary:
+            priceChanges.length > 0
+              ? `Updated pricing for ${prod.display_name}: ${priceChanges.join(', ')}${price_change_reason ? ` (${price_change_reason})` : ''}`
+              : `Updated product details for ${prod.display_name}`,
+          changes: priceChanges,
+          reason: price_change_reason || undefined,
+        },
+        oldSnapshot,
+        {
+          sku: prod.sku,
+          barcode: prod.barcode,
+          display_name: prod.display_name,
+          selling_price: nextRetail,
+          wholesale_price: nextWholesale,
+          wholesale_type: nextWholesaleType,
+          low_stock_threshold: prod.low_stock_threshold,
+          batch_tracked: prod.batch_tracked,
+        }
+      );
+      res.json(sanitizeProductForViewer(prod, actor.user));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -1667,9 +1824,10 @@ export function createApp() {
 
   // 4. Inventory & Stock Receiving
   app.get('/api/inventory/summary', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
     const summary = Array.from(db.products.values()).map(p => {
       return {
-        product: p,
+        product: sanitizeProductForViewer(p, viewer),
         stock: db.getProductStockSummary(p.id),
       };
     });
@@ -1704,6 +1862,8 @@ export function createApp() {
   // Stock Reports (Part 1: Global per-product stock report & Part 2: Product stock history)
   app.get('/api/reports/stock', (req, res) => {
     try {
+      const viewer = getAuthenticatedUser(req);
+      const canViewCost = Boolean(viewer && hasEffectiveCapability(viewer, 'view_cost_margin'));
       const report = db.getStockReport({
         page: req.query.page ? Number(req.query.page) : undefined,
         page_size: req.query.page_size ? Number(req.query.page_size) : undefined,
@@ -1718,6 +1878,23 @@ export function createApp() {
         low_stock_only: req.query.low_stock_only === 'true' || req.query.low_stock === 'true',
         low_stock_threshold: req.query.low_stock_threshold ? Number(req.query.low_stock_threshold) : undefined,
       });
+      if (!canViewCost) {
+        report.products = report.products.map((item) => {
+          const { avg_cost: _ac, closing_stock_value_purchase: _cvp, potential_profit: _pp, profit_margin_pct: _pm, ...rest } = item as any;
+          return {
+            ...rest,
+            avg_cost: null,
+            closing_stock_value_purchase: null,
+            potential_profit: null,
+            profit_margin_pct: null,
+          };
+        });
+        if (report.summary) {
+          (report.summary as any).total_stock_value_purchase = null;
+          (report.summary as any).total_potential_profit = null;
+          (report.summary as any).overall_margin_pct = null;
+        }
+      }
       res.json(report);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -1796,8 +1973,16 @@ export function createApp() {
 
   // Point 2: batch/lot history + damaged stock views.
   app.get('/api/inventory/batches', (req, res) => {
+    const viewer = getAuthenticatedUser(req);
+    const canViewCost = Boolean(viewer && hasEffectiveCapability(viewer, 'view_cost_margin'));
     const { product_id } = req.query as any;
-    res.json(db.getBatches(product_id));
+    const batches = db.getBatches(product_id);
+    if (!canViewCost) {
+      return res.json(
+        batches.map(({ purchase_cost: _pc, ...rest }) => rest)
+      );
+    }
+    res.json(batches);
   });
 
   app.get('/api/inventory/damaged-stock', (_req, res) => {
@@ -2454,6 +2639,44 @@ export function createApp() {
       const result = db.bulkMovePreOrdersToToday(order_ids, actor.id, actor.name);
       broadcastEvent('orders_bulk_updated', { ids: order_ids });
       res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Scoped Retail & Wholesale Price Resolution for POS / Messenger Order Entry (never exposes avg_cost or margins)
+  app.post('/api/orders/resolve-prices', (req, res) => {
+    try {
+      const requestedIds: string[] | null = Array.isArray(req.body?.product_ids)
+        ? req.body.product_ids.map((v: any) => String(v))
+        : null;
+      const prices: Record<
+        string,
+        {
+          selling_price: number;
+          wholesale_price: number;
+          wholesale_type: 'same_as_retail' | 'separate';
+          effective_wholesale_price: number;
+        }
+      > = {};
+      db.products.forEach((p) => {
+        if (requestedIds && !requestedIds.includes(p.id)) return;
+        const retail = Number(p.selling_price || 0);
+        const wType: 'same_as_retail' | 'separate' =
+          p.wholesale_type === 'separate' ||
+          (p.wholesale_type !== 'same_as_retail' && Number(p.wholesale_price || 0) > 0 && Number(p.wholesale_price) !== retail)
+            ? 'separate'
+            : 'same_as_retail';
+        const storedWholesale = Number(p.wholesale_price || 0);
+        const effectiveWholesale = wType === 'separate' && storedWholesale > 0 ? storedWholesale : retail;
+        prices[p.id] = {
+          selling_price: retail,
+          wholesale_price: storedWholesale,
+          wholesale_type: wType,
+          effective_wholesale_price: effectiveWholesale,
+        };
+      });
+      res.json({ prices });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -6139,34 +6362,84 @@ export function createApp() {
     }
   });
 
-  // Repricing Suggestions & One-Click Apply
+  // Repricing Suggestions & Repricing Application
   app.get('/api/pricing/suggestions', (req, res) => {
-    res.json(db.generateRepricingSuggestions());
+    const viewer = getAuthenticatedUser(req);
+    const canViewCost = Boolean(viewer && hasEffectiveCapability(viewer, 'view_cost_margin'));
+    const suggestions = db.generateRepricingSuggestions();
+    if (!canViewCost) {
+      return res.json(
+        suggestions.map((s) => {
+          const {
+            cost_price: _cp,
+            floor_price: _fp,
+            projected_margin_percent: _pm,
+            retail_margin_percent: _rm,
+            wholesale_margin_percent: _wm,
+            ...rest
+          } = s;
+          return rest;
+        })
+      );
+    }
+    res.json(suggestions);
   });
 
   app.post('/api/pricing/apply', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { product_id, new_price, reason } = req.body;
-      const prod = db.applyRepricingSuggestion(product_id, new_price, reason, actor.id, actor.name);
-      db.pushPriceChangedNotification({
-        product_id: prod.id,
-        product_name: prod.display_name,
-        new_price: prod.selling_price,
+      const {
+        product_id,
+        new_price,
+        new_selling_price,
+        new_wholesale_price,
+        wholesale_type,
+        reason,
+        is_manual,
+      } = req.body;
+      const targetRetail =
+        new_selling_price !== undefined
+          ? new_selling_price
+          : new_price !== undefined
+          ? new_price
+          : undefined;
+      const result = db.applyRepricingDecision({
+        product_id,
+        new_selling_price: targetRetail !== undefined ? Number(targetRetail) : undefined,
+        new_wholesale_price:
+          new_wholesale_price !== undefined && new_wholesale_price !== null
+            ? Number(new_wholesale_price)
+            : undefined,
+        wholesale_type,
+        reason,
+        is_manual: Boolean(is_manual),
+        actor_id: actor.id,
         actor_name: actor.name,
       });
-      broadcastEvent('product_repriced', prod);
-      broadcastEvent('price_updated', {
-        product_id: prod.id,
-        product_name: prod.display_name,
-        sku: prod.sku,
-        previous_selling_price: null,
-        new_selling_price: prod.selling_price,
-        previous_wholesale_price: null,
-        new_wholesale_price: prod.wholesale_price ?? 0,
-        updated_at: prod.price_updated_at,
-      });
-      res.json(prod);
+      const prod = result.product;
+      if (result.retail_changed || result.wholesale_changed) {
+        db.pushPriceChangedNotification({
+          product_id: prod.id,
+          product_name: prod.display_name,
+          old_price: result.previous_selling_price,
+          new_price: prod.selling_price,
+          old_wholesale_price: result.previous_wholesale_price,
+          new_wholesale_price: prod.wholesale_price ?? 0,
+          actor_name: actor.name,
+        });
+        broadcastEvent('product_repriced', sanitizeProductForViewer(prod, actor.user));
+        broadcastEvent('price_updated', {
+          product_id: prod.id,
+          product_name: prod.display_name,
+          sku: prod.sku,
+          previous_selling_price: result.previous_selling_price,
+          new_selling_price: prod.selling_price,
+          previous_wholesale_price: result.previous_wholesale_price ?? 0,
+          new_wholesale_price: prod.wholesale_price ?? 0,
+          updated_at: prod.price_updated_at,
+        });
+      }
+      res.json(sanitizeProductForViewer(prod, actor.user));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }

@@ -79,11 +79,8 @@ interface ProductForm {
   perfume_type: PerfumeType | '';
   sku: string;
   barcode: string;
-  selling_price: string;
-  wholesale_price: string;
-  wholesale_type: 'same_as_retail' | 'separate';
-  avg_cost: string;
   low_stock_threshold: string;
+  batch_tracked: boolean;
   photo_url: string;
   location_shop: string;
   location_main: string;
@@ -105,11 +102,8 @@ const emptyForm: ProductForm = {
   perfume_type: '',
   sku: '',
   barcode: '',
-  selling_price: '',
-  wholesale_price: '',
-  wholesale_type: 'same_as_retail',
-  avg_cost: '',
   low_stock_threshold: '3',
+  batch_tracked: true,
   photo_url: '',
   location_shop: '',
   location_main: '',
@@ -121,22 +115,40 @@ const emptyForm: ProductForm = {
   manual_verify_allowed: false,
 };
 
+const getWhStockSafe = (p: Product, whId: string) => {
+  const rec = p.stock_by_warehouse?.find(w => w.warehouse_id === whId);
+  if (!rec) return { warehouse_id: whId, warehouse_name: '', on_hand: 0, reserved: 0, available: 0 };
+  const avail =
+    rec.available !== undefined
+      ? Math.max(0, rec.available)
+      : Math.max(0, (rec.on_hand ?? 0) - (rec.reserved ?? 0));
+  return { ...rec, available: avail };
+};
+
+const getTotalAvailableStock = (p: Product): number => {
+  if (p.stock_by_warehouse && p.stock_by_warehouse.length > 0) {
+    return p.stock_by_warehouse.reduce((sum, w) => {
+      const avail =
+        w.available !== undefined
+          ? Math.max(0, w.available)
+          : Math.max(0, (w.on_hand ?? 0) - (w.reserved ?? 0));
+      return sum + avail;
+    }, 0);
+  }
+  return Math.max(0, p.stock_available ?? 0);
+};
+
+const getTotalReservedStock = (p: Product): number => {
+  if (p.stock_by_warehouse && p.stock_by_warehouse.length > 0) {
+    return p.stock_by_warehouse.reduce((sum, w) => sum + Math.max(0, w.reserved ?? 0), 0);
+  }
+  return Math.max(0, p.stock_reserved ?? 0);
+};
+
 export const ProductsView: React.FC = () => {
   const { products, receiveStock, setOpeningStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath, focusedProductId, clearFocusedProduct } = useApp();
   const { currentUser, can } = useAuth();
   const isOwner = currentUser?.tier === 1 || currentUser?.role_key === 'owner';
-
-  // Normalize a product's effective wholesale rule (handles legacy rows missing
-  // whistle_sale_type): 'separate' when a distinct lower wholesale price is
-  // stored, otherwise 'same_as_retail'.
-  const effectiveWholesaleType = (p: Product): 'same_as_retail' | 'separate' =>
-    p.wholesale_type === 'separate' || p.wholesale_type === 'same_as_retail'
-      ? p.wholesale_type
-      : typeof p.wholesale_price === 'number' &&
-        p.wholesale_price > 0 &&
-        p.wholesale_price !== (p.selling_price ?? 0)
-      ? 'separate'
-      : 'same_as_retail';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -175,6 +187,7 @@ export const ProductsView: React.FC = () => {
   const [focusedFilterId, setFocusedFilterId] = useState<string | null>(null);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const rowPointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
   // Delete confirmation state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -344,9 +357,30 @@ export const ProductsView: React.FC = () => {
     setShowBulkMenu(false);
   };
 
+  const handleRowMouseDown = (e: React.MouseEvent<HTMLTableRowElement>) => {
+    rowPointerDownRef.current = { x: e.clientX, y: e.clientY };
+  };
+
   // Row handler: in Selection Mode, clicking toggles (with shift/ctrl/cmd).
-  // Outside Selection Mode, a normal row click opens Product Details.
+  // Outside Selection Mode, a direct row click (not a text-selection drag) opens Product Details.
   const handleRowActivate = (e: React.MouseEvent, productId: string) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, label, [data-no-row-click]')) {
+      return;
+    }
+    const down = rowPointerDownRef.current;
+    rowPointerDownRef.current = null;
+    const isSyntheticZeroClick = e.detail === 0 && e.clientX === 0 && e.clientY === 0;
+    if (down && !isSyntheticZeroClick) {
+      const dx = Math.abs(e.clientX - down.x);
+      const dy = Math.abs(e.clientY - down.y);
+      if (dx > 5 || dy > 5) return;
+    }
+    if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+      const sel = window.getSelection();
+      if (sel && sel.type === 'Range' && sel.toString().trim().length > 0) return;
+    }
+
     if (!selectionMode) {
       const p = products.find(x => x.id === productId);
       if (p) setDetailsProduct(p);
@@ -410,20 +444,18 @@ export const ProductsView: React.FC = () => {
     };
   }, [showBulkMenu]);
 
-  const runBulkAction = (action: 'print' | 'pdf' | 'excel' | 'retail' | 'wholesale') => {
+  const runBulkAction = (action: 'print' | 'pdf' | 'excel' | 'retail') => {
     setShowBulkMenu(false);
     const list = selectedProducts;
     if (list.length === 0) return;
-    if (action === 'wholesale' && !canRevealWholesale) return; // permission gate
     if (action === 'print') printProductList(list);
     else if (action === 'pdf') exportProductPdf(list, false);
-    else if (action === 'excel') exportProductCsv(list, false);
+    else if (action === 'excel') exportProductCsv(list);
     else if (action === 'retail') exportProductPdf(list, true);
-    else if (action === 'wholesale') exportWholesalePriceList(list);
   };
 
   // Price recently changed (within the configured highlight duration) \u2192 the
-  // product is pinned to the top of the table and its whole row highlighted.
+  // product is pinned to the top of the table and displays a Price Updated badge.
   const priceHighlightHours = settings?.price_highlight_duration_hours ?? 48;
   const isRecentlyRepriced = (p: Product) => {
     if (!p.price_updated_at) return false;
@@ -444,8 +476,8 @@ export const ProductsView: React.FC = () => {
       if (brandFilter !== 'all' && p.brand !== brandFilter) return false;
       if (sizeFilter !== 'all' && p.size_variant !== sizeFilter) return false;
       if (lowStockOnly) {
-        const avail = p.stock_available ?? 0;
-        if (avail >= (p.low_stock_threshold ?? 3)) return false;
+        const avail = getTotalAvailableStock(p);
+        if (avail > (p.low_stock_threshold ?? 3)) return false;
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -499,18 +531,7 @@ export const ProductsView: React.FC = () => {
     }
   }, [selectedIds, allVisibleSelected]);
 
-  const getWhStock = (p: Product, whId: string) => {
-    const rec = p.stock_by_warehouse?.find(w => w.warehouse_id === whId);
-    return rec ? rec : { warehouse_id: whId, warehouse_name: '', on_hand: 0, reserved: 0, available: 0 };
-  };
-
-  // Point 1: wholesale price is masked by default. A single global
-  // "Show Wholesale Prices" toggle near the table controls reveals the whole
-  // column when ON (and the user holds the view_cost_margin capability).
-  // Defaults to OFF on every screen open/refresh via component state.
-  const [showWholesale, setShowWholesale] = useState(false);
-  const canRevealWholesale = can('view_cost_margin');
-  const wholesaleRevealed = showWholesale && canRevealWholesale;
+  const getWhStock = (p: Product, whId: string) => getWhStockSafe(p, whId);
 
   const showSuccess = (msg: string) => {
     setSuccessMsg(msg);
@@ -519,8 +540,8 @@ export const ProductsView: React.FC = () => {
   };
 
   const handleCreate = async (form: ProductForm) => {
-    if (!form.brand.trim() || !form.name.trim() || !form.selling_price) {
-      setErrorMsg('Brand, Name, and Selling Price are required.');
+    if (!form.brand.trim() || !form.name.trim()) {
+      setErrorMsg('Brand and Name are required.');
       return;
     }
     setIsSubmitting(true);
@@ -535,11 +556,11 @@ export const ProductsView: React.FC = () => {
         gender: form.gender,
         sku: form.sku.trim(),
         barcode: form.barcode.trim(),
-        selling_price: Number(form.selling_price),
-        wholesale_price: form.wholesale_type === 'separate' && form.wholesale_price ? Number(form.wholesale_price) : undefined,
-        wholesale_type: form.wholesale_type,
-        avg_cost: Number(form.avg_cost) || 0,
+        selling_price: 0,
+        wholesale_type: 'same_as_retail',
+        avg_cost: 0,
         low_stock_threshold: Number(form.low_stock_threshold) || 3,
+        batch_tracked: form.batch_tracked,
         photo_url: form.photo_url.trim(),
         location_shop: form.location_shop.trim() || undefined,
         location_main: form.location_main.trim() || undefined,
@@ -553,7 +574,7 @@ export const ProductsView: React.FC = () => {
         is_bundle: false,
       });
       setShowAddModal(false);
-      showSuccess('Product created successfully.');
+      showSuccess('Product created successfully. Manage Retail & Wholesale pricing in Product Price List.');
     } catch (e: any) {
       setErrorMsg(e.message || 'Failed to create product.');
     } finally {
@@ -574,10 +595,8 @@ export const ProductsView: React.FC = () => {
         gender: form.gender,
         sku: form.sku.trim() || undefined,
         barcode: form.barcode.trim(),
-        selling_price: Number(form.selling_price),
-        wholesale_price: form.wholesale_type === 'separate' && form.wholesale_price ? Number(form.wholesale_price) : undefined,
-        wholesale_type: form.wholesale_type,
         low_stock_threshold: Number(form.low_stock_threshold) || 3,
+        batch_tracked: form.batch_tracked,
         photo_url: form.photo_url.trim(),
         location_shop: form.location_shop.trim() || undefined,
         location_main: form.location_main.trim() || undefined,
@@ -672,7 +691,7 @@ export const ProductsView: React.FC = () => {
       <PageHeader
         eyebrow="Products & Inventory"
         title="Products"
-        desc={`${products.length} SKUs registered \u00B7 ${products.filter(p => (p.stock_available ?? 0) <= 0).length} out of stock \u00B7 ${products.filter(p => (p.stock_available ?? 0) > 0 && (p.stock_available ?? 0) <= (p.low_stock_threshold ?? 3)).length} low stock`}
+        desc={`${products.length} SKUs registered \u00B7 ${products.filter(p => getTotalAvailableStock(p) <= 0).length} out of stock \u00B7 ${products.filter(p => { const a = getTotalAvailableStock(p); return a > 0 && a <= (p.low_stock_threshold ?? 3); }).length} low stock`}
         actions={
           <>
             <button
@@ -683,7 +702,7 @@ export const ProductsView: React.FC = () => {
               <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
               <span>
                 Stock Alerts (
-                {products.filter(p => (p.stock_available ?? 0) <= 0).length} Out / {products.filter(p => (p.stock_available ?? 0) > 0 && (p.stock_available ?? 0) <= (p.low_stock_threshold ?? 3)).length} Low
+                {products.filter(p => getTotalAvailableStock(p) <= 0).length} Out / {products.filter(p => { const a = getTotalAvailableStock(p); return a > 0 && a <= (p.low_stock_threshold ?? 3); }).length} Low
                 )
               </span>
             </button>
@@ -751,15 +770,6 @@ export const ProductsView: React.FC = () => {
                   <div className="my-1 border-t border-[var(--border)]" />
                   <button type="button" onClick={() => runBulkAction('retail')} className="w-full flex items-center gap-2 px-3 py-2 text-[13px] text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer">
                     <Tag className="w-4 h-4 text-[var(--text-muted)]" /> Retail Price List
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => runBulkAction('wholesale')}
-                    disabled={!canRevealWholesale}
-                    className={`w-full flex items-center gap-2 px-3 py-2 text-[13px] cursor-pointer ${canRevealWholesale ? 'text-[var(--text)] hover:bg-[var(--surface-hover)]' : 'text-[var(--text-muted)] opacity-50 cursor-not-allowed'}`}
-                    title={canRevealWholesale ? 'Generate wholesale price list for selected products' : 'View Cost/Margin permission required'}
-                  >
-                    <Tag className="w-4 h-4 text-[var(--text-muted)]" /> Wholesale Price List
                   </button>
                 </div>
               )}
@@ -868,19 +878,6 @@ export const ProductsView: React.FC = () => {
           )}
         </div>
 
-        <label
-          className={`inline-flex items-center gap-1.5 text-[12px] cursor-pointer select-none ${canRevealWholesale ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)] opacity-60'}`}
-          title={canRevealWholesale ? 'Reveal wholesale prices for all rows' : 'Wholesale prices restricted (View Cost/Margin required)'}
-        >
-          <input
-            type="checkbox"
-            checked={showWholesale}
-            disabled={!canRevealWholesale}
-            onChange={e => setShowWholesale(e.target.checked)}
-            className="rounded"
-          />
-          Show Wholesale Prices
-        </label>
         {anyFilterActive && (
           <button
             type="button"
@@ -893,6 +890,29 @@ export const ProductsView: React.FC = () => {
         )}
         <span className="ml-auto text-[11px] text-[var(--text-muted)] font-num">
           {filteredProducts.length} of {products.length} SKUs
+        </span>
+      </div>
+
+      {/* Stock-status & Price-Update highlight legend */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[11px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-xs border border-amber-400/50 bg-amber-500/20 inline-block" />
+            Low Stock
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-xs border border-rose-400/50 bg-rose-500/20 inline-block" />
+            Out of Stock
+          </span>
+          {orderedProducts.some(isRecentlyRepriced) && (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+              <span className="w-1.5 h-3.5 rounded-xs bg-[var(--accent)] inline-block" />
+              Price Updated pinned &amp; highlighted for {priceHighlightHours}h (Settings)
+            </span>
+          )}
+        </div>
+        <span className="text-[10px] text-[var(--text-muted)]">
+          Click row for details &bull; Drag text safely to copy
         </span>
       </div>
 
@@ -921,38 +941,38 @@ export const ProductsView: React.FC = () => {
                 <th>Size</th>
                 <th>Gender</th>
                 <th>Barcode</th>
-                <th className="text-right">Outlet (Shop)</th>
-                <th className="text-right">Main Store</th>
+                <th className="text-right">Shop Floor Available</th>
+                <th className="text-right">Main Store Available</th>
                 <th className="text-right">Reserved</th>
-                <th className="text-right">Available</th>
-                {can('view_cost_margin') && <th className="text-right">Cost</th>}
-                <th className="text-right">Price</th>
-                <th className="text-right">Wholesale</th>
-                {can('view_cost_margin') && <th className="text-right">Margin</th>}
+                <th className="text-right">Total Available</th>
+                <th className="text-right">Retail Price</th>
                 <th>Type</th>
                 <th className="text-center">Notes</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="select-text">
               {orderedProducts.map(p => {
                 const shop = getWhStock(p, 'wh_shop');
                 const main = getWhStock(p, 'wh_main');
-                const avail = p.stock_available ?? 0;
+                const avail = getTotalAvailableStock(p);
+                const reserved = getTotalReservedStock(p);
+                const threshold = p.low_stock_threshold ?? 3;
                 const isOutOfStock = avail <= 0;
-                const isLowStock = !isOutOfStock && avail <= (p.low_stock_threshold ?? 3);
-                const margin = p.avg_cost && p.selling_price
-                  ? Math.round(((p.selling_price - p.avg_cost) / p.selling_price) * 100)
-                  : null;
+                const isLowStock = avail > 0 && avail <= threshold;
                 const isFocusedHighlight = highlightedProductId === p.id;
+                const recentlyRepriced = isRecentlyRepriced(p);
                 return (
                   <tr
                     key={p.id}
                     data-product-id={p.id}
+                    data-stock-status={isOutOfStock ? 'out_of_stock' : isLowStock ? 'low_stock' : 'in_stock'}
+                    data-price-updated={recentlyRepriced ? 'true' : undefined}
                     ref={el => {
                       if (el) rowRefs.current.set(p.id, el);
                       else rowRefs.current.delete(p.id);
                     }}
                     tabIndex={0}
+                    onMouseDown={handleRowMouseDown}
                     onClick={e => {
                       if (highlightedProductId) setHighlightedProductId(null);
                       handleRowActivate(e, p.id);
@@ -973,12 +993,14 @@ export const ProductsView: React.FC = () => {
                         ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] ring-2 ring-inset ring-[var(--accent)]'
                         : selectionMode && selectedIds.has(p.id)
                         ? 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] outline outline-1 outline-[var(--accent)]'
-                        : !selectionMode && isRecentlyRepriced(p)
-                        ? 'bg-[color-mix(in_srgb,var(--accent-secondary)_10%,transparent)]'
-                        : !selectionMode && isLowStock
-                        ? 'bg-[color-mix(in_srgb,var(--status-amber)_4%,transparent)]'
+                        : isOutOfStock
+                        ? 'bg-rose-500/[0.06] dark:bg-rose-500/[0.10]'
+                        : isLowStock
+                        ? 'bg-amber-500/[0.06] dark:bg-amber-500/[0.09]'
+                        : recentlyRepriced
+                        ? 'bg-sky-500/[0.07] dark:bg-sky-500/[0.12]'
                         : ''
-                    } cursor-pointer`}
+                    } ${!selectionMode && !isFocusedHighlight && recentlyRepriced ? 'border-l-2 border-l-[var(--accent)]' : ''} cursor-pointer`}
                   >
                     {selectionMode && (
                       <td className="text-center" onClick={e => e.stopPropagation()}>
@@ -992,7 +1014,7 @@ export const ProductsView: React.FC = () => {
                         />
                       </td>
                     )}
-                    <td className="font-num font-semibold text-[var(--accent)]">{p.sku}</td>
+                    <td className={`font-num font-semibold text-[var(--accent)] ${!selectionMode && recentlyRepriced ? 'border-l-4 border-l-[var(--accent)]' : ''}`}>{p.sku}</td>
                     <td className="text-[var(--text-muted)]">{p.brand}</td>
                     <td>
                       <div className="flex items-center gap-2">
@@ -1004,7 +1026,14 @@ export const ProductsView: React.FC = () => {
                           </div>
                         )}
                         <div className="min-w-0">
-                          <div className="font-semibold text-[var(--text)] truncate max-w-[200px]">{p.name || p.display_name}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-[var(--text)] truncate max-w-[200px]">{p.name || p.display_name}</span>
+                            {recentlyRepriced && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-[var(--accent)] text-white shrink-0">
+                                Price Updated
+                              </span>
+                            )}
+                          </div>
                           {p.is_bundle && <div className="text-[10px] text-[var(--accent-secondary)] font-semibold truncate">Bundle</div>}
                         </div>
                       </div>
@@ -1020,18 +1049,18 @@ export const ProductsView: React.FC = () => {
                     </td>
                     <td className="font-num text-[var(--text-muted)] text-[10px]">{p.barcode}</td>
                     <td className="text-right font-num">
-                      <span>{shop.on_hand}</span>
+                      <span className="font-semibold text-[var(--text)]">{shop.available}</span>
                       {shop.reserved > 0 && (
-                        <span className="block text-[10px] text-[var(--text-muted)]">{shop.available} avail</span>
+                        <span className="block text-[10px] text-[var(--text-muted)]">{shop.on_hand} on hand</span>
                       )}
                     </td>
                     <td className="text-right font-num">
-                      <span>{main.on_hand}</span>
+                      <span className="font-semibold text-[var(--text)]">{main.available}</span>
                       {main.reserved > 0 && (
-                        <span className="block text-[10px] text-[var(--text-muted)]">{main.available} avail</span>
+                        <span className="block text-[10px] text-[var(--text-muted)]">{main.on_hand} on hand</span>
                       )}
                     </td>
-                    <td className="text-right font-num text-[var(--status-amber)]">{p.stock_reserved ?? 0}</td>
+                    <td className="text-right font-num text-[var(--status-amber)]">{reserved}</td>
                     <td className="text-right">
                       {isOutOfStock ? (
                         <span className="pill-red inline-flex items-center rounded-full px-2 py-0.5 text-[9px] font-bold border">0 out</span>
@@ -1041,42 +1070,17 @@ export const ProductsView: React.FC = () => {
                         <span className="font-num font-semibold text-[var(--status-green)]">{avail}</span>
                       )}
                     </td>
-                    {can('view_cost_margin') && (
-                      <td className="text-right font-num text-[var(--text-muted)]">&#2547;{(p.avg_cost ?? 0).toLocaleString()}</td>
-                    )}
                     <td className="text-right font-num font-semibold text-[var(--text)]">
                       &#2547;{(p.selling_price ?? 0).toLocaleString()}
                     </td>
-                    <td className="text-right font-num" onClick={e => e.stopPropagation()}>
-                      {p.wholesale_price !== undefined && p.wholesale_price !== null ? (
-                        wholesaleRevealed ? (
-                          <span className="inline-flex items-center rounded-full bg-[var(--accent)] text-white px-2 py-0.5 text-[10px] font-bold">
-                            &#2547;{(p.wholesale_price).toLocaleString()}
-                          </span>
-                        ) : (
-                          <span className="font-num tracking-widest text-[var(--text-muted)]">&#2547;&#8226;&#8226;&#8226;&#8226;</span>
-                        )
-                      ) : (
-                        <span className="text-[var(--text-muted)] opacity-50">&#8212;</span>
-                      )}
-                    </td>
-                    {can('view_cost_margin') && (
-                      <td className="text-right font-num">
-                        {margin !== null ? (
-                          <span className={margin >= 30 ? 'status-green font-semibold' : margin >= 15 ? 'status-amber font-semibold' : 'status-red font-semibold'}>
-                            {margin}%
-                          </span>
-                        ) : '\u2014'}
-                      </td>
-                    )}
                     <td>
                       {p.perfume_type ? (
                         <span
                           className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold border whitespace-nowrap"
                           style={{
                             color: 'var(--accent)',
-                            borderColor: 'color-mix(in srgb, var(--accent) 30%, transparent)',
-                            background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+                            borderColor: 'color-mix(in srgb,var(--accent) 30%, transparent)',
+                            background: 'color-mix(in srgb,var(--accent) 8%, transparent)',
                           }}
                         >
                           {p.perfume_type}
@@ -1100,7 +1104,7 @@ export const ProductsView: React.FC = () => {
               })}
               {filteredProducts.length === 0 && (
                 <tr>
-                  <td colSpan={15 + (can('view_cost_margin') ? 2 : 0) + (selectionMode ? 1 : 0)} className="px-4 py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={14 + (selectionMode ? 1 : 0)} className="px-4 py-12 text-center text-[var(--text-muted)]">
                     No products match your filters.
                   </td>
                 </tr>
@@ -1128,7 +1132,7 @@ export const ProductsView: React.FC = () => {
           form={emptyForm}
           onClose={() => { setShowAddModal(false); setErrorMsg(null); }}
           onSubmit={form => handleCreate(form)}
-          canEdit={can('create_edit_products') || can('edit_product_prices')}
+          canEdit={can('create_edit_products')}
           isOwner={isOwner}
           isSubmitting={isSubmitting}
           serverError={errorMsg}
@@ -1150,11 +1154,8 @@ export const ProductsView: React.FC = () => {
             perfume_type: editingProduct.perfume_type || '',
             sku: editingProduct.sku,
             barcode: editingProduct.barcode || '',
-            selling_price: String(editingProduct.selling_price ?? ''),
-            wholesale_price: editingProduct.wholesale_price !== undefined && editingProduct.wholesale_price !== null ? String(editingProduct.wholesale_price) : '',
-            wholesale_type: effectiveWholesaleType(editingProduct),
-            avg_cost: String(editingProduct.avg_cost ?? ''),
             low_stock_threshold: String(editingProduct.low_stock_threshold ?? '3'),
+            batch_tracked: editingProduct.batch_tracked ?? true,
             photo_url: editingProduct.photo_url || '',
             location_shop: editingProduct.location_shop || '',
             location_main: editingProduct.location_main || '',
@@ -1165,9 +1166,10 @@ export const ProductsView: React.FC = () => {
             main_accords: editingProduct.main_accords || [],
             manual_verify_allowed: Boolean(editingProduct.manual_verify_allowed),
           }}
+          retailPriceReadOnly={editingProduct.selling_price}
           onClose={() => { setEditingProduct(null); setErrorMsg(null); }}
           onSubmit={form => handleUpdate(editingProduct.id, form)}
-          canEdit={can('create_edit_products') || can('edit_product_prices')}
+          canEdit={can('create_edit_products')}
           isOwner={isOwner}
           isSubmitting={isSubmitting}
           serverError={errorMsg}
@@ -1242,7 +1244,7 @@ export const ProductsView: React.FC = () => {
           product={detailsProduct}
           batches={batches.filter(b => b.product_id === detailsProduct.id)}
           movements={stockMovements.filter(m => m.product_id === detailsProduct.id)}
-          canEdit={can('create_edit_products') || can('edit_product_prices')}
+          canEdit={can('create_edit_products')}
           onClose={() => setDetailsProduct(null)}
           onEdit={() => {
             setEditingProduct(detailsProduct);
@@ -1258,6 +1260,7 @@ export const ProductsView: React.FC = () => {
 const ProductModal: React.FC<{
   title: string;
   form: ProductForm;
+  retailPriceReadOnly?: number;
   onClose: () => void;
   onSubmit: (form: ProductForm) => void;
   canEdit: boolean;
@@ -1266,7 +1269,7 @@ const ProductModal: React.FC<{
   serverError?: string | null;
   onDelete?: () => void;
   isExisting?: boolean;
-}> = ({ title, form: initialForm, onClose, onSubmit, canEdit, isOwner, isSubmitting, serverError, onDelete, isExisting }) => {
+}> = ({ title, form: initialForm, retailPriceReadOnly, onClose, onSubmit, canEdit, isOwner, isSubmitting, serverError, onDelete, isExisting }) => {
   const [form, setForm] = useState<ProductForm>(initialForm);
   const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -1350,7 +1353,7 @@ const ProductModal: React.FC<{
                       {PERFUME_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
                     </select>
                   </Field>
-                  <Field label="Barcode">
+                  <Field label="Barcode (optional)">
                     <input value={form.barcode} onChange={e => set('barcode', e.target.value)} className={inputCls} placeholder="Manufacturer or auto" />
                   </Field>
                 </div>
@@ -1358,70 +1361,60 @@ const ProductModal: React.FC<{
                   <Field label="SKU (e.g. KDL006)">
                     <input value={form.sku} onChange={e => set('sku', e.target.value)} className={inputCls} placeholder="Auto-generated if blank" />
                   </Field>
+                  <div className="sm:col-span-2">
+                    <Field label="Product Image URL / Upload">
+                      <div className="flex items-center gap-2">
+                        <input value={form.photo_url} onChange={e => set('photo_url', e.target.value)} className={`${inputCls} flex-1`} placeholder="https://... image link" />
+                        <label className="px-2.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[11px] font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0">
+                          Upload
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={e => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                if (typeof reader.result === 'string') set('photo_url', reader.result);
+                              };
+                              reader.readAsDataURL(file);
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </Field>
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* PRICING */}
+            {/* INVENTORY SETTINGS */}
             <div>
-              <SectionHeading>Pricing</SectionHeading>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Field label="Selling Price (&#2547;)">
-                  <input type="number" required min="0" value={form.selling_price} onChange={e => set('selling_price', e.target.value)} className={inputCls} />
-                </Field>
-                <Field label="Cost (&#2547;)">
-                  <input type="number" min="0" value={form.avg_cost} onChange={e => set('avg_cost', e.target.value)} className={inputCls} />
-                </Field>
+              <SectionHeading>Inventory &amp; Pricing Scope</SectionHeading>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 <Field label="Low-Stock Threshold">
                   <input type="number" min="0" value={form.low_stock_threshold} onChange={e => set('low_stock_threshold', e.target.value)} className={inputCls} />
                 </Field>
+                <label className="flex items-center gap-2 text-xs font-medium text-[var(--text)] cursor-pointer pt-4">
+                  <input
+                    type="checkbox"
+                    checked={form.batch_tracked}
+                    onChange={e => set('batch_tracked', e.target.checked)}
+                    className="rounded border-[var(--border)] text-[var(--accent)]"
+                  />
+                  <span>Enable batch-tracked stock receiving</span>
+                </label>
               </div>
-              <div className="mt-3">
-                <Field label="Wholesale Pricing">
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => set('wholesale_type', 'same_as_retail')}
-                        className={`p-2 rounded-lg border font-semibold cursor-pointer ${
-                          form.wholesale_type === 'same_as_retail'
-                            ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
-                            : 'bg-[var(--surface-sunken)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
-                        }`}
-                        title="Wholesale customers pay the same price as retail."
-                      >
-                        Same as Retail
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => set('wholesale_type', 'separate')}
-                        className={`p-2 rounded-lg border font-semibold cursor-pointer ${
-                          form.wholesale_type === 'separate'
-                            ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
-                            : 'bg-[var(--surface-sunken)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
-                        }`}
-                        title="Wholesale customers pay a separate wholesale price."
-                      >
-                        Separate Price
-                      </button>
-                    </div>
-                    {form.wholesale_type === 'separate' ? (
-                      <input
-                        type="number"
-                        min="0"
-                        required
-                        value={form.wholesale_price}
-                        onChange={e => set('wholesale_price', e.target.value)}
-                        className={inputCls}
-                        placeholder="Wholesale price (&#2547;) &#8212; required"
-                      />
-                    ) : (
-                      <div className="text-[11px] text-[var(--text-secondary)] px-1">
-                        Wholesale = Retail (&#2547;{form.selling_price ? Number(form.selling_price).toLocaleString() : '\u2014'}) automatically.
-                      </div>
-                    )}
-                  </div>
-                </Field>
+              <div className="mt-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] px-3 py-2 text-[11px] text-[var(--text-secondary)] flex items-center justify-between gap-2">
+                <span>
+                  Retail &amp; Wholesale pricing changes are managed in <strong>Product &amp; Pricing &rarr; Product Price List</strong>.
+                </span>
+                {retailPriceReadOnly !== undefined && (
+                  <span className="font-num font-semibold text-[var(--text)] shrink-0">
+                    Retail: &#2547;{retailPriceReadOnly.toLocaleString()}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1565,8 +1558,6 @@ const ProductDetailsModal: React.FC<{
   onEdit: () => void;
 }> = ({ product, batches, movements, canEdit, onClose, onEdit }) => {
   const { setActivePath } = useApp();
-  const { can } = useAuth();
-  const canViewCost = can('view_cost_margin');
   const [tab, setTab] = useState<'overview' | 'sales' | 'batches' | 'history'>('overview');
 
   // Real stock-in events (receiving / opening balance / restock). Sales,
@@ -1750,9 +1741,7 @@ const ProductDetailsModal: React.FC<{
               {itemPill('Gender / Target', product.gender || '\u2014')}
               {itemPill('Category', product.category_name || 'General')}
               {itemPill('Gross Weight', product.gross_weight !== undefined && product.gross_weight > 0 ? `${product.gross_weight} g` : 'Not set')}
-              {itemPill('Selling Price', fmtMoney(product.selling_price))}
-              {itemPill('Wholesale Price', fmtMoney(product.wholesale_price))}
-              {itemPill('Avg Cost (Landed)', fmtMoney(product.avg_cost))}
+              {itemPill('Retail Price', fmtMoney(product.selling_price))}
             </div>
           </div>
 
@@ -2028,7 +2017,6 @@ const ProductDetailsModal: React.FC<{
                       <th className="px-3 py-2">Reason</th>
                       <th className="px-3 py-2">Warehouse</th>
                       <th className="px-3 py-2 text-right font-num">Qty</th>
-                      {canViewCost && <th className="px-3 py-2 text-right font-num">Unit Cost</th>}
                       <th className="px-3 py-2">By</th>
                     </tr>
                   </thead>
@@ -2050,7 +2038,6 @@ const ProductDetailsModal: React.FC<{
                           <td className={`px-3 py-2 text-right font-num font-semibold ${m.quantity_delta >= 0 ? 'text-[var(--status-green)]' : 'text-[var(--status-red)]'}`}>
                             {m.quantity_delta >= 0 ? `+${m.quantity_delta}` : m.quantity_delta}
                           </td>
-                          {canViewCost && <td className="px-3 py-2 text-right font-num text-[var(--text-secondary)]">&#2547;{m.unit_cost || 0}</td>}
                           <td className="px-3 py-2 text-[var(--text-secondary)]">{m.created_by_name || m.created_by || '\u2014'}</td>
                         </tr>
                       ))}
@@ -2079,18 +2066,16 @@ const DateCard: React.FC<{ icon: React.ReactNode; label: string; value: string |
 
 /* ---------------------------------------------------------------------------
  * Bulk selection output helpers (Print / Export PDF / Export Excel (CSV) /
- * Retail Price List / Wholesale Price List). None of these expose product
- * cost/margin figures. The Wholesale Price List is the ONE generation path
- * that includes wholesale prices, and it is gated on the caller having the
- * 'view_cost_margin' toggle (checked in runBulkAction before calling).
+ * Retail Price List). Sensitive cost, margin, and wholesale prices are
+ * never exposed from the shared Products workspace.
  * ------------------------------------------------------------------------- */
 
-const productListColumns = (wholesale: boolean) => [
+const productListColumns = () => [
   'SKU', 'Product', 'Brand', 'Size', 'Concentration', 'Gender', 'Barcode',
-  'Available', 'Shop Floor', 'Main Store', 'Price (\u09F3)', ...(wholesale ? ['Wholesale (\u09F3)'] : []),
+  'Total Available', 'Shop Floor Available', 'Main Store Available', 'Retail Price (\u09F3)',
 ];
 
-const productListRows = (products: Product[], wholesale: boolean) =>
+const productListRows = (products: Product[]) =>
   products.map(p => [
     p.sku || '',
     p.display_name || p.name || '',
@@ -2099,11 +2084,10 @@ const productListRows = (products: Product[], wholesale: boolean) =>
     p.concentration || '',
     p.gender || '',
     p.barcode || '',
-    String(p.stock_available ?? 0),
-    String(p.stock_by_warehouse?.find(w => w.warehouse_id === 'wh_shop')?.on_hand ?? 0),
-    String(p.stock_by_warehouse?.find(w => w.warehouse_id === 'wh_main')?.on_hand ?? 0),
+    String(getTotalAvailableStock(p)),
+    String(getWhStockSafe(p, 'wh_shop').available),
+    String(getWhStockSafe(p, 'wh_main').available),
     (p.selling_price ?? 0).toLocaleString(),
-    ...(wholesale ? [(p.wholesale_price ?? 0).toLocaleString()] : []),
   ]);
 
 function downloadCsv(filename: string, headers: string[], rows: string[][]) {
@@ -2117,9 +2101,9 @@ function downloadCsv(filename: string, headers: string[], rows: string[][]) {
   document.body.removeChild(link);
 }
 
-function exportProductCsv(products: Product[], wholesale: boolean) {
+function exportProductCsv(products: Product[]) {
   downloadCsv(`mirage_products_${new Date().toISOString().slice(0, 10)}.csv`,
-    productListColumns(wholesale), productListRows(products, wholesale));
+    productListColumns(), productListRows(products));
 }
 
 function exportProductPdf(products: Product[], priceListOnly: boolean) {
@@ -2127,14 +2111,14 @@ function exportProductPdf(products: Product[], priceListOnly: boolean) {
   const now = new Date();
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text(priceListOnly ? 'Retail Price List' : 'Product Price List', 10, 10);
+  doc.text(priceListOnly ? 'Retail Price List' : 'Product Inventory List', 10, 10);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(110, 110, 110);
   doc.text(`Mirage Perfume \u00B7 ${products.length} product${products.length === 1 ? '' : 's'} \u00B7 ${now.toLocaleDateString()} ${now.toLocaleTimeString().slice(0, 5)}`, 10, 16);
   doc.setTextColor(20, 20, 20);
 
-  const headers = ['SKU', 'Product', 'Brand', 'Size', 'Price (BDT)'];
+  const headers = ['SKU', 'Product', 'Brand', 'Size', 'Retail Price (BDT)'];
   const colWidths = [24, 90, 40, 24, 35];
   let y = 24;
   const rowH = 8;
@@ -2188,73 +2172,6 @@ function exportProductPdf(products: Product[], priceListOnly: boolean) {
   doc.save(`mirage_${priceListOnly ? 'retail_price_list' : 'product_list'}_${now.toISOString().slice(0, 10)}.pdf`);
 }
 
-function exportWholesalePriceList(products: Product[]) {
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  const now = new Date();
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('Wholesale Price List', 10, 10);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(110, 110, 110);
-  doc.text(`Mirage Perfume \u00B7 ${products.length} product${products.length === 1 ? '' : 's'} \u00B7 ${now.toLocaleDateString()} ${now.toLocaleTimeString().slice(0, 5)} \u00B7 Internal`, 10, 16);
-  doc.setTextColor(20, 20, 20);
-
-  const headers = ['SKU', 'Product', 'Size', 'Price (BDT)', 'Wholesale (BDT)'];
-  const colWidths = [24, 90, 24, 35, 40];
-  let y = 24;
-  const rowH = 8;
-  const pageH = 210; // A4 landscape height (mm)
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  let x = 10;
-  headers.forEach((h, k) => {
-    doc.setFillColor(22, 50, 79);
-    doc.rect(x, y, colWidths[k], rowH - 1, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.text(h, x + 1.5, y + 5);
-    x += colWidths[k];
-  });
-  doc.setTextColor(25, 25, 25);
-  y += rowH;
-
-  let i = 0;
-  for (const p of products) {
-    if (y > pageH - 20) {
-      doc.addPage();
-      y = 10;
-      x = 10;
-      doc.setFillColor(22, 50, 79);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      headers.forEach((h, k) => {
-        doc.rect(x, y, colWidths[k], rowH - 1, 'F');
-        doc.setTextColor(255, 255, 255);
-        doc.text(h, x + 1.5, y + 5);
-        x += colWidths[k];
-      });
-      doc.setTextColor(25, 25, 25);
-      y += rowH;
-    }
-    if (i % 2 === 1) doc.setFillColor(240, 240, 240);
-    else doc.setFillColor(255, 255, 255);
-    doc.rect(10, y, colWidths.reduce((a, b) => a + b, 0), rowH, 'F');
-    const cells = [p.sku || '', p.display_name || p.name || '', p.size_variant || '',
-      `\u09F3${(p.selling_price ?? 0).toLocaleString()}`,
-      p.wholesale_price !== undefined && p.wholesale_price !== null ? `\u09F3${p.wholesale_price.toLocaleString()}` : '\u2014'];
-    x = 10;
-    cells.forEach((c, k) => {
-      doc.setTextColor(25, 25, 25);
-      doc.text(doc.getTextWidth(c) > colWidths[k] ? c.slice(0, Math.floor(colWidths[k] / 1.7)) : c, x + 1.5, y + 5);
-      x += colWidths[k];
-    });
-    y += rowH;
-    i++;
-  }
-
-  doc.save(`mirage_wholesale_price_list_${now.toISOString().slice(0, 10)}.pdf`);
-}
-
 function printProductList(products: Product[]) {
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -2274,11 +2191,11 @@ function printProductList(products: Product[]) {
     td.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media print { body { margin: 0; } }
   </style></head><body>
-    <h1>Product Price List</h1>
-    <div class="meta">Mirage Perfume \u00B7 ${products.length} product${products.length === 1 ? '' : 's'} \u00B7 ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString().slice(0, 5)} \u00B7 Internal \u2014 cost/margin not shown</div>
+    <h1>Product Inventory &amp; Retail List</h1>
+    <div class="meta">Mirage Perfume \u00B7 ${products.length} product${products.length === 1 ? '' : 's'} \u00B7 ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString().slice(0, 5)} \u00B7 Internal \u2014 cost/margin/wholesale not shown</div>
     <table><thead><tr>
       <th>SKU</th><th>Product</th><th>Brand</th><th>Size</th><th>Conc.</th><th>Barcode</th>
-      <th class="align-right">Available</th><th class="align-right">Shop</th><th class="align-right">Main</th><th class="align-right">Price (BDT)</th>
+      <th class="align-right">Available</th><th class="align-right">Shop</th><th class="align-right">Main</th><th class="align-right">Retail Price (BDT)</th>
     </tr></thead><tbody>
     ${products.map(p => {
       const esc = (v: string) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -2289,9 +2206,9 @@ function printProductList(products: Product[]) {
       <td>${esc(p.size_variant || '')}</td>
       <td>${esc(p.concentration || '')}</td>
       <td>${esc(p.barcode || '')}</td>
-      <td class="num">${p.stock_available ?? 0}</td>
-      <td class="num">${p.stock_by_warehouse?.find(w => w.warehouse_id === 'wh_shop')?.on_hand ?? 0}</td>
-      <td class="num">${p.stock_by_warehouse?.find(w => w.warehouse_id === 'wh_main')?.on_hand ?? 0}</td>
+      <td class="num">${getTotalAvailableStock(p)}</td>
+      <td class="num">${getWhStockSafe(p, 'wh_shop').available}</td>
+      <td class="num">${getWhStockSafe(p, 'wh_main').available}</td>
       <td class="num">\u09F3${(p.selling_price ?? 0).toLocaleString()}</td>
     </tr>`;
     }).join('')}
@@ -2366,10 +2283,11 @@ const NotesPreviewModal: React.FC<{ product: Product; onClose: () => void }> = (
 
 /* -------------------- Receive Stock Modal -------------------- */
 const ReceiveModal: React.FC<{ products: Product[]; initialProduct?: Product | null; onClose: () => void; onSubmit: (data: any) => void; isSubmitting: boolean }> = ({ products, initialProduct, onClose, onSubmit, isSubmitting }) => {
+  const { can } = useAuth();
   const [productId, setProductId] = useState(initialProduct?.id || products[0]?.id || '');
   const [warehouseId, setWarehouseId] = useState('wh_shop');
   const [qty, setQty] = useState('1');
-  const [cost, setCost] = useState(initialProduct?.avg_cost ? String(initialProduct.avg_cost) : '');
+  const [cost, setCost] = useState(can('view_cost_margin') && initialProduct?.avg_cost ? String(initialProduct.avg_cost) : '');
   const [supplier, setSupplier] = useState('');
 
   return (
@@ -2539,6 +2457,8 @@ const BundleBuilderModal: React.FC<{
   setErrorMsg: (s: string | null) => void;
   showSuccess: (s: string) => void;
 }> = ({ products, onClose, onCreate, refreshAll, isSubmitting, setIsSubmitting, setErrorMsg, showSuccess }) => {
+  const { can } = useAuth();
+  const canSetPrice = can('edit_product_prices') || can('manage_pricing');
   const [bundleName, setBundleName] = useState('');
   const [bundlePrice, setBundlePrice] = useState('');
   const [lines, setLines] = useState<{ product_id: string; quantity: number }[]>([
@@ -2554,7 +2474,7 @@ const BundleBuilderModal: React.FC<{
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bundleName.trim() || !bundlePrice) { setErrorMsg('Bundle name and price required.'); return; }
+    if (!bundleName.trim() || (canSetPrice && !bundlePrice)) { setErrorMsg('Bundle name and price required.'); return; }
     const validLines = lines.filter(l => l.product_id && l.quantity > 0);
     if (!validLines.length) { setErrorMsg('Add at least one component.'); return; }
     setIsSubmitting(true);
@@ -2566,7 +2486,7 @@ const BundleBuilderModal: React.FC<{
         concentration: 'EDP',
         size_variant: 'SET',
         category_name: 'Gift Sets & Combos',
-        selling_price: Number(bundlePrice),
+        selling_price: canSetPrice && bundlePrice ? Number(bundlePrice) : 0,
         avg_cost: 0,
         low_stock_threshold: 1,
         is_bundle: true,
@@ -2590,13 +2510,15 @@ const BundleBuilderModal: React.FC<{
           <button onClick={onClose} className="text-[var(--text-secondary)] hover:text-[var(--text)]"><X className="w-5 h-5" /></button>
         </div>
         <form onSubmit={create} className="p-5 space-y-4 max-h-[70vh] overflow-y-auto">
-          <div className="grid grid-cols-2 gap-3">
+          <div className={`grid ${canSetPrice ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
             <Field label="Bundle Name">
               <input required value={bundleName} onChange={e => setBundleName(e.target.value)} className={inputCls} placeholder="e.g. His & Hers Combo" />
             </Field>
-            <Field label="Selling Price (&#2547;)">
-              <input type="number" required min="0" value={bundlePrice} onChange={e => setBundlePrice(e.target.value)} className={inputCls} />
-            </Field>
+            {canSetPrice && (
+              <Field label="Selling Price (&#2547;)">
+                <input type="number" required min="0" value={bundlePrice} onChange={e => setBundlePrice(e.target.value)} className={inputCls} />
+              </Field>
+            )}
           </div>
           <div>
             <div className="flex items-center justify-between mb-2">
