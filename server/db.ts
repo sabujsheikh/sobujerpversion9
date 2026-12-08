@@ -55,6 +55,7 @@ import {
   ApprovalRequest,
   ApprovalRequestType,
   CompetitorPriceRecord,
+  Competitor,
   PricingRule,
   PricingCampaign,
   RepricingSuggestion,
@@ -425,6 +426,8 @@ export class MirageDB {
   public payrollRecords: Map<string, PayrollRecord> = new Map();
   public approvalRequests: Map<string, ApprovalRequest> = new Map();
   public competitorPrices: Map<string, CompetitorPriceRecord> = new Map();
+  public competitors: Map<string, Competitor> = new Map();
+  public trackedProductIds: Set<string> = new Set();
   public pricingRules: Map<string, PricingRule> = new Map();
   public pricingCampaigns: Map<string, PricingCampaign> = new Map();
   public packagingMaterials: Map<string, PackagingMaterial> = new Map();
@@ -12396,6 +12399,52 @@ export class MirageDB {
     return record;
   }
 
+  public createCompetitor(name: string, actor_id: string, actor_name: string): Competitor {
+    const id = `comp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const competitor: Competitor = {
+      id,
+      name: name.trim(),
+      sort_order: this.competitors.size + 1,
+      is_active: true,
+    };
+    this.competitors.set(id, competitor);
+    this.logAudit(actor_id, actor_name, 'competitor_created', 'competitor', id, `Created market competitor: ${competitor.name}`);
+    return competitor;
+  }
+
+  public updateCompetitor(id: string, name: string, is_active: boolean, actor_id: string, actor_name: string): Competitor {
+    const comp = this.competitors.get(id);
+    if (!comp) throw new Error(`Competitor not found: ${id}`);
+    comp.name = name.trim();
+    comp.is_active = is_active;
+    this.logAudit(actor_id, actor_name, 'competitor_updated', 'competitor', id, `Updated market competitor: ${comp.name}`);
+    return comp;
+  }
+
+  public deleteCompetitor(id: string, actor_id: string, actor_name: string): void {
+    const comp = this.competitors.get(id);
+    if (!comp) return;
+    this.competitors.delete(id);
+    this.logAudit(actor_id, actor_name, 'competitor_deleted', 'competitor', id, `Deleted market competitor: ${comp.name}`);
+  }
+
+  public addTrackedProduct(product_id: string, actor_id: string, actor_name: string): void {
+    if (this.products.has(product_id)) {
+      this.trackedProductIds.add(product_id);
+      this.logAudit(actor_id, actor_name, 'tracked_product_added', 'product', product_id, `Added product to market intelligence tracking`);
+    }
+  }
+
+  public removeTrackedProduct(product_id: string, actor_id: string, actor_name: string): void {
+    this.trackedProductIds.delete(product_id);
+    this.logAudit(actor_id, actor_name, 'tracked_product_removed', 'product', product_id, `Removed product from market intelligence tracking`);
+  }
+
+  public updateMarketSettings(adjustment_percent: number, actor_id: string, actor_name: string): void {
+    this.settings.suggested_price_adjustment_percent = Number(adjustment_percent) || 0;
+    this.logAudit(actor_id, actor_name, 'market_settings_updated', 'settings', 'market', `Updated suggested price adjustment percent to ${this.settings.suggested_price_adjustment_percent}%`);
+  }
+
   public deleteCompetitorPrice(id: string, actor_id: string, actor_name: string): void {
     const rec = this.competitorPrices.get(id);
     if (!rec) return;
@@ -15731,6 +15780,18 @@ export class MirageDB {
       active: true,
     };
     this.pricingRules.set(rule1.id, rule1);
+
+    // Seed Default Market Competitors
+    const defaultComps = ['Sundora', 'Perfume BD', 'Bangla Shoppers', 'Scentsation', 'Buy Perfume in BD'];
+    defaultComps.forEach((cName, idx) => {
+      const cid = `comp_seed_${idx + 1}`;
+      this.competitors.set(cid, {
+        id: cid,
+        name: cName,
+        sort_order: idx + 1,
+        is_active: true,
+      });
+    });
 
     // Seed Competitor Prices across Bangladeshi Retailers
     const cp1: CompetitorPriceRecord = {

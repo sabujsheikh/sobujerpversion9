@@ -6831,6 +6831,55 @@ export function createApp() {
     }
   });
 
+  // Competitor Metadata Management (Add, Edit, Delete Competitors)
+  app.get('/api/pricing/competitors-meta', (req, res) => {
+    res.json(Array.from(db.competitors.values()).sort((a, b) => a.sort_order - b.sort_order));
+  });
+
+  app.post('/api/pricing/competitors-meta', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const comp = db.createCompetitor(req.body.name, actor.id, actor.name);
+      broadcastEvent('competitor_meta_updated', comp);
+      res.json(comp);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/pricing/competitors-meta/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const comp = db.updateCompetitor(req.params.id, req.body.name, req.body.is_active !== false, actor.id, actor.name);
+      broadcastEvent('competitor_meta_updated', comp);
+      res.json(comp);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/pricing/competitors-meta/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      db.deleteCompetitor(req.params.id, actor.id, actor.name);
+      broadcastEvent('competitor_meta_deleted', { id: req.params.id });
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/pricing/market-settings', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      db.updateMarketSettings(req.body.suggested_price_adjustment_percent, actor.id, actor.name);
+      broadcastEvent('market_settings_updated', db.settings);
+      res.json(db.settings);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // Pricing Campaigns
   app.get('/api/pricing/campaigns', (req, res) => {
     res.json(Array.from(db.pricingCampaigns.values()).sort((a, b) => b.start_date.localeCompare(a.start_date)));
