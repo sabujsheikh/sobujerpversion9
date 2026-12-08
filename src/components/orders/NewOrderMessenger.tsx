@@ -472,8 +472,13 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       prev.map((it, idx) => {
         if (idx !== index) return it;
         let determinedType: 'retail' | 'wholesale' | 'custom' = 'custom';
-        if (price === it.retail_price) determinedType = 'retail';
-        else if (price === it.wholesale_price) determinedType = 'wholesale';
+        if (saleType === 'retail') {
+          determinedType = price === it.retail_price ? 'retail' : 'custom';
+        } else if (price === it.wholesale_price) {
+          determinedType = 'wholesale';
+        } else if (price === it.retail_price) {
+          determinedType = 'retail';
+        }
         return {
           ...it,
           price_type: determinedType,
@@ -715,6 +720,16 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             : initialPriceType === 'wholesale'
             ? wholesalePrice
             : retailPrice;
+        const itemPriceType: 'retail' | 'wholesale' | 'custom' =
+          saleType === 'wholesale'
+            ? effectiveUnit === wholesalePrice
+              ? 'wholesale'
+              : effectiveUnit === retailPrice
+              ? 'retail'
+              : 'custom'
+            : effectiveUnit === retailPrice
+            ? 'retail'
+            : 'custom';
 
         return {
           product_id: isConfidentMatch ? it.matched_product_id || '' : '',
@@ -722,7 +737,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             ? it.product_name || matchedProd?.display_name || 'Matched Item'
             : it.raw_product_name || it.product_name || 'Unmatched Item',
           quantity: it.quantity || 1,
-          price_type: (it.unit_price === wholesalePrice ? 'wholesale' : 'retail') as 'retail' | 'wholesale' | 'custom',
+          price_type: itemPriceType,
           unit_price: effectiveUnit,
           retail_price: retailPrice,
           wholesale_price: wholesalePrice,
@@ -1244,6 +1259,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
     }
   };
 
+  const isDirectRetail = orderType === 'direct_sale' && saleType === 'retail';
+
   return (
     <div className="w-full max-w-[1580px] mx-auto px-2 sm:px-3 space-y-2.5 font-sans" id="new-order-messenger-view">
       {/* Success Notification Toast */}
@@ -1693,12 +1710,20 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                               </span>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-[10px] text-[var(--text-secondary)]">
-                                R: <strong className="font-mono tabular-nums text-[var(--text)]">৳{prod.selling_price.toLocaleString()}</strong>
-                              </span>
-                              <span className="text-[10px] text-[var(--text-secondary)]">
-                                W: <strong className="font-mono tabular-nums text-[var(--text)]">৳{wsPrice.toLocaleString()}</strong>
-                              </span>
+                              {isDirectRetail ? (
+                                <span className="text-[10px] text-[var(--text-secondary)]">
+                                  <strong className="font-mono tabular-nums text-[var(--text)]">৳{prod.selling_price.toLocaleString()}</strong>
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="text-[10px] text-[var(--text-secondary)]">
+                                    R: <strong className="font-mono tabular-nums text-[var(--text)]">৳{prod.selling_price.toLocaleString()}</strong>
+                                  </span>
+                                  <span className="text-[10px] text-[var(--text-secondary)]">
+                                    W: <strong className="font-mono tabular-nums text-[var(--text)]">৳{wsPrice.toLocaleString()}</strong>
+                                  </span>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 className="px-1.5 py-0.5 text-[10px] font-medium rounded border border-[var(--border)] hover:bg-[var(--surface)]"
@@ -1732,7 +1757,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                     <tr>
                       <th className="py-1.5 px-2.5">Product</th>
                       <th className="py-1.5 px-2 text-center w-20">Qty</th>
-                      <th className="py-1.5 px-2 text-left min-w-[155px]">Unit Price (Mixed Pricing)</th>
+                      <th className={`py-1.5 px-2 text-left ${isDirectRetail ? 'w-28' : 'min-w-[155px]'}`}>
+                        {isDirectRetail ? 'Unit Price' : 'Unit Price (Mixed Pricing)'}
+                      </th>
                       <th className="py-1.5 px-2 text-right w-20">Discount</th>
                       <th className="py-1.5 px-2.5 text-right w-24">Total</th>
                       <th className="py-1.5 px-1.5 text-center w-8"></th>
@@ -1741,7 +1768,15 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   <tbody className="divide-y divide-[var(--border)] bg-[var(--surface)]">
                     {items.map((it, idx) => {
                       const matchedProd = products.find(p => p.id === it.product_id);
-                      const isAvailable = (matchedProd?.stock_available ?? 0) >= it.quantity;
+                      const availStock = matchedProd?.stock_available ?? 0;
+                      const warningMax = Math.max(5, matchedProd?.low_stock_threshold ?? 3);
+                      const isCriticalStock = availStock <= 2 || availStock < it.quantity;
+                      const isWarningStock = !isCriticalStock && availStock <= warningMax;
+                      const stockBadgeCls = isCriticalStock
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                        : isWarningStock
+                        ? 'bg-amber-400/20 text-amber-800 dark:text-amber-300 border border-amber-500/35'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30';
                       const isHighlighted = highlightedItemId === it.product_id;
                       const isLastItem = idx === items.length - 1 && selectedTesters.length === 0;
                       const lineTotal = Math.max(0, it.unit_price * it.quantity - (it.discount_amount || 0));
@@ -1759,27 +1794,12 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                           {/* Product Info */}
                           <td className="py-1.5 px-2.5">
                             <div className="font-semibold text-[var(--text)] line-clamp-1">{it.product_name}</div>
-                            <div className="text-[10px] text-[var(--text-secondary)] flex items-center gap-1.5">
-                              <span>Stock:</span>
+                            <div className="mt-0.5 flex items-center">
                               <span
-                                className={`tabular-nums font-mono font-medium ${
-                                  isAvailable ? 'text-[var(--text)]' : 'text-[var(--status-red)]'
-                                }`}
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums leading-none ${stockBadgeCls}`}
                               >
-                                {matchedProd?.stock_available ?? 0}
+                                Stock: {availStock}
                               </span>
-                              <span>·</span>
-                              <span className="font-mono text-[9px]">
-                                Master: R ৳{it.retail_price.toLocaleString()} / W ৳{it.wholesale_price.toLocaleString()}
-                              </span>
-                              {it.raw_line && (
-                                <>
-                                  <span>·</span>
-                                  <span className="font-mono text-[9px] text-[var(--text-secondary)] truncate max-w-[110px]">
-                                    {it.raw_line}
-                                  </span>
-                                </>
-                              )}
                             </div>
                           </td>
 
@@ -1806,36 +1826,37 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                             </div>
                           </td>
 
-                          {/* Mixed Pricing Control (Per Item: Retail vs Wholesale vs Custom Override) */}
+                          {/* Pricing Control (Direct Retail uses single Unit Price; Wholesale/Dropship supports Mixed Pricing R/W) */}
                           <td className="py-1.5 px-2 text-left">
                             <div className="flex items-center gap-1.5">
-                              {/* R / W toggle */}
-                              <div className="inline-flex p-0.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded text-[10px]">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetItemPriceType(idx, 'retail')}
-                                  className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
-                                    it.price_type === 'retail'
-                                      ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs'
-                                      : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
-                                  }`}
-                                  title={`Standard Retail Price: ৳${it.retail_price.toLocaleString()}`}
-                                >
-                                  R
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetItemPriceType(idx, 'wholesale')}
-                                  className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
-                                    it.price_type === 'wholesale'
-                                      ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs'
-                                      : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
-                                  }`}
-                                  title={`Standard Wholesale Price: ৳${it.wholesale_price.toLocaleString()}`}
-                                >
-                                  W
-                                </button>
-                              </div>
+                              {!isDirectRetail && (
+                                <div className="inline-flex p-0.5 bg-[var(--surface-sunken)] border border-[var(--border)] rounded text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetItemPriceType(idx, 'retail')}
+                                    className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                                      it.price_type === 'retail'
+                                        ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs'
+                                        : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
+                                    }`}
+                                    title={`Standard Retail Price: ৳${it.retail_price.toLocaleString()}`}
+                                  >
+                                    R
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetItemPriceType(idx, 'wholesale')}
+                                    className={`px-1.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                                      it.price_type === 'wholesale'
+                                        ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs'
+                                        : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
+                                    }`}
+                                    title={`Standard Wholesale Price: ৳${it.wholesale_price.toLocaleString()}`}
+                                  >
+                                    W
+                                  </button>
+                                </div>
+                              )}
 
                               {/* Editable Price Input (Transaction override, protects product master) */}
                               <div className="relative">
@@ -1850,7 +1871,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                                 />
                               </div>
 
-                              {it.price_type === 'custom' && (
+                              {!isDirectRetail && it.price_type === 'custom' && (
                                 <span className="text-[9px] px-1 py-0.2 rounded bg-[var(--surface-sunken)] text-[var(--text-secondary)] border border-[var(--border)]" title="Custom transaction price">
                                   Custom
                                 </span>

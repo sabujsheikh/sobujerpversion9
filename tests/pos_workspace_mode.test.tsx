@@ -306,7 +306,7 @@ describe('Cash Counter POS Workspace Mode (Workstation-Scoped)', () => {
     });
 
     const systemTab = Array.from(container.querySelectorAll('button')).find(b =>
-      b.textContent?.includes('9. System')
+      b.textContent?.includes('System')
     ) as HTMLButtonElement;
     expect(systemTab).toBeTruthy();
 

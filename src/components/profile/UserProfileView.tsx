@@ -195,7 +195,7 @@ export const UserProfileView: React.FC = () => {
           <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end">
             <button
               type="button"
-              onClick={() => setActivePath('/settings')}
+              onClick={() => setActivePath('/settings?tab=profile&section=password')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-100 text-xs font-medium text-gray-700 transition-colors cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5 text-gray-500" />
@@ -318,19 +318,17 @@ export const UserProfileView: React.FC = () => {
           </div>
 
           {/* Password notice */}
-          <div className="p-3 rounded-lg bg-gray-50 border border-gray-200 text-[11px] text-gray-600 flex items-start gap-2">
-            <Lock className="w-3.5 h-3.5 text-gray-500 mt-0.5 shrink-0" />
-            <div>
-              <span className="font-semibold text-gray-700">Account Security & Password: </span>
-              Passwords and authentication credentials are securely managed in{' '}
+          <div className="p-3 rounded-lg bg-gray-50 border border-gray-200 text-[11px] text-gray-600 flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-gray-500 shrink-0" />
+            <div className="flex-1 flex items-center justify-between gap-3">
+              <span className="font-semibold text-gray-700">Account Security & Password</span>
               <button
                 type="button"
-                onClick={() => setActivePath('/settings')}
-                className="text-gray-900 font-semibold underline hover:text-black cursor-pointer"
+                onClick={() => setActivePath('/settings?tab=profile&section=password')}
+                className="text-gray-900 font-semibold underline hover:text-black cursor-pointer whitespace-nowrap"
               >
-                Settings
+                Manage in Settings
               </button>
-              .
             </div>
           </div>
 
