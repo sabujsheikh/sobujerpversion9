@@ -120,6 +120,9 @@ import {
   StockReportItem,
   StockReportSummary,
   StockReportResponse,
+  ProductStockHistorySummary,
+  ProductStockHistoryMovement,
+  ProductStockHistoryResponse,
   PackagingPurchase,
   PackagingMonthClose,
   WalkInDraft,
@@ -13632,6 +13635,204 @@ export class MirageDB {
     return {
       summary,
       products: pagedProducts,
+      total,
+      page: safePage,
+      page_size: pageSize,
+      total_pages: totalPages,
+    };
+  }
+
+  public getProductStockHistory(productId: string, params?: {
+    warehouse_id?: string;
+    movement_reason?: string;
+    date_from?: string;
+    date_to?: string;
+    search?: string;
+    sort_order?: 'asc' | 'desc';
+    page?: number;
+    page_size?: number;
+  }): ProductStockHistoryResponse {
+    const prod =
+      this.products.get(productId) ||
+      Array.from(this.products.values()).find(
+        (p) => p.sku.toLowerCase() === String(productId || '').trim().toLowerCase()
+      );
+    if (!prod) {
+      throw new Error(`Product not found: ${productId}`);
+    }
+    const resolvedProductId = prod.id;
+
+    const warehouseId = String(params?.warehouse_id || 'all').trim();
+    const movementReason = String(params?.movement_reason || 'all').trim();
+    const dateFrom = String(params?.date_from || '').trim();
+    const dateTo = String(params?.date_to || '').trim();
+    const search = String(params?.search || '').trim().toLowerCase();
+    const sortOrder: 'asc' | 'desc' = params?.sort_order === 'asc' ? 'asc' : 'desc';
+    const page = Math.max(1, Number(params?.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(params?.page_size) || 25));
+
+    // Filter movements for this product and warehouse first so running balance is true for that scope
+    const productMovements = this.stockMovements.filter(m => {
+      if (m.product_id !== resolvedProductId) return false;
+      if (warehouseId && warehouseId !== 'all' && m.warehouse_id !== warehouseId) return false;
+      return true;
+    });
+
+    // Compute chronological running balance oldest-first BEFORE applying display/date/type filters
+    const sortedChronological = [...productMovements].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+
+    let runningBalance = 0;
+    const movementsWithBalance: ProductStockHistoryMovement[] = sortedChronological.map(m => {
+      const prevQty = runningBalance;
+      const newQty = runningBalance + m.quantity_delta;
+      runningBalance = newQty;
+      const resolved = resolveStockMovementEntity(m, this);
+
+      return {
+        id: m.id,
+        movement_reason: m.movement_reason,
+        reason_label: formatMovementReasonLabel(m.movement_reason),
+        quantity_delta: m.quantity_delta,
+        previous_quantity: prevQty,
+        new_quantity: newQty,
+        created_at: m.created_at,
+        reference_id: m.reference_id || '-',
+        reference_number: resolved.reference_number,
+        warehouse_id: m.warehouse_id,
+        warehouse_name: m.warehouse_name,
+        unit_cost: m.unit_cost,
+        total_cost: m.total_cost,
+        customer_name: resolved.customer_name,
+        supplier_name: resolved.supplier_name,
+        party_name: resolved.party_name,
+        party_type: resolved.party_type,
+        actor_name: m.created_by_name || null,
+        notes: m.notes,
+      };
+    });
+
+    // Calculate Summary Block across full product/warehouse ledger so inflow - outflow === current_stock
+    let totalPurchase = 0;
+    let openingStock = 0;
+    let totalSellReturn = 0;
+    let stockTransfersIn = 0;
+    let positiveAdjustments = 0;
+
+    let totalSold = 0;
+    let totalStockAdjustment = 0;
+    let totalPurchaseReturn = 0;
+    let stockTransfersOut = 0;
+
+    for (const m of sortedChronological) {
+      const reason = m.movement_reason;
+      const delta = m.quantity_delta;
+
+      if (reason === 'PURCHASE' || reason === 'PO_RECEIVING') {
+        totalPurchase += delta;
+      } else if (reason === 'OPENING_BALANCE') {
+        openingStock += delta;
+      } else if (reason === 'RETURN' || reason === 'RETURN_RESTOCK') {
+        totalSellReturn += delta;
+      } else if (reason === 'TRANSFER' && delta > 0) {
+        stockTransfersIn += delta;
+      } else if (reason === 'SALE') {
+        totalSold += Math.abs(delta);
+      } else if (reason === 'PURCHASE_RETURN') {
+        totalPurchaseReturn += Math.abs(delta);
+      } else if (reason === 'TRANSFER' && delta < 0) {
+        stockTransfersOut += Math.abs(delta);
+      } else if (['ADJUSTMENT', 'DAMAGE', 'LOSS', 'DAMAGED_WRITE_OFF', 'TESTER_CONVERSION', 'MARKETING_SAMPLE', 'GIFT'].includes(reason)) {
+        if (delta > 0) {
+          positiveAdjustments += delta;
+        } else if (delta < 0) {
+          totalStockAdjustment += Math.abs(delta);
+        }
+      } else if (delta > 0) {
+        positiveAdjustments += delta;
+      } else if (delta < 0) {
+        totalStockAdjustment += Math.abs(delta);
+      }
+    }
+
+    const currentStock = runningBalance;
+
+    const summary: ProductStockHistorySummary = {
+      total_purchase: totalPurchase,
+      opening_stock: openingStock,
+      total_sell_return: totalSellReturn,
+      stock_transfers_in: stockTransfersIn,
+      total_sold: totalSold,
+      total_stock_adjustment: totalStockAdjustment,
+      positive_adjustments: positiveAdjustments,
+      total_purchase_return: totalPurchaseReturn,
+      stock_transfers_out: stockTransfersOut,
+      current_stock: currentStock,
+      total_inflow: totalPurchase + openingStock + totalSellReturn + stockTransfersIn + positiveAdjustments,
+      total_outflow: totalSold + totalStockAdjustment + totalPurchaseReturn + stockTransfersOut,
+    };
+
+    // Apply optional display filters AFTER computing running balance
+    const dhakaFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+
+    const filtered = movementsWithBalance.filter(m => {
+      if (movementReason && movementReason !== 'all' && m.movement_reason !== movementReason) {
+        return false;
+      }
+      if (dateFrom || dateTo) {
+        const d = new Date(m.created_at);
+        const mDate = Number.isNaN(d.getTime()) ? m.created_at.slice(0, 10) : dhakaFmt.format(d);
+        if (dateFrom && mDate < dateFrom) return false;
+        if (dateTo && mDate > dateTo) return false;
+      }
+      if (search) {
+        const haystack = [
+          m.reference_number || '',
+          m.reference_id || '',
+          m.party_name || '',
+          m.actor_name || '',
+          m.reason_label || '',
+          m.warehouse_name || '',
+          m.notes || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const ordered = sortOrder === 'desc' ? [...filtered].reverse() : filtered;
+
+    // Paginated movement list
+    const total = ordered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const pagedMovements = ordered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    return {
+      product: {
+        id: prod.id,
+        sku: prod.sku,
+        name: prod.name,
+        display_name: prod.display_name,
+        brand: prod.brand,
+        concentration: prod.concentration,
+        size_variant: prod.size_variant,
+        category_name: prod.category_name,
+        selling_price: prod.selling_price,
+        avg_cost: prod.avg_cost,
+        current_stock: currentStock,
+      },
+      warehouse_id: warehouseId,
+      summary,
+      movements: pagedMovements,
       total,
       page: safePage,
       page_size: pageSize,

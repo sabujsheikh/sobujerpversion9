@@ -33,6 +33,7 @@ import { StockTransferView } from './components/inventory/StockTransferView';
 import { StockCheckView } from './components/inventory/StockCheckView';
 import { FragranceNotesView } from './components/inventory/FragranceNotesView';
 import { StockReportView } from './components/inventory/StockReportView';
+import { ProductStockHistoryView } from './components/inventory/ProductStockHistoryView';
 import { SuppliersView } from './components/purchasing/SuppliersView';
 import { PurchaseOrdersView } from './components/purchasing/PurchaseOrdersView';
 import { PurchaseReturnsView } from './components/purchasing/PurchaseReturnsView';
@@ -177,6 +178,9 @@ const MainLayout: React.FC = () => {
       case '/inventory/stock-report':
       case '/reports/stock':
         return <StockReportView />;
+      case '/inventory/stock-history':
+      case '/reports/stock-history':
+        return <ProductStockHistoryView />;
       case '/inventory/locations':
         return <LocationsView />;
       case '/inventory/batches':

@@ -3302,6 +3302,66 @@ export interface StockReportResponse {
   total_pages: number;
 }
 
+export interface ProductStockHistorySummary {
+  total_purchase: number;
+  opening_stock: number;
+  total_sell_return: number;
+  stock_transfers_in: number;
+  total_sold: number;
+  total_stock_adjustment: number;
+  positive_adjustments?: number;
+  total_purchase_return: number;
+  stock_transfers_out: number;
+  current_stock: number;
+  total_inflow: number;
+  total_outflow: number;
+}
+
+export interface ProductStockHistoryMovement {
+  id: string;
+  movement_reason: StockMovementReason;
+  reason_label: string;
+  quantity_delta: number;
+  previous_quantity: number;
+  new_quantity: number; // running balance
+  created_at: string;
+  reference_id: string;
+  reference_number?: string;
+  warehouse_id: string;
+  warehouse_name: string;
+  unit_cost: number | null;
+  total_cost: number | null;
+  customer_name: string | null;
+  supplier_name: string | null;
+  party_name: string | null;
+  party_type?: 'customer' | 'supplier' | 'warehouse' | 'staff' | null;
+  actor_name?: string | null;
+  notes?: string;
+}
+
+export interface ProductStockHistoryResponse {
+  product: {
+    id: string;
+    sku: string;
+    name?: string;
+    display_name: string;
+    brand: string;
+    concentration?: string;
+    size_variant?: string;
+    category_name?: string;
+    selling_price: number;
+    avg_cost: number | null;
+    current_stock: number;
+  };
+  warehouse_id: string;
+  summary: ProductStockHistorySummary;
+  movements: ProductStockHistoryMovement[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
 export type PaymentInboxChannelType = 'bangla_qr' | 'bank_transfer';
 export type PaymentInboxAuthStatus = 'authenticated' | 'unauthenticated_sender';
 export type PaymentInboxParseStatus = 'parsed' | 'needs_review';

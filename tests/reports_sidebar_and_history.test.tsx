@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react';
-import type { Capability, Product, User } from '../src/types';
+import type { Capability, Product, ProductStockHistoryResponse, User } from '../src/types';
 
 let mockActivePath = '/reports/daily-sales';
 const mockSetActivePath = vi.fn((next: string) => {
@@ -117,10 +117,11 @@ vi.mock('../src/context/AppContext', () => ({
 
 import { Sidebar } from '../src/components/layout/Sidebar';
 import { PrintReportsView } from '../src/components/dashboard/PrintReportsView';
+import { ProductStockHistoryView } from '../src/components/inventory/ProductStockHistoryView';
 import { StockReportView } from '../src/components/inventory/StockReportView';
 import { findParentNavGroupId, resolveNavPath } from '../src/lib/nav-config';
 
-describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView Integrity', () => {
+describe('Sidebar Reports Accordion, PrintReportsView Routing & ProductStockHistoryView UI', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -142,7 +143,7 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
     vi.restoreAllMocks();
   });
 
-  it('maps /reports/* routes under reports and keeps Stock Report under inventory without Product Stock History', () => {
+  it('maps /reports/* routes under reports and maps /inventory/stock-history and /reports/stock-history', () => {
     expect(resolveNavPath('/reports')).toBe('/reports/daily-sales');
     expect(findParentNavGroupId('/reports/daily-sales')).toBe('reports');
     expect(findParentNavGroupId('/reports/daily-control')).toBe('reports');
@@ -151,11 +152,11 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
     expect(findParentNavGroupId('/reports/courier-rto')).toBe('reports');
     expect(findParentNavGroupId('/reports/financial-summary')).toBe('reports');
     expect(findParentNavGroupId('/inventory/stock-report')).toBe('inventory');
-    expect(findParentNavGroupId('/inventory/stock-history')).toBeNull();
-    expect(findParentNavGroupId('/reports/stock-history')).toBeNull();
+    expect(findParentNavGroupId('/inventory/stock-history')).toBe('inventory');
+    expect(findParentNavGroupId('/reports/stock-history')).toBe('reports');
   });
 
-  it('excludes Product Stock History from Sidebar while preserving Stock Report and all 6 Reports links', () => {
+  it('expands Reports in Sidebar with all 7 report links and includes Product Stock History under Products & Inventory', () => {
     act(() => {
       root.render(<Sidebar />);
     });
@@ -176,6 +177,7 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
       'Inventory Valuation & Reorder Sheet',
       'Steadfast Courier & RTO Audit',
       'Executive P&L & Balance Sheet',
+      'Product Stock History',
     ];
     for (const label of expectedLabels) {
       const btn = Array.from(reportsPanel.querySelectorAll('button')).find(b =>
@@ -184,9 +186,16 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
       expect(btn, `Expected sidebar report link "${label}" inside Reports panel`).toBeTruthy();
     }
 
-    expect(container.textContent).not.toContain('Product Stock History');
+    const stockHistBtn = Array.from(reportsPanel.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Product Stock History')
+    )!;
+    act(() => {
+      stockHistBtn.click();
+    });
+    expect(mockSetActivePath).toHaveBeenCalledWith('/reports/stock-history');
+    expect(stockHistBtn.getAttribute('aria-current')).toBe('page');
 
-    // Expand Products & Inventory to verify Stock Report exists and Product Stock History does not
+    // Expand Products & Inventory to verify Stock Report and Product Stock History both exist
     const invBtn = Array.from(container.querySelectorAll('button')).find(b =>
       b.textContent?.trim() === 'Products & Inventory'
     )!;
@@ -194,7 +203,7 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
       invBtn.click();
     });
     expect(container.textContent).toContain('Stock Report');
-    expect(container.textContent).not.toContain('Product Stock History');
+    expect(container.textContent).toContain('Product Stock History');
   });
 
   it('renders PrintReportsView without horizontal report tabs and switches content by sidebar route', async () => {
@@ -212,7 +221,140 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
     expect(tabButtons).toHaveLength(0);
   });
 
-  it('renders StockReportView intact without any Product Stock History button or column', async () => {
+  it('renders ProductStockHistoryView matching reference layout with PC summary, export/visibility toolbar, running balance, dates, reference numbers, and parties', async () => {
+    const sampleHistory: ProductStockHistoryResponse = {
+      product: {
+        id: 'prod_1',
+        sku: 'KDL006',
+        name: 'Karus Gold Absolu',
+        display_name: 'Khadlaj Karus Gold Absolu EDP 100ML',
+        brand: 'Khadlaj',
+        concentration: 'EDP',
+        size_variant: '100ML',
+        selling_price: 2750,
+        avg_cost: 1800,
+        current_stock: 12,
+      },
+      warehouse_id: 'all',
+      summary: {
+        total_purchase: 15,
+        opening_stock: 5,
+        total_sell_return: 0,
+        stock_transfers_in: 0,
+        total_sold: 8,
+        total_stock_adjustment: 0,
+        positive_adjustments: 0,
+        total_purchase_return: 0,
+        stock_transfers_out: 0,
+        current_stock: 12,
+        total_inflow: 20,
+        total_outflow: 8,
+      },
+      movements: [
+        {
+          id: 'mov_1',
+          movement_reason: 'SALE',
+          reason_label: 'Customer Sale',
+          quantity_delta: -2,
+          previous_quantity: 14,
+          new_quantity: 12,
+          created_at: '2026-12-07T08:15:00.000Z',
+          reference_id: 'ord_1',
+          reference_number: 'INV-2026-0093',
+          warehouse_id: 'wh_outlet',
+          warehouse_name: 'Banani Outlet',
+          unit_cost: 1800,
+          total_cost: 3600,
+          customer_name: 'Imran Hossain',
+          supplier_name: null,
+          party_name: 'Imran Hossain',
+          party_type: 'customer',
+          actor_name: 'Tanvir Sales',
+          notes: 'Walk-in checkout',
+        },
+        {
+          id: 'mov_2',
+          movement_reason: 'PO_RECEIVING',
+          reason_label: 'PO Receiving',
+          quantity_delta: 14,
+          previous_quantity: 0,
+          new_quantity: 14,
+          created_at: '2026-12-01T06:00:00.000Z',
+          reference_id: 'po_99',
+          reference_number: 'PO-2026-0041',
+          warehouse_id: 'wh_main',
+          warehouse_name: 'Main Warehouse',
+          unit_cost: 1800,
+          total_cost: 25200,
+          customer_name: null,
+          supplier_name: 'Dubai Fragrance Supply',
+          party_name: 'Dubai Fragrance Supply',
+          party_type: 'supplier',
+          actor_name: 'Sobuj Owner',
+          notes: 'Initial shipment received',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 25,
+      total_pages: 1,
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      return new Response(JSON.stringify(sampleHistory), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    mockActivePath = '/inventory/stock-history?product_id=prod_1';
+    await act(async () => {
+      root.render(<ProductStockHistoryView productId="prod_1" />);
+    });
+
+    expect(fetchSpy).toHaveBeenCalled();
+    const content = container.textContent || '';
+    expect(content).toContain('Product stock history');
+    expect(content).toContain('Karus Gold Absolu (KDL006)');
+    expect(content).toContain('Quantities In');
+    expect(content).toContain('Quantities Out');
+    expect(content).toContain('Totals');
+    expect(content).toContain('15.00 PC');
+    expect(content).toContain('12.00 PC');
+    expect(content).toContain('Export CSV');
+    expect(content).toContain('Export Excel');
+    expect(content).toContain('Column visibility');
+    expect(content).toContain('Export PDF');
+    expect(content).toContain('Sell');
+    expect(content).toContain('Purchase');
+    expect(content).toContain('INV-2026-0093');
+    expect(content).toContain('PO-2026-0041');
+    expect(content).toContain('Imran Hossain');
+    expect(content).toContain('- Dubai Fragrance Supply');
+    expect(content).toContain('-2.00');
+    expect(content).toContain('+14.00');
+    expect(content).toContain('12.00');
+    expect(content).toContain('14.00');
+    expect(content).toContain('Showing 1 to 2 of 2 entries');
+
+    // Warehouse column is hidden by default and becomes visible via Column visibility menu
+    expect(container.textContent).not.toContain('Banani Outlet');
+    const colVisBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Column visibility')
+    )!;
+    act(() => {
+      colVisBtn.click();
+    });
+    const whOpt = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.trim() === 'Warehouse'
+    )!;
+    act(() => {
+      whOpt.click();
+    });
+    expect(container.textContent).toContain('Banani Outlet');
+  });
+
+  it('navigates from StockReportView only via intentional Product Name or History clicks and allows text selection without navigating', async () => {
     const mockStockReport = {
       summary: {
         total_stock_on_hand: 0,
@@ -266,10 +408,48 @@ describe('Sidebar Reports Accordion, PrintReportsView Routing & StockReportView 
       root.render(<StockReportView />);
     });
 
-    expect(container.textContent).toContain('Stock Report');
-    expect(container.textContent).toContain('Afnan 9AM Dive EDP 100ML');
-    expect(container.textContent).not.toContain('Stock History');
-    const headers = Array.from(container.querySelectorAll('th')).map(th => th.textContent?.trim());
-    expect(headers).not.toContain('History');
+    const row = Array.from(container.querySelectorAll('tbody tr')).find(tr =>
+      tr.textContent?.includes('Afnan 9AM Dive EDP 100ML')
+    );
+    expect(row).toBeTruthy();
+
+    // Clicking a plain table cell (like SKU or Brand) must NOT trigger navigation so users can copy text freely
+    const skuCell = row!.querySelector('td');
+    expect(skuCell).toBeTruthy();
+    act(() => {
+      skuCell!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mockSetActivePath).not.toHaveBeenCalled();
+
+    // Clicking Product Name while text is selected must NOT trigger navigation
+    const productBtn = Array.from(row!.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Afnan 9AM Dive EDP 100ML')
+    );
+    expect(productBtn).toBeTruthy();
+    const getSelectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'Afnan 9AM',
+    } as Selection);
+    act(() => {
+      productBtn!.click();
+    });
+    expect(mockSetActivePath).not.toHaveBeenCalled();
+    getSelectionSpy.mockRestore();
+
+    // Intentional click on Product Name navigates to Product Stock History
+    act(() => {
+      productBtn!.click();
+    });
+    expect(mockSetActivePath).toHaveBeenCalledWith('/inventory/stock-history?product_id=prod_9am');
+
+    // Intentional click on History button also navigates to Product Stock History
+    mockSetActivePath.mockClear();
+    const historyBtn = Array.from(row!.querySelectorAll('button')).find(b =>
+      b.textContent?.trim() === 'History'
+    );
+    expect(historyBtn).toBeTruthy();
+    act(() => {
+      historyBtn!.click();
+    });
+    expect(mockSetActivePath).toHaveBeenCalledWith('/inventory/stock-history?product_id=prod_9am');
   });
 });

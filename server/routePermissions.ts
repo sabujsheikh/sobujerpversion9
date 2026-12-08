@@ -60,6 +60,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, RouteAccessRule> = {
   'GET /api/stock-movements': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports'], description: 'Read stock movements' },
   'GET /api/inventory/ledger': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports'], description: 'Read inventory ledger' },
   'GET /api/reports/stock': { kind: 'any', capabilities: ['view_inventory_reports', 'view_inventory_stock', 'view_reports'], description: 'Read stock report' },
+  'GET /api/reports/stock/:product_id/history': { kind: 'any', capabilities: ['view_inventory_reports', 'view_inventory_stock', 'view_reports'], description: 'Read per-product stock history' },
   'GET /api/inventory/reservations': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports'], description: 'Read stock reservation events' },
   'POST /api/inventory/receive': { kind: 'any', capabilities: ['receive_stock', 'receive_inventory'], description: 'Receive imported stock' },
   'GET /api/inventory/batches': { kind: 'any', capabilities: ['view_inventory_stock', 'view_inventory_reports', 'view_sales_orders'], description: 'List product batches' },

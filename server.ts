@@ -1902,6 +1902,39 @@ export function createApp() {
     }
   });
 
+  app.get('/api/reports/stock/:product_id/history', (req, res) => {
+    try {
+      const user = getAuthenticatedUser(req);
+      const canViewCost = Boolean(user && hasEffectiveCapability(user, 'view_cost_margin'));
+      const history = db.getProductStockHistory(req.params.product_id, {
+        warehouse_id: (req.query.warehouse_id || req.query.location) as string,
+        movement_reason: req.query.movement_reason as string,
+        date_from: req.query.date_from as string,
+        date_to: req.query.date_to as string,
+        search: req.query.search as string,
+        sort_order: req.query.sort_order === 'asc' ? 'asc' : 'desc',
+        page: req.query.page ? Number(req.query.page) : undefined,
+        page_size: req.query.page_size ? Number(req.query.page_size) : undefined,
+      });
+
+      if (!canViewCost) {
+        history.product = {
+          ...history.product,
+          avg_cost: null,
+        };
+        history.movements = history.movements.map(m => ({
+          ...m,
+          unit_cost: null,
+          total_cost: null,
+        }));
+      }
+
+      res.json(history);
+    } catch (err: any) {
+      res.status(404).json({ error: err.message });
+    }
+  });
+
   // Section 32.4/41 reservation ledger \u2014 RESERVE/RELEASE events are separate
   // from the physical stock-movement ledger.
   app.get('/api/inventory/reservations', (req, res) => {

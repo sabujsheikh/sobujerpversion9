@@ -1534,6 +1534,7 @@ const ProductDetailsModal: React.FC<{
   onClose: () => void;
   onEdit: () => void;
 }> = ({ product, batches, movements, canEdit, onClose, onEdit }) => {
+  const { setActivePath } = useApp();
   const [tab, setTab] = useState<'overview' | 'sales' | 'batches' | 'history'>('overview');
 
   // Real stock-in events (receiving / opening balance / restock). Sales,
@@ -1965,6 +1966,22 @@ const ProductDetailsModal: React.FC<{
       {/* STOCK HISTORY */}
       {tab === 'history' && (
         <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Showing up to 50 recent movements. Open the full ledger for running balance, dates, reference numbers &amp; parties.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                setActivePath(`/inventory/stock-history?product_id=${encodeURIComponent(product.id)}`);
+              }}
+              className="erp-btn-secondary inline-flex items-center gap-1.5 shrink-0"
+            >
+              <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Open Full Stock History
+            </button>
+          </div>
           {movements.length === 0 ? (
             <div className="text-[12px] text-[var(--text-muted)]">No stock movements recorded for this product.</div>
           ) : (

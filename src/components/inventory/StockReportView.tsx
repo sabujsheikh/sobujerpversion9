@@ -24,10 +24,11 @@ import {
   AlertCircle,
   CheckCircle,
   SlidersHorizontal,
+  History,
 } from 'lucide-react';
 
 export const StockReportView: React.FC = () => {
-  const { products: cachedProducts } = useApp();
+  const { products: cachedProducts, setActivePath } = useApp();
   const { sessionToken, currentUser, can } = useAuth();
   const canViewCost = can('view_cost_margin');
 
@@ -167,6 +168,14 @@ export const StockReportView: React.FC = () => {
     setCurrentPage(1);
   };
 
+  const handleOpenHistory = (productId: string) => {
+    let path = `/inventory/stock-history?product_id=${encodeURIComponent(productId)}`;
+    if (locationFilter !== 'all') {
+      path += `&warehouse_id=${encodeURIComponent(locationFilter)}`;
+    }
+    setActivePath(path);
+  };
+
   const handleExportCsv = () => {
     if (!reportData || !reportData.products.length) return;
     const headers = [
@@ -239,6 +248,15 @@ export const StockReportView: React.FC = () => {
         title="Stock Report"
         actions={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActivePath('/inventory/stock-history')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shadow-xs"
+              title="Open Product Stock History ledger"
+            >
+              <History className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Stock History
+            </button>
             <button
               onClick={handleExportCsv}
               disabled={loading || products.length === 0}
@@ -583,12 +601,15 @@ export const StockReportView: React.FC = () => {
                 >
                   Adjusted
                 </th>
+                <th className="py-3 px-3 text-center whitespace-nowrap">
+                  History
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)]">
               {loading ? (
                 <tr>
-                  <td colSpan={canViewCost ? 14 : 12} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canViewCost ? 15 : 13} className="py-12 text-center text-[var(--text-muted)]">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <RefreshCw className="w-6 h-6 animate-spin text-[var(--accent)]" />
                       <span>Loading stock report...</span>
@@ -597,7 +618,7 @@ export const StockReportView: React.FC = () => {
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan={canViewCost ? 14 : 12} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canViewCost ? 15 : 13} className="py-12 text-center text-[var(--text-muted)]">
                     No products matching your search and filter criteria.
                   </td>
                 </tr>
@@ -632,9 +653,19 @@ export const StockReportView: React.FC = () => {
 
                       {/* Product */}
                       <td className="py-2.5 px-3">
-                        <div className="font-semibold text-[var(--text)] leading-snug">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof window !== 'undefined' && window.getSelection()?.toString().trim()) {
+                              return;
+                            }
+                            handleOpenHistory(item.id);
+                          }}
+                          className="font-semibold text-[var(--text)] hover:text-[var(--accent)] hover:underline leading-snug text-left cursor-pointer select-text transition-colors"
+                          title={`Open stock history for ${item.display_name}`}
+                        >
                           {item.display_name}
-                        </div>
+                        </button>
                         <div className="text-[10px] text-[var(--text-muted)]">
                           {item.name !== item.display_name ? item.name : ''}
                         </div>
@@ -773,6 +804,19 @@ export const StockReportView: React.FC = () => {
                       {/* Total Adjusted */}
                       <td className="py-2.5 px-3 text-right font-mono text-[var(--text-secondary)] whitespace-nowrap">
                         {item.total_adjusted > 0 ? `${item.total_adjusted}` : '-'}
+                      </td>
+
+                      {/* Stock History Action */}
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenHistory(item.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                          title={`View full stock history for ${item.display_name}`}
+                        >
+                          <History className="w-3 h-3" />
+                          History
+                        </button>
                       </td>
                     </tr>
                   );
