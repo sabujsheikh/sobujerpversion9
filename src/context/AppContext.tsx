@@ -320,6 +320,10 @@ export interface AppContextType {
           new_selling_price?: number;
           new_wholesale_price?: number;
           wholesale_type?: 'same_as_retail' | 'separate';
+          avg_cost?: number;
+          purchase_cost?: number;
+          landing_cost?: number;
+          vat_tax?: number;
           reason: string;
           is_manual?: boolean;
         },
@@ -3164,6 +3168,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           new_selling_price?: number;
           new_wholesale_price?: number;
           wholesale_type?: 'same_as_retail' | 'separate';
+          avg_cost?: number;
+          purchase_cost?: number;
+          landing_cost?: number;
+          vat_tax?: number;
           reason: string;
           is_manual?: boolean;
         },

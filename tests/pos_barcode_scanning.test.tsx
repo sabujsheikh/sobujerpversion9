@@ -123,6 +123,29 @@ const mockProducts: Product[] = [
     low_stock_threshold: 1,
     created_at: '2026-01-01T00:00:00.000Z',
   },
+  {
+    id: 'prod_no_barcode',
+    sku: 'DEC001',
+    brand: 'Mirage',
+    name: 'Oud Decant 10ML',
+    perfume_name: 'Oud Decant 10ML',
+    concentration: 'Extrait',
+    size_variant: '10ML',
+    category_id: 'cat_amber',
+    category_name: 'Amber',
+    gender: 'Unisex',
+    display_name: 'Mirage Oud Decant 10ML',
+    barcode: '',
+    selling_price: 850,
+    avg_cost: 400,
+    is_bundle: false,
+    active: true,
+    stock_on_hand: 12,
+    stock_reserved: 0,
+    stock_available: 12,
+    low_stock_threshold: 2,
+    created_at: '2026-01-01T00:00:00.000Z',
+  },
 ];
 
 vi.mock('../src/context/AuthContext', () => ({
@@ -330,7 +353,7 @@ describe('WalkInPOS Barcode Scanning Acceptance Suite', () => {
     expect(container.textContent).toContain('6 items in order');
     expect(container.textContent).toContain('৳20,500');
 
-    // Change quantity via + button, then scan again without re-focusing anything
+    // Change quantity via + button -> unit 2 requires barcode scan; first scan verifies 2/2 without inflating qty, second scan adds 3rd unit
     const incBtn = container.querySelector(
       'button[aria-label="Increase quantity for Khadlaj Karus Gold Absolu EDP 100ML"]'
     ) as HTMLButtonElement;
@@ -339,6 +362,11 @@ describe('WalkInPOS Barcode Scanning Acceptance Suite', () => {
       incBtn.click();
     });
     expect(container.textContent).toContain('7 items in order');
+    expect(container.querySelector('[data-testid="pos-line-unverified-prod_1"]')?.textContent).toContain('1/2');
+
+    await simulateHidScan('8800112233445', { gapMs: 12 });
+    expect(container.textContent).toContain('7 items in order');
+    expect(container.querySelector('[data-testid="pos-line-verified-prod_1"]')?.textContent).toContain('2/2');
 
     await simulateHidScan('8800112233445', { gapMs: 12 });
     expect(container.textContent).toContain('8 items in order');
@@ -357,13 +385,23 @@ describe('WalkInPOS Barcode Scanning Acceptance Suite', () => {
     expect(container.textContent).toContain('Afnan 9PM Elixir Extrait 100ML');
     expect(container.textContent).toContain('1 item in order');
 
-    // Complete sale -> even before closing print modal, scanning the next item works smoothly
+    // Complete sale -> opens double-verify confirmation modal before finalizing; after confirming, scanning next item works smoothly
     const completeBtn = Array.from(container.querySelectorAll('button')).find(b =>
       b.textContent?.includes('Complete sale (')
     ) as HTMLButtonElement;
     expect(completeBtn).toBeTruthy();
     await act(async () => {
       completeBtn.click();
+    });
+    expect(mockCreateOrder).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Double-Verify Sale Before Completion');
+
+    const confirmCompleteBtn = Array.from(document.body.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Confirm & Complete Sale')
+    ) as HTMLButtonElement;
+    expect(confirmCompleteBtn).toBeTruthy();
+    await act(async () => {
+      confirmCompleteBtn.click();
     });
     expect(mockCreateOrder).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain('Sale Completed Successfully');
@@ -606,4 +644,259 @@ describe('WalkInPOS Barcode Scanning Acceptance Suite', () => {
     });
     expect(container.querySelector('div[role="dialog"]')).toBeNull();
   });
+
+  it('9. Search/manual adds require mandatory barcode verification (zero bypass) and unlock only after scanning via HID or phone camera', async () => {
+    vi.useFakeTimers();
+
+    act(() => {
+      root.render(<WalkInPOS />);
+    });
+
+    const searchInput = container.querySelector(
+      'input[placeholder="Search product name, brand or SKU"]'
+    ) as HTMLInputElement;
+    expect(searchInput).toBeTruthy();
+
+    // Add Khadlaj via search dropdown click (NOT scanned)
+    await act(async () => {
+      searchInput.focus();
+      setInputValue(searchInput, 'KDL006');
+    });
+    const sugItem = Array.from(container.querySelectorAll('.sug div')).find(d =>
+      d.textContent?.includes('Khadlaj Karus Gold Absolu EDP 100ML')
+    ) as HTMLElement;
+    expect(sugItem).toBeTruthy();
+    await act(async () => {
+      sugItem.click();
+    });
+
+    // Compact icon indicator shown without bulky warning banners or duplicate camera buttons
+    expect(container.querySelector('[data-testid="pos-barcode-verification-banner"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pos-rail-barcode-warning"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pos-line-unverified-prod_1"]')?.textContent).toContain('0/1');
+    expect(container.textContent).not.toContain('Barcode verification mandatory');
+    expect(container.textContent).not.toContain('Skip barcode');
+    expect(container.textContent).not.toContain('Disable scanner');
+    expect(container.textContent).not.toContain('Mark verified');
+
+    const getCompleteBtn = () =>
+      Array.from(container.querySelectorAll('button')).find(b =>
+        b.textContent?.includes('Complete sale (')
+      ) as HTMLButtonElement;
+    expect(getCompleteBtn().disabled).toBe(true);
+
+    // Invoice Preview Confirm button must also remain disabled while unverified
+    const invoicePreviewBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.trim() === 'Invoice Preview'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      invoicePreviewBtn.click();
+    });
+    const invoiceConfirmBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Confirm & Place Order')
+    ) as HTMLButtonElement;
+    expect(invoiceConfirmBtn.disabled).toBe(true);
+    const closePreviewBtn = Array.from(container.querySelectorAll('button'))
+      .filter(b => b.textContent?.trim() === '×')
+      .pop() as HTMLButtonElement;
+    expect(closePreviewBtn).toBeTruthy();
+    await act(async () => {
+      closePreviewBtn.click();
+    });
+    expect(container.textContent).toContain('1 item in order');
+
+    // Scan once via HID -> verifies existing 0/1 -> 1/1 without increasing quantity
+    await simulateHidScan('8800112233445', { gapMs: 10 });
+    expect(container.textContent).toContain('1 item in order');
+    expect(container.querySelector('[data-testid="pos-line-verified-prod_1"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="pos-line-unverified-prod_1"]')).toBeNull();
+    expect(getCompleteBtn().disabled).toBe(false);
+
+    // Increase quantity with + button -> becomes 2 units, only 1/2 verified -> Complete sale disabled again
+    const incBtn = container.querySelector(
+      'button[aria-label="Increase quantity for Khadlaj Karus Gold Absolu EDP 100ML"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      incBtn.click();
+    });
+    expect(container.textContent).toContain('2 items in order');
+    expect(container.querySelector('[data-testid="pos-line-unverified-prod_1"]')?.textContent).toContain('1/2');
+    expect(getCompleteBtn().disabled).toBe(true);
+
+    // Verify the 2nd unit using top toolbar phone camera scanner
+    const fakeTrack = {
+      stop: vi.fn(),
+      getCapabilities: () => ({}),
+    } as unknown as MediaStreamTrack;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [fakeTrack],
+          getVideoTracks: () => [fakeTrack],
+        }),
+      },
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    class SingleShotDetector {
+      static async getSupportedFormats() {
+        return ['ean_13'];
+      }
+      private done = false;
+      async detect() {
+        if (this.done) return [];
+        this.done = true;
+        return [{ rawValue: '8800112233445' }];
+      }
+    }
+    (window as any).BarcodeDetector = SingleShotDetector;
+
+    const camButtons = Array.from(container.querySelectorAll('button')).filter(b =>
+      b.textContent?.includes('Scan with Camera')
+    ) as HTMLButtonElement[];
+    // Only the single toolbar camera button should exist (no duplicate banner button)
+    expect(camButtons.length).toBe(1);
+
+    await act(async () => {
+      camButtons[0].click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const videoEl = container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(videoEl, 'readyState', { configurable: true, get: () => 4 });
+    Object.defineProperty(videoEl, 'videoWidth', { configurable: true, get: () => 640 });
+    Object.defineProperty(videoEl, 'videoHeight', { configurable: true, get: () => 480 });
+
+    await act(async () => {
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const closeCamBtn = container.querySelector(
+      'button[aria-label="Close camera scanner"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      closeCamBtn.click();
+    });
+
+    expect(container.textContent).toContain('2 items in order');
+    expect(container.querySelector('[data-testid="pos-line-verified-prod_1"]')?.textContent).toContain('2/2');
+    expect(getCompleteBtn().disabled).toBe(false);
+  });
+
+  it('10. Double-verify confirmation modal intercepts Complete sale, allows Cancel without creating order, and finalizes only on Confirm & Complete Sale', async () => {
+    vi.useFakeTimers();
+    mockCreateOrder.mockResolvedValue({
+      id: 'ord_pos_confirm',
+      invoice_number: 'INV-9100',
+      customer_name: 'Walk-in Customer',
+      total: 2750,
+      items: [],
+      payments: [],
+    });
+
+    act(() => {
+      root.render(<WalkInPOS />);
+    });
+
+    await simulateHidScan('8800112233445', { gapMs: 10 });
+    expect(container.querySelector('[data-testid="pos-line-verified-prod_1"]')).toBeTruthy();
+
+    const completeBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Complete sale (')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      completeBtn.click();
+    });
+
+    const modal = document.body.querySelector('[data-testid="pos-double-verify-modal"]') as HTMLElement;
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).toContain('Khadlaj Karus Gold Absolu EDP 100ML');
+    expect(modal.textContent).toContain('৳2,750');
+    expect(mockCreateOrder).not.toHaveBeenCalled();
+
+    // Cancel aborts safely without submitting
+    const cancelBtn = Array.from(modal.querySelectorAll('button')).find(b =>
+      b.textContent?.trim() === 'Cancel'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cancelBtn.click();
+    });
+    expect(document.body.querySelector('[data-testid="pos-double-verify-modal"]')).toBeNull();
+    expect(mockCreateOrder).not.toHaveBeenCalled();
+
+    // Click Complete sale again -> Confirm & Complete Sale finalizes order
+    await act(async () => {
+      completeBtn.click();
+    });
+    const confirmBtn = Array.from(
+      document.body.querySelector('[data-testid="pos-double-verify-modal"]')!.querySelectorAll('button')
+    ).find(b => b.textContent?.includes('Confirm & Complete Sale')) as HTMLButtonElement;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(mockCreateOrder).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('Sale Completed Successfully');
+  });
+
+  it('11. Products without a barcode can be added via search and completed without barcode scanning', async () => {
+    mockCreateOrder.mockResolvedValue({
+      id: 'ord_pos_n bc',
+      invoice_number: 'INV-9101',
+      customer_name: 'Walk-in Customer',
+      total: 850,
+      items: [],
+      payments: [],
+    });
+
+    act(() => {
+      root.render(<WalkInPOS />);
+    });
+
+    const searchInput = container.querySelector(
+      'input[placeholder="Search product name, brand or SKU"]'
+    ) as HTMLInputElement;
+    await act(async () => {
+      searchInput.focus();
+      setInputValue(searchInput, 'DEC001');
+    });
+    const sugItem = Array.from(container.querySelectorAll('.sug div')).find(d =>
+      d.textContent?.includes('Mirage Oud Decant 10ML')
+    ) as HTMLElement;
+    expect(sugItem).toBeTruthy();
+    await act(async () => {
+      sugItem.click();
+    });
+
+    expect(container.textContent).toContain('Mirage Oud Decant 10ML');
+    expect(container.querySelector('[data-testid="pos-line-unverified-prod_no_barcode"]')).toBeNull();
+
+    const completeBtn = Array.from(container.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Complete sale (')
+    ) as HTMLButtonElement;
+    expect(completeBtn.disabled).toBe(false);
+
+    await act(async () => {
+      completeBtn.click();
+    });
+
+    const modal = document.body.querySelector('[data-testid="pos-double-verify-modal"]') as HTMLElement;
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).toContain('No barcode');
+
+    const confirmBtn = Array.from(modal.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Confirm & Complete Sale')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(mockCreateOrder).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('Sale Completed Successfully');
+  });
 });
+

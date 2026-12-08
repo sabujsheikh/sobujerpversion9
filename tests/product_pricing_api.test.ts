@@ -108,18 +108,37 @@ describe('Product & Pricing Backend API, Cost Integrity & Authorization', () => 
     await closeServer();
   });
 
-  it('3 & 9. Product creation rejects manual avg_cost, validates duplicate SKU/barcode, and missing-cost products are flagged Cost Pending without fallback 2200', async () => {
-    // Reject manual avg_cost on POST /api/products
-    const badCostCreate = await apiReq(baseUrl, ownerSession.token, 'POST', '/api/products', {
+  it('3 & 9. Authorized Owner/Manager can set purchase/landing/VAT/landed cost on create & edit, unauthorized roles are blocked, duplicate SKU/barcode returns 409, and missing-cost products stay Cost Pending', async () => {
+    // Unauthorized role (inventory lacks view_cost_margin) cannot set cost fields on POST /api/products
+    const blockedCostCreate = await apiReq(baseUrl, inventorySession.token, 'POST', '/api/products', {
       brand: 'TestBrand',
       name: 'Blocked Cost Perfume',
-      sku: 'TST_BADCOST',
+      sku: `TST_BLK_${Date.now()}`,
       selling_price: 3000,
       avg_cost: 1500,
     });
-    expect(badCostCreate.status).toBe(400);
+    expect(blockedCostCreate.status).toBe(403);
 
-    // Create valid zero-cost product
+    // Owner creates product with full cost breakdown (purchase + landing + vat_tax auto-sums landed cost)
+    const costSku = `TST_COST_${Date.now()}`;
+    const costCreated = await apiReq(baseUrl, ownerSession.token, 'POST', '/api/products', {
+      brand: 'Parfums de Marly',
+      name: 'Layton',
+      sku: costSku,
+      selling_price: 22000,
+      wholesale_type: 'separate',
+      wholesale_price: 19500,
+      purchase_cost: 14000,
+      landing_cost: 1200,
+      vat_tax: 800,
+    });
+    expect(costCreated.status).toBe(200);
+    expect(costCreated.json.purchase_cost).toBe(14000);
+    expect(costCreated.json.landing_cost).toBe(1200);
+    expect(costCreated.json.vat_tax).toBe(800);
+    expect(costCreated.json.avg_cost).toBe(16000);
+
+    // Create valid zero-cost product when cost fields are omitted
     const sku = `TST_${Date.now()}`;
     const barcode = `8800${Date.now().toString().slice(-8)}`;
     const created = await apiReq(baseUrl, managerSession.token, 'POST', '/api/products', {
@@ -155,11 +174,15 @@ describe('Product & Pricing Backend API, Cost Integrity & Authorization', () => 
     });
     expect(dupBarcode.status).toBe(409);
 
-    // Reject manual avg_cost update on PUT /api/products/:id
-    const badCostPut = await apiReq(baseUrl, ownerSession.token, 'PUT', `/api/products/${created.json.id}`, {
-      avg_cost: 1999,
+    // Authorized Owner updates cost breakdown on PUT /api/products/:id and syncs inventory avg_cost
+    const updatedCostPut = await apiReq(baseUrl, ownerSession.token, 'PUT', `/api/products/${costCreated.json.id}`, {
+      purchase_cost: 14500,
+      landing_cost: 1000,
+      vat_tax: 500,
     });
-    expect(badCostPut.status).toBe(400);
+    expect(updatedCostPut.status).toBe(200);
+    expect(updatedCostPut.json.avg_cost).toBe(16000);
+    expect(updatedCostPut.json.purchase_cost).toBe(14500);
 
     // Add fresh in-stock competitor price for zero-cost product -> suggestion must have cost_missing: true and no 2200 fallback
     const compRes = await apiReq(baseUrl, managerSession.token, 'POST', '/api/pricing/competitors', {

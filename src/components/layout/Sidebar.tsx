@@ -53,7 +53,6 @@ export const Sidebar: React.FC = () => {
     activePath,
     setActivePath,
     orders,
-    products,
     sidebarOpen,
     setSidebarOpen,
     isPosWorkspaceMode = false,
@@ -90,7 +89,6 @@ export const Sidebar: React.FC = () => {
   const pendingOrdersCount = orders.filter(o => o.status === 'confirmed').length;
   const preOrdersCount = orders.filter(o => o.order_timing === 'pre_order' && o.status !== 'cancelled').length;
   const scheduledOrdersCount = orders.filter(o => o.order_timing === 'scheduled' && o.status !== 'cancelled').length;
-  const lowStockCount = products.filter(p => (p.stock_available || 0) <= (p.low_stock_threshold || 3)).length;
 
   const dhakaToday = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Dhaka',
@@ -157,9 +155,6 @@ export const Sidebar: React.FC = () => {
   const getBadgeValue = (item: NavItem): number | null => {
     if (item.id === 'orders' || item.badgeKey === 'pending_packing') {
       return pendingOrdersCount > 0 ? pendingOrdersCount : null;
-    }
-    if (item.id === 'inventory') {
-      return lowStockCount > 0 ? lowStockCount : null;
     }
     return null;
   };

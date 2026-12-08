@@ -140,7 +140,10 @@ export interface Product {
   // Absent/empty means the product has no assigned location in that warehouse.
   location_shop?: string; // Shop Floor
   location_main?: string; // Main / Back-store
-  avg_cost: number; // in BDT (weighted average landed cost)
+  purchase_cost?: number; // in BDT (buying / supplier unit cost)
+  landing_cost?: number; // in BDT (international shipping / landing cost per unit)
+  vat_tax?: number; // in BDT (VAT / customs tax / duty per unit)
+  avg_cost: number; // in BDT (total / weighted average landed cost)
   // Gross weight of one complete unit INCLUDING bottle + box/package, in grams.
   // Metadata only \u2014 no weight-based shipping/calculation logic. Optional.
   // Absent (or 0) on existing products means "not set" and stays valid.

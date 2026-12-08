@@ -6612,7 +6612,7 @@ export class MirageDB {
     product_id: string;
     warehouse_id: string;
     qty_received: number;
-    landed_cost_per_unit: number;
+    landed_cost_per_unit?: number;
     supplier_name?: string;
     actor_id: string;
     actor_name: string;
@@ -6621,7 +6621,11 @@ export class MirageDB {
     if (!Number.isFinite(params.qty_received) || params.qty_received <= 0) {
       throw new Error('Quantity received must be a positive number');
     }
-    if (!Number.isFinite(params.landed_cost_per_unit) || params.landed_cost_per_unit < 0) {
+    const hasExplicitCost =
+      params.landed_cost_per_unit !== undefined &&
+      params.landed_cost_per_unit !== null &&
+      Number.isFinite(params.landed_cost_per_unit);
+    if (hasExplicitCost && Number(params.landed_cost_per_unit) < 0) {
       throw new Error('Landed cost per unit must be a non-negative number');
     }
     const prod = this.products.get(params.product_id);
@@ -6632,26 +6636,33 @@ export class MirageDB {
 
     const invK = this.invKey(params.product_id, params.warehouse_id);
     let inv = this.inventory.get(invK);
+    const fallbackCost = inv?.avg_cost ?? prod.avg_cost ?? 0;
+    const effectiveCost = hasExplicitCost ? Number(params.landed_cost_per_unit) : fallbackCost;
+
     if (!inv) {
       inv = {
         product_id: params.product_id,
         warehouse_id: params.warehouse_id,
         on_hand: 0,
         reserved: 0,
-        avg_cost: prod.avg_cost || params.landed_cost_per_unit,
+        avg_cost: effectiveCost,
       };
       this.inventory.set(invK, inv);
     }
 
-    // Weighted average calculation: (old_qty * old_avg + new_qty * new_cost) / (old_qty + new_qty)
+    // Weighted average calculation only when an explicit landed cost is provided; otherwise preserve existing avg_cost
     const oldQty = inv.on_hand;
-    const oldAvg = inv.avg_cost || params.landed_cost_per_unit;
+    const oldAvg = inv.avg_cost || fallbackCost;
     const newOnHand = oldQty + params.qty_received;
-    const newAvgCost = Math.round(((oldQty * oldAvg + params.qty_received * params.landed_cost_per_unit) / newOnHand) * 100) / 100;
+    const newAvgCost = hasExplicitCost
+      ? Math.round(((oldQty * oldAvg + params.qty_received * effectiveCost) / newOnHand) * 100) / 100
+      : (oldAvg || prod.avg_cost || 0);
 
     inv.on_hand = newOnHand;
     inv.avg_cost = newAvgCost;
-    prod.avg_cost = newAvgCost;
+    if (hasExplicitCost) {
+      prod.avg_cost = newAvgCost;
+    }
 
     // Log Stock Movement
     const movId = `MOV-${Date.now()}-${this.nextMovementId++}`;
@@ -6664,8 +6675,8 @@ export class MirageDB {
       warehouse_name: wh.name,
       quantity_delta: params.qty_received,
       movement_reason: 'PURCHASE',
-      unit_cost: params.landed_cost_per_unit,
-      total_cost: params.qty_received * params.landed_cost_per_unit,
+      unit_cost: effectiveCost,
+      total_cost: params.qty_received * effectiveCost,
       reference_id: movId,
       created_by: params.actor_id,
       created_by_name: params.actor_name,
@@ -6673,24 +6684,26 @@ export class MirageDB {
       notes: params.notes || `Stock received from ${params.supplier_name || 'Dubai Supplier'}`,
     });
 
-    // Journal Entry: Dr Inventory, Cr Supplier Payable
-    const totalCost = params.qty_received * params.landed_cost_per_unit;
-    this.postJournal(
-      new Date().toISOString().slice(0, 10),
-      'purchase',
-      movId,
-      `Stock Received: ${params.qty_received}x ${prod.display_name} @ \u09F3${params.landed_cost_per_unit}`,
-      [
-        { account_id: 'acc_inventory', debit: totalCost, credit: 0 },
-        { account_id: 'acc_supp_pay', debit: 0, credit: totalCost },
-      ],
-      params.actor_name,
-      undefined,
-      'general_journal',
-      'stock_movement',
-      movId,
-      'purchase'
-    );
+    // Journal Entry: Dr Inventory, Cr Supplier Payable (only when unit cost is positive)
+    const totalCost = params.qty_received * effectiveCost;
+    if (totalCost > 0) {
+      this.postJournal(
+        new Date().toISOString().slice(0, 10),
+        'purchase',
+        movId,
+        `Stock Received: ${params.qty_received}x ${prod.display_name} @ \u09F3${effectiveCost}`,
+        [
+          { account_id: 'acc_inventory', debit: totalCost, credit: 0 },
+          { account_id: 'acc_supp_pay', debit: 0, credit: totalCost },
+        ],
+        params.actor_name,
+        undefined,
+        'general_journal',
+        'stock_movement',
+        movId,
+        'purchase'
+      );
+    }
 
     this.logAudit(
       params.actor_id,
@@ -6698,7 +6711,9 @@ export class MirageDB {
       'stock_received',
       'product',
       prod.id,
-      `Received ${params.qty_received} units at ৳${params.landed_cost_per_unit}/unit in ${wh.name}. New Avg Cost: ৳${newAvgCost}`
+      hasExplicitCost
+        ? `Received ${params.qty_received} units at ৳${effectiveCost}/unit in ${wh.name}. New Avg Cost: ৳${newAvgCost}`
+        : `Received ${params.qty_received} units in ${wh.name}`
     );
 
     // Notify if any active Pre-Orders are awaiting this arrived stock (User Rule: Pre-order stock arrival)
@@ -6735,7 +6750,7 @@ export class MirageDB {
     qty_damaged?: number; // units damaged on arrival \u2014 NOT sellable
     damage_severity?: DamageSeverity;
     damage_notes?: string;
-    landed_cost_per_unit: number;
+    landed_cost_per_unit?: number;
     selling_price?: number;
     supplier_name?: string;
     batch_code?: string;
@@ -6814,7 +6829,7 @@ export class MirageDB {
       expiry_date,
       quantity_received: qty_received,
       quantity_remaining: qty_received,
-      purchase_cost: landed_cost_per_unit,
+      purchase_cost: landed_cost_per_unit ?? result.new_avg_cost,
       selling_price: typeof selling_price === 'number' && selling_price > 0 ? selling_price : result.product.selling_price,
       authenticity_status: batch_code ? 'verified' : undefined,
       created_by: actor_id,
@@ -12587,6 +12602,10 @@ export class MirageDB {
     new_selling_price?: number;
     new_wholesale_price?: number;
     wholesale_type?: 'same_as_retail' | 'separate';
+    avg_cost?: number;
+    purchase_cost?: number;
+    landing_cost?: number;
+    vat_tax?: number;
     reason?: string;
     is_manual?: boolean;
     actor_id: string;
@@ -12609,6 +12628,7 @@ export class MirageDB {
 
     const previousSellingPrice = Number(prod.selling_price ?? 0);
     const previousWholesalePrice = prod.wholesale_price !== undefined ? Number(prod.wholesale_price) : null;
+    const previousAvgCost = Number(prod.avg_cost ?? 0);
     const previousWholesaleType: 'same_as_retail' | 'separate' =
       prod.wholesale_type === 'separate' ||
       (prod.wholesale_type !== 'same_as_retail' &&
@@ -12621,6 +12641,34 @@ export class MirageDB {
     let retailChanged = false;
     let wholesaleChanged = false;
     const changes: string[] = [];
+
+    if (params.purchase_cost !== undefined) {
+      const val = Number(params.purchase_cost);
+      if (!Number.isFinite(val) || val < 0) throw new Error('Purchase cost cannot be negative.');
+      prod.purchase_cost = val;
+    }
+    if (params.landing_cost !== undefined) {
+      const val = Number(params.landing_cost);
+      if (!Number.isFinite(val) || val < 0) throw new Error('Landing cost cannot be negative.');
+      prod.landing_cost = val;
+    }
+    if (params.vat_tax !== undefined) {
+      const val = Number(params.vat_tax);
+      if (!Number.isFinite(val) || val < 0) throw new Error('VAT/Tax cannot be negative.');
+      prod.vat_tax = val;
+    }
+    if (params.avg_cost !== undefined) {
+      const nextAvg = Number(params.avg_cost);
+      if (!Number.isFinite(nextAvg) || nextAvg < 0) throw new Error('Landed cost cannot be negative.');
+      if (nextAvg !== previousAvgCost) {
+        prod.avg_cost = nextAvg;
+        this.warehouses.forEach((wh) => {
+          const inv = this.inventory.get(`${prod.id}_${wh.id}`);
+          if (inv) inv.avg_cost = nextAvg;
+        });
+        changes.push(`landed cost \u09F3${previousAvgCost} -> \u09F3${nextAvg}`);
+      }
+    }
 
     if (params.new_selling_price !== undefined && params.new_selling_price !== null) {
       const nextRetail = Number(params.new_selling_price);
@@ -12668,7 +12716,7 @@ export class MirageDB {
       prod.price_updated_at = new Date().toISOString();
     }
 
-    const finalReason = reasonText || 'Applied suggested pricing rule';
+    const finalReason = reasonText || 'Applied manual pricing update';
     this.logAudit(
       params.actor_id,
       params.actor_name,
@@ -12687,11 +12735,13 @@ export class MirageDB {
         selling_price: previousSellingPrice,
         wholesale_price: previousWholesalePrice,
         wholesale_type: previousWholesaleType,
+        avg_cost: previousAvgCost,
       },
       {
         selling_price: prod.selling_price,
         wholesale_price: prod.wholesale_price ?? null,
         wholesale_type: prod.wholesale_type ?? nextWholesaleType,
+        avg_cost: prod.avg_cost,
       }
     );
 

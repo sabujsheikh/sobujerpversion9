@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { Printer, Receipt, CheckCircle2, Camera, Download, Image as ImageIcon, Check, AlertTriangle, Award } from 'lucide-react';
+import { Printer, Receipt, CheckCircle2, Camera, Download, Image as ImageIcon, Check, AlertTriangle, Award, ScanBarcode } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { Product, Order, WalkInDraft, WalkInDraftLineRemovalReason, DuplicateOrderMatch, MembershipSettings, MembershipTierKey } from '../../types';
@@ -41,6 +41,7 @@ interface SplitRow {
 interface CartLine {
   product: Product;
   quantity: number;
+  verifiedCount: number;
   priceType: 'retail' | 'wholesale' | 'custom';
   unitPrice: number;
   retailPrice: number;
@@ -72,6 +73,9 @@ const REMOVAL_REASONS: WalkInDraftLineRemovalReason[] = [
 ];
 
 const DEFAULT_HOLD_MINUTES = 45;
+
+const requiresBarcodeVerification = (prod?: Pick<Product, 'barcode'> | null): boolean =>
+  Boolean(prod?.barcode && prod.barcode.trim().length > 0);
 
 const formatCurrency = (n: number): string =>
   `\u09F3${Math.round(n).toLocaleString('en-US')}`;
@@ -189,7 +193,16 @@ export const WalkInPOS: React.FC = () => {
   const [cart, setCart] = useState<CartLine[]>(() => {
     try {
       const saved = sessionStorage.getItem('mirage_pos_cart');
-      return saved ? JSON.parse(saved) : [];
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map((it: any) => ({
+        ...it,
+        verifiedCount:
+          typeof it?.verifiedCount === 'number' && Number.isFinite(it.verifiedCount)
+            ? Math.max(0, Math.min(it.quantity || 0, Math.trunc(it.verifiedCount)))
+            : 0,
+      }));
     } catch {
       return [];
     }
@@ -264,6 +277,7 @@ export const WalkInPOS: React.FC = () => {
 
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [showInvoiceModal, setShowInvoiceModal] = useState<boolean>(false);
+  const [showCompleteConfirmModal, setShowCompleteConfirmModal] = useState<boolean>(false);
   const [showPrintChoiceModal, setShowPrintChoiceModal] = useState<boolean>(false);
   const [isCapturingInvoice, setIsCapturingInvoice] = useState<boolean>(false);
   const [invoiceCaptureToast, setInvoiceCaptureToast] = useState<string | null>(null);
@@ -493,12 +507,41 @@ export const WalkInPOS: React.FC = () => {
   );
 
   const addProductToCart = useCallback(
-    (prod: Product, scannedCode?: string): ScanLookupResult => {
+    (prod: Product, scannedCode?: string, opts?: { viaScan?: boolean }): ScanLookupResult => {
       setErrorMsg('');
+      const viaScan = Boolean(opts?.viaScan);
       const avail = productAvailableQty(prod);
       const currentCart = cartRef.current;
       const existing = currentCart.find(c => c.product.id === prod.id);
       const currentQty = existing ? existing.quantity : 0;
+      const currentVerified = existing ? (existing.verifiedCount ?? 0) : 0;
+
+      // If scanned physically/via camera while unverified units exist in cart, verify one unit first without inflating qty
+      if (viaScan && existing && currentVerified < currentQty) {
+        const nextVerified = Math.min(currentQty, currentVerified + 1);
+        updateCart(prev =>
+          prev.map(it =>
+            it.product.id === prod.id ? { ...it, verifiedCount: nextVerified } : it
+          )
+        );
+        setLastAddedProductId(prod.id);
+        setTimeout(() => {
+          const rowEl = cartItemRowRefs.current.get(prod.id);
+          if (rowEl) {
+            rowEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+          }
+        }, 50);
+        window.setTimeout(() => setLastAddedProductId(null), 3000);
+        const verifyMsg = `Verified ${prod.display_name} (${nextVerified}/${currentQty})`;
+        showToast(verifyMsg);
+        return {
+          ok: true,
+          code: scannedCode || prod.barcode || prod.sku,
+          product: prod,
+          productName: prod.display_name,
+          message: verifyMsg,
+        };
+      }
 
       if (avail - currentQty < 1) {
         const msg = `No available stock for ${prod.sku}`;
@@ -520,7 +563,13 @@ export const WalkInPOS: React.FC = () => {
       if (existing) {
         updateCart(prev =>
           prev.map(it =>
-            it.product.id === prod.id ? { ...it, quantity: it.quantity + 1 } : it
+            it.product.id === prod.id
+              ? {
+                  ...it,
+                  quantity: it.quantity + 1,
+                  verifiedCount: viaScan ? (it.verifiedCount ?? 0) + 1 : (it.verifiedCount ?? 0),
+                }
+              : it
           )
         );
       } else {
@@ -529,6 +578,7 @@ export const WalkInPOS: React.FC = () => {
           {
             product: prod,
             quantity: 1,
+            verifiedCount: viaScan ? 1 : 0,
             priceType: mode,
             unitPrice,
             retailPrice,
@@ -536,6 +586,10 @@ export const WalkInPOS: React.FC = () => {
             discount: 0,
           },
         ]);
+      }
+
+      if (!viaScan && requiresBarcodeVerification(prod)) {
+        showToast(`Scan barcode: ${prod.display_name}`);
       }
 
       setLastAddedProductId(prod.id);
@@ -609,7 +663,7 @@ export const WalkInPOS: React.FC = () => {
         setCompletedOrder(null);
       }
 
-      const res = addProductToCart(matched, code);
+      const res = addProductToCart(matched, code, { viaScan: true });
       playScanTone(res.ok ? 'success' : 'error');
       return res;
     },
@@ -634,7 +688,8 @@ export const WalkInPOS: React.FC = () => {
       isTesterModalOpen ||
       confirmWholesale ||
       removeLinePrompt ||
-      showInvoiceModal
+      showInvoiceModal ||
+      showCompleteConfirmModal
   );
 
   // Always-ready USB HID Keyboard-Wedge Barcode Scanner Listener
@@ -998,6 +1053,19 @@ export const WalkInPOS: React.FC = () => {
 
   const totalTesterCount = useMemo(() => getTotalTesterQty(selectedTesters), [selectedTesters]);
 
+  const unverifiedUnitsCount = useMemo(
+    () =>
+      cart.reduce(
+        (sum, it) =>
+          requiresBarcodeVerification(it.product)
+            ? sum + Math.max(0, it.quantity - (it.verifiedCount ?? 0))
+            : sum,
+        0
+      ),
+    [cart]
+  );
+  const hasUnverifiedCartItems = unverifiedUnitsCount > 0;
+
   const updateCartQty = (idx: number, delta: number) => {
     setErrorMsg('');
     const item = cartRef.current[idx];
@@ -1007,12 +1075,27 @@ export const WalkInPOS: React.FC = () => {
       updateCart(prev => prev.filter((_, i) => i !== idx));
       return;
     }
-    const avail = productAvailableQty(item.product);
-    if (avail - item.quantity < delta) {
-      showToast('No available stock');
-      return;
+    if (delta > 0) {
+      const avail = productAvailableQty(item.product);
+      if (avail - item.quantity < delta) {
+        showToast('No available stock');
+        return;
+      }
+      if (requiresBarcodeVerification(item.product)) {
+        showToast(`Scan barcode: ${item.product.display_name}`);
+      }
     }
-    updateCart(prev => prev.map((it, i) => (i === idx ? { ...it, quantity: nextQty } : it)));
+    updateCart(prev =>
+      prev.map((it, i) =>
+        i === idx
+          ? {
+              ...it,
+              quantity: nextQty,
+              verifiedCount: Math.min(it.verifiedCount ?? 0, nextQty),
+            }
+          : it
+      )
+    );
   };
 
   const setCartLineMode = (idx: number, mode: 'R' | 'W') => {
@@ -1070,6 +1153,7 @@ export const WalkInPOS: React.FC = () => {
     setSplitRows(initialSplitRows());
     setTransactionRef('');
     setPhoneTouched(false);
+    setShowCompleteConfirmModal(false);
     setErrorMsg('');
     try {
       sessionStorage.removeItem('mirage_pos_cart');
@@ -1194,6 +1278,7 @@ export const WalkInPOS: React.FC = () => {
           nextCart.push({
             product: prod,
             quantity: item.quantity,
+            verifiedCount: Math.min(item.quantity, item.scanned_count || 0),
             priceType: item.price_type,
             unitPrice: item.unit_price,
             retailPrice: prod.selling_price || item.unit_price,
@@ -1273,6 +1358,12 @@ export const WalkInPOS: React.FC = () => {
     setErrorMsg('');
     if (view === 'new') {
       if (cart.length === 0) return;
+      if (hasUnverifiedCartItems) {
+        setErrorMsg(
+          'Barcode verification is mandatory for every item. Scan all unverified units using the scanner or camera before completing the sale.'
+        );
+        return;
+      }
       const phoneErr = getBdPhoneValidationError(customerPhone, { required: false });
       if (phoneErr) {
         setPhoneTouched(true);
@@ -1292,6 +1383,30 @@ export const WalkInPOS: React.FC = () => {
         return;
       }
       if (!createOrder) return;
+      setShowCompleteConfirmModal(true);
+    } else if (view === 'counter' && counterDraft) {
+      if (!allCounterOk) return;
+      if (activeTotals.redeemValidationError) {
+        setErrorMsg(activeTotals.redeemValidationError);
+        return;
+      }
+      if (paymentMethod === 'split' && splitSum !== roundedTotalDue) {
+        setErrorMsg('Split amounts must add up to the total due.');
+        return;
+      }
+      if (!completeWalkInDraft) return;
+      setShowCompleteConfirmModal(true);
+    }
+  };
+
+  const executeConfirmedSale = async () => {
+    if (isSubmitting) return;
+    setErrorMsg('');
+    if (view === 'new') {
+      if (cart.length === 0 || hasUnverifiedCartItems || !createOrder) {
+        setShowCompleteConfirmModal(false);
+        return;
+      }
       setIsSubmitting(true);
       try {
         const normalizedPhone = customerPhone.trim() ? normalizeBdPhone(customerPhone) : '';
@@ -1326,26 +1441,22 @@ export const WalkInPOS: React.FC = () => {
               : undefined,
           payment_info: buildPaymentInfoPayload(roundedTotalDue),
         });
+        setShowCompleteConfirmModal(false);
         clearNewSaleSession();
         setCompletedOrder(order);
         setShowPrintChoiceModal(true);
         showToast(`Sale completed (${order.invoice_number}).`);
       } catch (err: any) {
+        setShowCompleteConfirmModal(false);
         setErrorMsg(err.message || 'Failed to complete sale.');
       } finally {
         setIsSubmitting(false);
       }
     } else if (view === 'counter' && counterDraft) {
-      if (!allCounterOk) return;
-      if (activeTotals.redeemValidationError) {
-        setErrorMsg(activeTotals.redeemValidationError);
+      if (!allCounterOk || !completeWalkInDraft) {
+        setShowCompleteConfirmModal(false);
         return;
       }
-      if (paymentMethod === 'split' && splitSum !== roundedTotalDue) {
-        setErrorMsg('Split amounts must add up to the total due.');
-        return;
-      }
-      if (!completeWalkInDraft) return;
       setIsSubmitting(true);
       try {
         const result = await completeWalkInDraft(counterDraft.id, {
@@ -1359,6 +1470,7 @@ export const WalkInPOS: React.FC = () => {
               ? activeTotals.pointsRedeemDisc
               : 0,
         });
+        setShowCompleteConfirmModal(false);
         setCounterDraftId(null);
         setCounterDiscountMode('fixed');
         setCounterDiscountValue(0);
@@ -1372,6 +1484,7 @@ export const WalkInPOS: React.FC = () => {
         setShowPrintChoiceModal(true);
         showToast(`Sale completed from ${counterDraft.id}. Reservation released, stock deducted.`);
       } catch (err: any) {
+        setShowCompleteConfirmModal(false);
         setErrorMsg(err.message || 'Failed to complete sale from draft.');
       } finally {
         setIsSubmitting(false);
@@ -1401,7 +1514,10 @@ export const WalkInPOS: React.FC = () => {
     isSubmitting ||
     Boolean(activeTotals.redeemValidationError) ||
     (view === 'new'
-      ? cart.length === 0 || isSplitMismatch || (duplicateMatches.length > 0 && !duplicateAcknowledged)
+      ? cart.length === 0 ||
+        hasUnverifiedCartItems ||
+        isSplitMismatch ||
+        (duplicateMatches.length > 0 && !duplicateAcknowledged)
       : view === 'counter'
       ? !allCounterOk || isSplitMismatch
       : true);
@@ -1748,7 +1864,7 @@ export const WalkInPOS: React.FC = () => {
           <span className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
             Payment method
           </span>
-          <div className="grid grid-cols-2 xs:grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {PAYMENT_OPTIONS.map(opt => {
               const active = paymentMethod === opt.value;
               return (
@@ -1759,7 +1875,7 @@ export const WalkInPOS: React.FC = () => {
                     setErrorMsg('');
                     setPaymentMethod(opt.value);
                   }}
-                  className={`h-[44px] px-1.5 border rounded-lg text-[14px] font-medium cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1 ${
+                  className={`h-[38px] sm:h-[44px] px-1.5 border rounded-lg text-[13px] sm:text-[14px] font-medium cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1 ${
                     active
                       ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
                       : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
@@ -1802,7 +1918,7 @@ export const WalkInPOS: React.FC = () => {
             <div>
               <div className="grid gap-2 mt-2">
                 {splitRows.map((row, idx) => (
-                  <div key={row.id} className="grid grid-cols-[1fr_1fr_40px] gap-2">
+                  <div key={row.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_36px] gap-1.5 sm:gap-2">
                     <select
                       aria-label={`Split method ${idx + 1}`}
                       value={row.method}
@@ -1812,7 +1928,7 @@ export const WalkInPOS: React.FC = () => {
                           prev.map((r, i) => (i === idx ? { ...r, method: val } : r))
                         );
                       }}
-                      className="h-[40px] w-full border border-[var(--border)] rounded-lg px-2.5 bg-[var(--surface)] text-[var(--text)] text-[14px] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
+                      className="min-w-0 h-[38px] sm:h-[40px] w-full border border-[var(--border)] rounded-lg px-2 bg-[var(--surface)] text-[var(--text)] text-[13px] sm:text-[14px] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
                     >
                       {SPLIT_METHOD_OPTIONS.map(m => (
                         <option key={m.value} value={m.value}>
@@ -1832,7 +1948,7 @@ export const WalkInPOS: React.FC = () => {
                           prev.map((r, i) => (i === idx ? { ...r, amount: cleaned } : r))
                         );
                       }}
-                      className="h-[40px] w-full border border-[var(--border)] rounded-lg px-3 py-0 bg-[var(--surface)] text-[var(--text)] text-[14px] tabular-nums placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
+                      className="min-w-0 h-[38px] sm:h-[40px] w-full border border-[var(--border)] rounded-lg px-2.5 py-0 bg-[var(--surface)] text-[var(--text)] text-[13px] sm:text-[14px] tabular-nums placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
                     />
                     <button
                       type="button"
@@ -1841,7 +1957,7 @@ export const WalkInPOS: React.FC = () => {
                       onClick={() =>
                         setSplitRows(prev => prev.filter((_, i) => i !== idx))
                       }
-                      className="w-[40px] h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] disabled:bg-[var(--surface-sunken)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed"
+                      className="w-[36px] h-[38px] sm:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] disabled:bg-[var(--surface-sunken)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed shrink-0"
                     >
                       ×
                     </button>
@@ -1886,7 +2002,7 @@ export const WalkInPOS: React.FC = () => {
         </div>
 
         <div>
-          <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
               Overall discount
             </span>
@@ -1897,7 +2013,7 @@ export const WalkInPOS: React.FC = () => {
                   aria-label="Fixed overall discount"
                   aria-pressed={railDiscountMode === 'fixed'}
                   onClick={() => switchRailDiscountMode('fixed')}
-                  className={`w-[36px] h-[36px] border border-[var(--border)] rounded-l-lg text-[13px] font-medium cursor-pointer transition-colors ${
+                  className={`w-[34px] sm:w-[36px] h-[36px] border border-[var(--border)] rounded-l-lg text-[13px] font-medium cursor-pointer transition-colors ${
                     railDiscountMode === 'fixed'
                       ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
                       : 'bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-hover)]'
@@ -1910,7 +2026,7 @@ export const WalkInPOS: React.FC = () => {
                   aria-label="Percentage overall discount"
                   aria-pressed={railDiscountMode === 'percent'}
                   onClick={() => switchRailDiscountMode('percent')}
-                  className={`w-[36px] h-[36px] border border-l-0 border-[var(--border)] rounded-r-lg text-[13px] font-medium cursor-pointer transition-colors ${
+                  className={`w-[34px] sm:w-[36px] h-[36px] border border-l-0 border-[var(--border)] rounded-r-lg text-[13px] font-medium cursor-pointer transition-colors ${
                     railDiscountMode === 'percent'
                       ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
                       : 'bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-hover)]'
@@ -1926,7 +2042,7 @@ export const WalkInPOS: React.FC = () => {
                 placeholder="0"
                 value={railDiscountValue === 0 ? '0' : String(railDiscountValue)}
                 onChange={e => updateRailDiscountValue(e.target.value)}
-                className="w-[88px] h-[36px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums text-[14px] bg-[var(--surface)] text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
+                className="w-[76px] sm:w-[88px] h-[36px] border border-[var(--border)] rounded-lg px-2 py-0 text-right tabular-nums text-[14px] bg-[var(--surface)] text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
               />
             </div>
           </div>
@@ -2032,16 +2148,16 @@ export const WalkInPOS: React.FC = () => {
       data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
       className={`${
         isPosWorkspaceMode ? 'w-full max-w-none' : 'max-w-[1280px] mx-auto'
-      } px-3 pt-3 pb-[calc(10.5rem+env(safe-area-inset-bottom))] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]`}
+      } overflow-x-hidden px-2.5 sm:px-3 pt-2.5 sm:pt-3 pb-[calc(9.5rem+env(safe-area-inset-bottom))] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]`}
       style={{ fontFamily: 'var(--font-sans)' }}
     >
       {/* Top Bar (.bar) */}
-      <div className="flex items-center gap-[10px] flex-wrap mb-3">
-        <h1 className="text-[18px] font-semibold m-0 text-[var(--text)]">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap mb-2.5 sm:mb-3">
+        <h1 className="text-[16px] sm:text-[18px] font-semibold m-0 text-[var(--text)]">
           Walk-in Order POS
         </h1>
         <span
-          className={`w-[10px] h-[10px] rounded-full inline-block ${
+          className={`w-[10px] h-[10px] rounded-full inline-block shrink-0 ${
             scannerListening ? 'bg-[var(--green)]' : 'bg-[var(--text-muted)]'
           }`}
           aria-label={
@@ -2055,7 +2171,7 @@ export const WalkInPOS: React.FC = () => {
               : 'Scanner paused: click anywhere on the page'
           }
         />
-        <span className="flex-1" />
+        <span className="flex-1 min-w-[8px]" />
         <button
           type="button"
           onClick={() => {
@@ -2065,7 +2181,7 @@ export const WalkInPOS: React.FC = () => {
               setConfirmWholesale(true);
             }
           }}
-          className={`h-[44px] px-3.5 border rounded-lg text-[14px] font-medium cursor-pointer transition-colors ${
+          className={`h-[36px] sm:h-[42px] px-2.5 sm:px-3.5 border rounded-lg text-[12px] sm:text-[14px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
             wholesaleMode
               ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
               : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
@@ -2082,28 +2198,29 @@ export const WalkInPOS: React.FC = () => {
             }
             setShowInvoiceModal(true);
           }}
-          className="h-[44px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors"
+          className="h-[36px] sm:h-[42px] px-2.5 sm:px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[12px] sm:text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap"
         >
           Invoice Preview
         </button>
         <button
           type="button"
           onClick={() => setActivePath('/accounting/daily-closing?tab=closing')}
-          className="h-[44px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors"
+          className="h-[36px] sm:h-[42px] px-2.5 sm:px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[12px] sm:text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap"
         >
           {unclosedCashierDays.length > 0 ? 'Closing Due' : 'Closing'}
         </button>
       </div>
 
       {/* Tabs (.tabs) */}
-      <div className="flex gap-2 mb-3">
+      <div className="flex gap-2 mb-2.5 sm:mb-3">
         <button
           type="button"
           onClick={() => {
             setErrorMsg('');
+            setShowCompleteConfirmModal(false);
             setView('new');
           }}
-          className={`h-[44px] px-3.5 border rounded-lg text-[14px] font-medium cursor-pointer transition-colors ${
+          className={`h-[38px] sm:h-[42px] px-3 sm:px-3.5 border rounded-lg text-[13px] sm:text-[14px] font-medium cursor-pointer transition-colors ${
             view === 'new'
               ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
               : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
@@ -2115,9 +2232,10 @@ export const WalkInPOS: React.FC = () => {
           type="button"
           onClick={() => {
             setErrorMsg('');
+            setShowCompleteConfirmModal(false);
             setView('drafts');
           }}
-          className={`h-[44px] px-3.5 border rounded-lg text-[14px] font-medium cursor-pointer transition-colors tabular-nums ${
+          className={`h-[38px] sm:h-[42px] px-3 sm:px-3.5 border rounded-lg text-[13px] sm:text-[14px] font-medium cursor-pointer transition-colors tabular-nums ${
             view === 'drafts'
               ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)]'
               : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
@@ -2129,10 +2247,10 @@ export const WalkInPOS: React.FC = () => {
 
       {/* VIEW 1: NEW SALE */}
       {view === 'new' && (
-        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-4 items-stretch">
-          <div className="@container min-w-0 overflow-hidden bg-[var(--surface)] border border-[var(--border)] rounded-xl p-[14px] h-full flex flex-col">
-            <div className="flex gap-2 flex-wrap mb-3">
-              <div ref={searchBoxRef} className="flex-[1_1_220px] min-w-0 relative">
+        <div className="grid grid-cols-1 min-[901px]:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] gap-3 sm:gap-4 items-stretch">
+          <div className="@container min-w-0 overflow-hidden bg-[var(--surface)] border border-[var(--border)] rounded-xl p-2.5 sm:p-[14px] h-full flex flex-col">
+            <div className="flex gap-2 flex-wrap mb-2.5 sm:mb-3">
+              <div ref={searchBoxRef} className="flex-[1_1_100%] sm:flex-[1_1_220px] min-w-0 relative">
                 <input
                   type="text"
                   placeholder="Search product name, brand or SKU"
@@ -2157,10 +2275,10 @@ export const WalkInPOS: React.FC = () => {
                       }
                     }
                   }}
-                  className="h-[44px] w-full border border-[var(--border)] rounded-lg px-3 py-0 bg-[var(--surface)] text-[var(--text)] text-[14px] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
+                  className="h-[40px] sm:h-[44px] w-full border border-[var(--border)] rounded-lg px-3 py-0 bg-[var(--surface)] text-[var(--text)] text-[14px] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-[var(--accent-secondary)] focus-visible:outline-offset-1"
                 />
                 {showProductSug && searchQuery.trim() !== '' && (
-                  <div className="sug absolute left-0 right-0 top-[48px] bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-lg z-10 max-h-[260px] overflow-auto">
+                  <div className="sug absolute left-0 right-0 top-[44px] sm:top-[48px] bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-lg z-10 max-h-[260px] overflow-auto">
                     {matchingProducts.length > 0 ? (
                       matchingProducts.map(p => (
                         <div
@@ -2170,10 +2288,10 @@ export const WalkInPOS: React.FC = () => {
                             setSearchQuery('');
                             setShowProductSug(false);
                           }}
-                          className="px-3 py-2.5 flex justify-between gap-2 cursor-pointer border-t first:border-t-0 border-[var(--border)] hover:bg-[var(--surface-sunken)]"
+                          className="px-3 py-2 flex justify-between items-center gap-2 cursor-pointer border-t first:border-t-0 border-[var(--border)] hover:bg-[var(--surface-sunken)]"
                         >
-                          <span className="text-[14px] text-[var(--text)]">{p.display_name}</span>
-                          <span className="text-[var(--text-secondary)] tabular-nums shrink-0">
+                          <span className="text-[13px] sm:text-[14px] text-[var(--text)] truncate min-w-0">{p.display_name}</span>
+                          <span className="text-[12px] sm:text-[13px] text-[var(--text-secondary)] tabular-nums shrink-0">
                             {p.sku} · {productAvailableQty(p)} available
                           </span>
                         </div>
@@ -2189,7 +2307,7 @@ export const WalkInPOS: React.FC = () => {
                 type="button"
                 title="Add free tester to order"
                 onClick={() => setIsTesterModalOpen(true)}
-                className="h-[44px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors tabular-nums shrink-0"
+                className="flex-1 sm:flex-none h-[40px] sm:h-[44px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] sm:text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors tabular-nums shrink-0 flex items-center justify-center"
               >
                 {totalTesterCount > 0 ? `Tester (${totalTesterCount})` : 'Tester'}
               </button>
@@ -2198,7 +2316,7 @@ export const WalkInPOS: React.FC = () => {
                 type="button"
                 title="Scan barcode continuously using phone camera"
                 onClick={() => setIsCameraScannerOpen(true)}
-                className="h-[44px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors flex items-center gap-1.5 shrink-0"
+                className="flex-1 sm:flex-none h-[40px] sm:h-[44px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] sm:text-[14px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] transition-colors flex items-center justify-center gap-1.5 shrink-0"
               >
                 <Camera className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                 <span>Scan with Camera</span>
@@ -2206,12 +2324,12 @@ export const WalkInPOS: React.FC = () => {
             </div>
 
             {cart.length === 0 && selectedTesters.length === 0 ? (
-              <div className="text-center text-[var(--text-secondary)] py-12">
+              <div className="text-center text-[var(--text-secondary)] py-10 sm:py-12 text-[13px] sm:text-[14px]">
                 Order list is empty. Search above or scan a product barcode to add items.
               </div>
             ) : (
-              <div>
-                <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[var(--border)]">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[var(--border)]">
                   <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
                     {cart.reduce((s, it) => s + it.quantity, 0)} item
                     {cart.reduce((s, it) => s + it.quantity, 0) === 1 ? '' : 's'} in order
@@ -2234,11 +2352,14 @@ export const WalkInPOS: React.FC = () => {
                   <span />
                 </div>
 
-                <div className="max-h-[360px] overflow-y-auto pr-1 space-y-1">
+                <div className="max-h-[360px] overflow-y-auto overflow-x-hidden pr-0.5 space-y-1">
                   {cart.map((item, idx) => {
                     const lineTotal = item.unitPrice * item.quantity - item.discount;
                     const avail = productAvailableQty(item.product);
                     const isNewlyAdded = lastAddedProductId === item.product.id;
+                    const needsBarcode = requiresBarcodeVerification(item.product);
+                    const verifiedCount = Math.min(item.quantity, item.verifiedCount ?? 0);
+                    const isLineVerified = !needsBarcode || verifiedCount >= item.quantity;
                     return (
                       <div
                         key={item.product.id}
@@ -2246,13 +2367,50 @@ export const WalkInPOS: React.FC = () => {
                           if (el) cartItemRowRefs.current.set(item.product.id, el);
                           else cartItemRowRefs.current.delete(item.product.id);
                         }}
-                        className={`grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-2 items-center py-2.5 px-2 border-b border-[var(--border)] relative transition-colors duration-300 ${
-                          isNewlyAdded ? 'bg-[var(--accent)]/[0.08] ring-1 ring-[var(--accent)]/30 rounded-lg' : ''
+                        className={`grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-1.5 sm:gap-2 items-center py-2 px-1.5 sm:px-2 border-b border-[var(--border)] relative transition-colors duration-300 ${
+                          isNewlyAdded
+                            ? 'bg-[var(--accent)]/[0.08] ring-1 ring-[var(--accent)]/30 rounded-lg'
+                            : !isLineVerified
+                            ? 'bg-amber-500/[0.06] border-l-2 border-l-amber-500 rounded-r-lg'
+                            : ''
                         }`}
                       >
-                        <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-12 @[580px]:pr-0 min-w-0">
-                          <b className="font-semibold text-[var(--text)] block break-words">{item.product.display_name}</b>
-                          <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                        <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-10 @[580px]:pr-0 min-w-0">
+                          <div className="flex items-start gap-1.5 min-w-0">
+                            <b className="font-semibold text-[var(--text)] break-words min-w-0 text-[13px] sm:text-[14px]">
+                              {item.product.display_name}
+                            </b>
+                            {needsBarcode && (
+                              isLineVerified ? (
+                                <span
+                                  data-testid={`pos-line-verified-${item.product.id}`}
+                                  title={`Barcode verified (${verifiedCount}/${item.quantity})`}
+                                  aria-label={`Barcode verified (${verifiedCount}/${item.quantity})`}
+                                  className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  {item.quantity > 1 && (
+                                    <span className="text-[11px] font-medium tabular-nums">
+                                      {verifiedCount}/{item.quantity}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span
+                                  data-testid={`pos-line-unverified-${item.product.id}`}
+                                  title={`Scan barcode (${verifiedCount}/${item.quantity})`}
+                                  aria-label={`Scan barcode (${verifiedCount}/${item.quantity})`}
+                                  className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                                >
+                                  <ScanBarcode className="w-3.5 h-3.5" />
+                                  <span className="text-[11px] font-semibold tabular-nums">
+                                    {verifiedCount}/{item.quantity}
+                                  </span>
+                                </span>
+                              )
+                            )}
+                          </div>
+                          <div className="text-[11px] sm:text-[12px] text-[var(--text-secondary)] tabular-nums">
                             SKU: {item.product.sku} · {avail} available
                           </div>
                         </div>
@@ -2263,18 +2421,18 @@ export const WalkInPOS: React.FC = () => {
                               type="button"
                               onClick={() => updateCartQty(idx, -1)}
                               aria-label={`Decrease quantity for ${item.product.display_name}`}
-                              className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                              className="w-8 h-[38px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                             >
                               −
                             </button>
-                            <span className="min-w-[24px] text-center tabular-nums">
+                            <span className="min-w-[22px] text-center tabular-nums text-[13px] sm:text-[14px]">
                               {item.quantity}
                             </span>
                             <button
                               type="button"
                               onClick={() => updateCartQty(idx, 1)}
                               aria-label={`Increase quantity for ${item.product.display_name}`}
-                              className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                              className="w-8 h-[38px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                             >
                               +
                             </button>
@@ -2320,7 +2478,7 @@ export const WalkInPOS: React.FC = () => {
                               const cleaned = e.target.value.replace(/[^0-9]/g, '');
                               setCartLinePrice(idx, Number(cleaned || 0));
                             }}
-                            className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
+                            className="min-w-0 w-full h-[38px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)] text-[13px] sm:text-[14px]"
                           />
                         </div>
 
@@ -2337,11 +2495,11 @@ export const WalkInPOS: React.FC = () => {
                               const cleaned = e.target.value.replace(/[^0-9]/g, '');
                               setCartLineDiscount(idx, Number(cleaned || 0));
                             }}
-                            className="min-w-0 w-full h-[44px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2.5 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)]"
+                            className="min-w-0 w-full h-[38px] @[580px]:h-[40px] border border-[var(--border)] rounded-lg px-2 py-0 text-right tabular-nums bg-[var(--surface)] text-[var(--text)] text-[13px] sm:text-[14px]"
                           />
                         </div>
 
-                        <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-end @[580px]:self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap pb-1 @[580px]:pb-0">
+                        <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-end @[580px]:self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap pb-1 @[580px]:pb-0 text-[13px] sm:text-[14px]">
                           <span className="@[580px]:hidden block text-[10px] font-normal text-[var(--text-secondary)]">
                             Line total
                           </span>
@@ -2352,7 +2510,7 @@ export const WalkInPOS: React.FC = () => {
                           type="button"
                           aria-label="Remove"
                           onClick={() => updateCart(prev => prev.filter((_, i) => i !== idx))}
-                          className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
+                          className="absolute right-1 top-2 @[580px]:static w-8 h-[34px] @[580px]:w-9 @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
                         >
                           ×
                         </button>
@@ -2363,17 +2521,17 @@ export const WalkInPOS: React.FC = () => {
                   {selectedTesters.map((tester, tIdx) => (
                     <div
                       key={`${tester.product_id}-${tIdx}`}
-                      className="grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-2 items-center py-2.5 border-b border-[var(--border)] relative"
+                      className="grid grid-cols-2 @[580px]:grid-cols-[minmax(120px,1.7fr)_96px_minmax(76px,0.9fr)_minmax(76px,0.85fr)_minmax(76px,0.85fr)_36px] [grid-template-areas:'n_n'_'q_p'_'d_t'] @[580px]:[grid-template-areas:none] gap-1.5 sm:gap-2 items-center py-2 px-1.5 sm:px-2 border-b border-[var(--border)] relative"
                     >
-                      <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-12 @[580px]:pr-0 min-w-0">
-                        <b className="font-semibold text-[var(--text)]">{tester.product_name}</b>{' '}
+                      <div className="[grid-area:n] @[580px]:[grid-area:auto] pr-10 @[580px]:pr-0 min-w-0">
+                        <b className="font-semibold text-[var(--text)] text-[13px] sm:text-[14px] break-words">{tester.product_name}</b>{' '}
                         <span
-                          className="text-[12px] px-2 py-0.5 rounded-lg inline-block"
+                          className="text-[11px] sm:text-[12px] px-1.5 py-0.5 rounded-md inline-block"
                           style={{ background: 'var(--greenSoft)', color: 'var(--green)' }}
                         >
                           FREE TESTER
                         </span>
-                        <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                        <div className="text-[11px] sm:text-[12px] text-[var(--text-secondary)] tabular-nums">
                           SKU: {tester.sku}
                         </div>
                       </div>
@@ -2391,11 +2549,11 @@ export const WalkInPOS: React.FC = () => {
                                   .filter((t): t is SelectedTester => t !== null)
                               )
                             }
-                            className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                            className="w-8 h-[38px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                           >
                             −
                           </button>
-                          <span className="min-w-[24px] text-center tabular-nums">{tester.quantity}</span>
+                          <span className="min-w-[22px] text-center tabular-nums text-[13px] sm:text-[14px]">{tester.quantity}</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -2407,7 +2565,7 @@ export const WalkInPOS: React.FC = () => {
                                 prev.map((t, i) => (i === tIdx ? { ...t, quantity: t.quantity + 1 } : t))
                               );
                             }}
-                            className="w-8 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
+                            className="w-8 h-[38px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg text-[14px] cursor-pointer shrink-0"
                           >
                             +
                           </button>
@@ -2427,7 +2585,7 @@ export const WalkInPOS: React.FC = () => {
                         type="button"
                         aria-label="Remove tester"
                         onClick={() => setSelectedTesters(prev => prev.filter((_, i) => i !== tIdx))}
-                        className="absolute right-0 top-2 @[580px]:static w-9 h-[44px] @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
+                        className="absolute right-1 top-2 @[580px]:static w-8 h-[34px] @[580px]:w-9 @[580px]:h-[40px] border border-[var(--border)] bg-[var(--surface)] rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--status-red)] justify-self-end"
                       >
                         ×
                       </button>
@@ -3232,6 +3390,143 @@ export const WalkInPOS: React.FC = () => {
             setCompletedOrder(null);
           }}
         />
+      )}
+
+      {showCompleteConfirmModal && (
+        <Modal
+          isOpen={true}
+          onClose={() => {
+            if (!isSubmitting) setShowCompleteConfirmModal(false);
+          }}
+          title="Double-Verify Sale Before Completion"
+          size="md"
+        >
+          <div className="space-y-3 p-1.5 sm:p-2" data-testid="pos-double-verify-modal">
+            <div className="p-2.5 rounded-lg border border-amber-500/45 bg-amber-500/10 flex items-start gap-2 text-[12px] text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="font-medium">
+                Verify items, quantities, payment method, and total amount before confirming.
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-[12px] bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg p-2.5">
+              <div className="min-w-0">
+                <div className="text-[var(--text-secondary)]">Customer</div>
+                <div className="font-semibold text-[var(--text)] truncate">
+                  {(view === 'counter' ? counterDraft?.customer_name : customerName)?.trim() || 'Walk-in Customer'}
+                </div>
+                {(view === 'counter' ? counterDraft?.customer_phone : customerPhone)?.trim() && (
+                  <div className="text-[var(--text-secondary)] tabular-nums truncate">
+                    {normalizeBdPhone((view === 'counter' ? counterDraft?.customer_phone : customerPhone) || '') ||
+                      (view === 'counter' ? counterDraft?.customer_phone : customerPhone)}
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[var(--text-secondary)]">Payment</div>
+                <div className="font-semibold text-[var(--text)] truncate">
+                  {paymentMethod === 'split'
+                    ? 'Split Payment'
+                    : paymentMethod === 'bank'
+                    ? bankAccount === 'acc_bank_personal'
+                      ? 'Personal Bank'
+                      : 'Business Bank'
+                    : PAYMENT_OPTIONS.find(o => o.value === paymentMethod)?.label || paymentMethod}
+                </div>
+                <div className="text-[var(--text-secondary)]">
+                  {activeIsWholesale ? 'Wholesale' : 'Retail'}
+                </div>
+              </div>
+            </div>
+
+            <div className="border border-[var(--border)] rounded-lg divide-y divide-[var(--border)] max-h-[220px] overflow-y-auto overflow-x-hidden">
+              {view === 'counter' && counterDraft
+                ? counterActiveLines.map(line => (
+                    <div key={line.product_id} className="px-3 py-2 flex items-center justify-between gap-2 text-[13px]">
+                      <div className="min-w-0">
+                        <div className="font-medium text-[var(--text)] truncate">{line.product_name}</div>
+                        <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                          {line.verified_manually ? 'Verified manually' : `Barcode verified (${line.scanned_count}/${line.quantity})`}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-[12px] text-[var(--text-secondary)]">× {line.quantity}</div>
+                        <div className="font-semibold text-[var(--text)]">
+                          {formatCurrency(line.unit_price * line.quantity - (line.discount_amount || 0))}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                : cart.map(it => {
+                    const needsBc = requiresBarcodeVerification(it.product);
+                    return (
+                      <div key={it.product.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[13px]">
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--text)] truncate">{it.product.display_name}</div>
+                          <div className={`text-[11px] tabular-nums ${needsBc ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-secondary)]'}`}>
+                            {needsBc
+                              ? `Barcode verified (${Math.min(it.quantity, it.verifiedCount ?? 0)}/${it.quantity})`
+                              : 'No barcode'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-[12px] text-[var(--text-secondary)]">× {it.quantity}</div>
+                          <div className="font-semibold text-[var(--text)]">
+                            {formatCurrency(it.unitPrice * it.quantity - it.discount)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              {view === 'new' &&
+                selectedTesters.map((t, idx) => (
+                  <div key={`cv-tester-${idx}`} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[12px] bg-emerald-500/5">
+                    <span className="text-[var(--text)] truncate">{t.product_name} (Free Tester)</span>
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums shrink-0">
+                      × {t.quantity} · Free
+                    </span>
+                  </div>
+                ))}
+            </div>
+
+            <div className="bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg px-3 py-2 space-y-1 text-[13px] tabular-nums">
+              <div className="flex justify-between text-[var(--text-secondary)]">
+                <span>Subtotal</span>
+                <span>{formatCurrency(activeTotals.gross)}</span>
+              </div>
+              {activeTotals.disc > 0 && (
+                <div className="flex justify-between text-[var(--text-secondary)]">
+                  <span>Discount</span>
+                  <span>−{formatCurrency(activeTotals.disc)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-[16px] font-bold text-[var(--text)] pt-1 border-t border-[var(--border)]">
+                <span>Total Due</span>
+                <span>{formatCurrency(activeTotals.totalDue)}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setShowCompleteConfirmModal(false)}
+                className="h-[40px] px-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={executeConfirmedSale}
+                className="flex-1 sm:flex-none justify-center h-[40px] px-4 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-[13px] font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5 tabular-nums"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{isSubmitting ? 'Completing...' : `Confirm & Complete Sale (${formatCurrency(activeTotals.totalDue)})`}</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       <CameraBarcodeScannerModal

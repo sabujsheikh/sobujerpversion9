@@ -335,6 +335,7 @@ describe('UI 11-digit Mobile Validation in New Order and POS', () => {
   });
 
   it('6. WalkInPOS allows blank anonymous walk-in, blocks invalid non-empty phone, and normalizes BD formats like (015) 11-123456', async () => {
+    vi.useFakeTimers();
     mockCreateOrder.mockResolvedValue({
       id: 'ord_pos_1',
       invoice_number: 'INV-9002',
@@ -348,16 +349,19 @@ describe('UI 11-digit Mobile Validation in New Order and POS', () => {
       root.render(<WalkInPOS />);
     });
 
-    const searchInput = container.querySelector('input[placeholder*="Search product"]') as HTMLInputElement;
     const phoneInput = container.querySelector('input[placeholder="01XXXXXXXXX (blank = anonymous walk-in)"]') as HTMLInputElement;
 
-    // Add an item via product search Enter
+    // Add an item via HID barcode scan (mandatory verification)
+    for (const ch of '8800112233') {
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+        vi.advanceTimersByTime(10);
+      });
+    }
     await act(async () => {
-      setInputValue(searchInput, '8800112233');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
-    await act(async () => {
-      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    });
+    vi.useRealTimers();
 
     // Enter invalid 10-digit phone -> Complete Sale & Save Draft must block
     await act(async () => {
@@ -382,12 +386,21 @@ describe('UI 11-digit Mobile Validation in New Order and POS', () => {
     });
     expect(mockCreateWalkInDraft).not.toHaveBeenCalled();
 
-    // Enter valid formatted BD number "(015) 11-123456" -> Complete Sale submits canonical "01511123456"
+    // Enter valid formatted BD number "(015) 11-123456" -> Complete Sale opens double-verify modal -> Confirm submits canonical "01511123456"
     await act(async () => {
       setInputValue(phoneInput, '(015) 11-123456');
     });
     await act(async () => {
       completeBtn.click();
+    });
+
+    expect(mockCreateOrder).not.toHaveBeenCalled();
+    const confirmCompleteBtn = Array.from(document.body.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('Confirm & Complete Sale')
+    ) as HTMLButtonElement;
+    expect(confirmCompleteBtn).toBeTruthy();
+    await act(async () => {
+      confirmCompleteBtn.click();
     });
 
     expect(mockCreateOrder).toHaveBeenCalledTimes(1);

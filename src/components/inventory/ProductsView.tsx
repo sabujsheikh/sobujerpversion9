@@ -5,9 +5,10 @@ import {
   Package,
   Boxes,
   Upload,
-  Warehouse,
   ArrowDownUp,
   Barcode,
+  Camera,
+  CheckCircle2,
   X,
   Check,
   AlertTriangle,
@@ -35,9 +36,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { Product, PerfumeConcentration, PerfumeType, ProductBatch, StockMovement } from '../../types';
+import { Product, PerfumeConcentration, PerfumeType, ProductBatch, StockMovement, Warehouse } from '../../types';
 import { PageHeader } from '../common/PageHeader';
 import { Modal } from '../common/Modal';
+import { CameraBarcodeScannerModal } from '../orders/CameraBarcodeScannerModal';
 import { ProductSalesHistoryTab } from './ProductSalesHistoryTab';
 import { jsPDF } from 'jspdf';
 
@@ -146,7 +148,7 @@ const getTotalReservedStock = (p: Product): number => {
 };
 
 export const ProductsView: React.FC = () => {
-  const { products, receiveStock, setOpeningStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath, focusedProductId, clearFocusedProduct } = useApp();
+  const { products, receiveStock, createProduct, updateProduct, deleteProduct, importBulkCsv, refreshAll, settings, batches, stockMovements, warehouses, setActivePath, focusedProductId, clearFocusedProduct } = useApp();
   const { currentUser, can } = useAuth();
   const isOwner = currentUser?.tier === 1 || currentUser?.role_key === 'owner';
 
@@ -166,7 +168,6 @@ export const ProductsView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showBundleModal, setShowBundleModal] = useState(false);
   const [showReceiveModal, setShowReceiveModal] = useState(false);
-  const [showOpeningModal, setShowOpeningModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [detailsProduct, setDetailsProduct] = useState<Product | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -407,7 +408,7 @@ export const ProductsView: React.FC = () => {
   // ESC exits Selection Mode \u2014 but only when no modal/popover owns the key.
   const exitSelectionModeRef = useRef(exitSelectionMode);
   exitSelectionModeRef.current = exitSelectionMode;
-  const hasModalOpen = (detailsProduct || editingProduct || notesPreviewProduct || showMoreFilters || showBulkMenu || showAddModal || showReceiveModal || showOpeningModal || showBulkModal || showBundleModal || showDeleteModal) as boolean;
+  const hasModalOpen = (detailsProduct || editingProduct || notesPreviewProduct || showMoreFilters || showBulkMenu || showAddModal || showReceiveModal || showBulkModal || showBundleModal || showDeleteModal) as boolean;
   const hasModalOpenRef = useRef(hasModalOpen);
   hasModalOpenRef.current = hasModalOpen;
 
@@ -617,37 +618,35 @@ export const ProductsView: React.FC = () => {
     }
   };
 
-  const handleReceive = async (data: any) => {
-    if (!data.product_id || !data.qty_received || Number(data.qty_received) <= 0 || !data.landed_cost_per_unit) {
-      setErrorMsg('All fields required with a positive quantity.');
-      return;
-    }
-    setIsSubmitting(true);
-    setErrorMsg(null);
-    try {
-      await receiveStock(data);
-      setShowReceiveModal(false);
-      showSuccess('Stock received successfully.');
-    } catch (e: any) {
-      setErrorMsg(e.message || 'Failed to receive stock.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleOpening = async (data: any) => {
-    if (!data.product_id || !data.quantity || Number(data.quantity) <= 0) {
+  const handleReceive = async (data: {
+    product_id: string;
+    allocations: Array<{ warehouse_id: string; qty_received: number }>;
+    supplier_name?: string;
+    notes?: string;
+  }) => {
+    const validAllocations = (data.allocations || []).filter(a => a.warehouse_id && Number(a.qty_received) > 0);
+    if (!data.product_id || validAllocations.length === 0) {
       setErrorMsg('Product and positive quantity required.');
       return;
     }
     setIsSubmitting(true);
     setErrorMsg(null);
     try {
-      await setOpeningStock(data);
-      setShowOpeningModal(false);
-      showSuccess('Opening balance recorded.');
+      for (const alloc of validAllocations) {
+        await receiveStock({
+          product_id: data.product_id,
+          warehouse_id: alloc.warehouse_id,
+          qty_received: Number(alloc.qty_received),
+          supplier_name: data.supplier_name || undefined,
+          notes: data.notes || 'Received via Products screen',
+        });
+      }
+      const totalQty = validAllocations.reduce((sum, a) => sum + Number(a.qty_received), 0);
+      setShowReceiveModal(false);
+      setReceiveTargetProduct(null);
+      showSuccess(`Received ${totalQty} unit${totalQty === 1 ? '' : 's'} successfully.`);
     } catch (e: any) {
-      setErrorMsg(e.message || 'Failed to record opening balance.');
+      setErrorMsg(e.message || 'Failed to receive stock.');
     } finally {
       setIsSubmitting(false);
     }
@@ -696,14 +695,16 @@ export const ProductsView: React.FC = () => {
           <>
             <button
               onClick={() => setActivePath('/inventory/stock-alerts')}
-              className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-xs"
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text)] border border-[var(--border)] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-xs"
               title="Open Stock Alerts & Out of Stock"
             >
-              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-              <span>
-                Stock Alerts (
-                {products.filter(p => getTotalAvailableStock(p) <= 0).length} Out / {products.filter(p => { const a = getTotalAvailableStock(p); return a > 0 && a <= (p.low_stock_threshold ?? 3); }).length} Low
-                )
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>Stock Alerts</span>
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-num leading-none">
+                {products.filter(p => getTotalAvailableStock(p) <= 0).length} Out
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-amber-300/25 dark:bg-amber-400/20 text-amber-800 dark:text-amber-300 border border-amber-400/40 font-num leading-none">
+                {products.filter(p => { const a = getTotalAvailableStock(p); return a > 0 && a <= (p.low_stock_threshold ?? 3); }).length} Low
               </span>
             </button>
             <button
@@ -714,11 +715,8 @@ export const ProductsView: React.FC = () => {
             >
               {selectionMode ? <><X className="w-3.5 h-3.5" /> Cancel Select</> : <><CheckSquare className="w-3.5 h-3.5" /> Select</>}
             </button>
-            <button onClick={() => { setShowReceiveModal(true); setEditingProduct(null); }} className="erp-btn-secondary">
+            <button onClick={() => { setReceiveTargetProduct(null); setErrorMsg(null); setShowReceiveModal(true); setEditingProduct(null); }} className="erp-btn-secondary">
               <ArrowDownUp className="w-3.5 h-3.5" /> Receive Stock
-            </button>
-            <button onClick={() => { setShowOpeningModal(true); setEditingProduct(null); }} className="erp-btn-secondary">
-              <Warehouse className="w-3.5 h-3.5" /> Opening Balance
             </button>
             <button onClick={() => { setShowBulkModal(true); setEditingProduct(null); }} className="erp-btn-secondary">
               <Upload className="w-3.5 h-3.5" /> Bulk CSV
@@ -1117,7 +1115,7 @@ export const ProductsView: React.FC = () => {
       )}
 
       {/* Edit Product Modal */}
-      {editingProduct && !showAddModal && !showBundleModal && !showReceiveModal && !showOpeningModal && !showBulkModal && (
+      {editingProduct && !showAddModal && !showBundleModal && !showReceiveModal && !showBulkModal && (
           <ProductModal
           key={editingProduct.id}
           title={`Edit: ${editingProduct.sku}`}
@@ -1165,6 +1163,7 @@ export const ProductsView: React.FC = () => {
       {showReceiveModal && (
         <ReceiveModal
           products={products}
+          warehouses={warehouses}
           initialProduct={receiveTargetProduct}
           onClose={() => {
             setShowReceiveModal(false);
@@ -1173,11 +1172,6 @@ export const ProductsView: React.FC = () => {
           onSubmit={handleReceive}
           isSubmitting={isSubmitting}
         />
-      )}
-
-      {/* Opening Balance Modal */}
-      {showOpeningModal && (
-        <OpeningModal products={products} onClose={() => setShowOpeningModal(false)} onSubmit={handleOpening} isSubmitting={isSubmitting} />
       )}
 
       {/* Bulk CSV Modal */}
@@ -2259,114 +2253,570 @@ const NotesPreviewModal: React.FC<{ product: Product; onClose: () => void }> = (
 };
 
 /* -------------------- Receive Stock Modal -------------------- */
-const ReceiveModal: React.FC<{ products: Product[]; initialProduct?: Product | null; onClose: () => void; onSubmit: (data: any) => void; isSubmitting: boolean }> = ({ products, initialProduct, onClose, onSubmit, isSubmitting }) => {
-  const { can } = useAuth();
-  const [productId, setProductId] = useState(initialProduct?.id || products[0]?.id || '');
-  const [warehouseId, setWarehouseId] = useState('wh_shop');
-  const [qty, setQty] = useState('1');
-  const [cost, setCost] = useState(can('view_cost_margin') && initialProduct?.avg_cost ? String(initialProduct.avg_cost) : '');
-  const [supplier, setSupplier] = useState('');
+const ReceiveModal: React.FC<{
+  products: Product[];
+  warehouses: Warehouse[];
+  initialProduct?: Product | null;
+  onClose: () => void;
+  onSubmit: (data: {
+    product_id: string;
+    allocations: Array<{ warehouse_id: string; qty_received: number }>;
+    supplier_name?: string;
+    notes?: string;
+  }) => void;
+  isSubmitting: boolean;
+}> = ({ products, warehouses, initialProduct, onClose, onSubmit, isSubmitting }) => {
+  const [selectedProductId, setSelectedProductId] = useState<string>(initialProduct?.id || '');
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [showDropdown, setShowDropdown] = useState<boolean>(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [showCameraScanner, setShowCameraScanner] = useState<boolean>(false);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
-      <div className="bg-[var(--card)] w-full max-w-md rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
-          <h2 className="text-lg font-semibold text-[var(--text)]">Receive Stock</h2>
-          <button onClick={onClose} className="text-[var(--text-secondary)] hover:text-[var(--text)]"><X className="w-5 h-5" /></button>
-        </div>
-        <form
-          onSubmit={e => {
-            e.preventDefault();
-            onSubmit({ product_id: productId, warehouse_id: warehouseId, qty_received: Number(qty), landed_cost_per_unit: Number(cost), supplier_name: supplier, notes: 'Received via Products screen' });
-          }}
-          className="p-5 space-y-4"
-        >
-          <Field label="Product">
-            <select value={productId} onChange={e => setProductId(e.target.value)} className={inputCls}>
-              {products.map(p => <option key={p.id} value={p.id}>{p.display_name} ({p.sku})</option>)}
-            </select>
-          </Field>
-          <Field label="Warehouse">
-            <select value={warehouseId} onChange={e => setWarehouseId(e.target.value)} className={inputCls}>
-              <option value="wh_shop">Shop Floor (Showroom)</option>
-              <option value="wh_main">Main / Back-store (2nd Floor)</option>
-            </select>
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Quantity">
-              <input type="number" required min="1" value={qty} onChange={e => setQty(e.target.value)} className={inputCls} />
-            </Field>
-            <Field label="Landed Cost / Unit (&#2547;)">
-              <input type="number" required min="0" value={cost} onChange={e => setCost(e.target.value)} className={inputCls} />
-            </Field>
-          </div>
-          <Field label="Supplier (optional)">
-            <input value={supplier} onChange={e => setSupplier(e.target.value)} className={inputCls} />
-          </Field>
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
-            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-[var(--border)] text-sm text-[var(--text)]">Cancel</button>
-            <button type="submit" className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[var(--accent)] disabled:opacity-50" disabled={isSubmitting}>
-              {isSubmitting ? 'Receiving...' : 'Receive'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+  // Default location = Main Store (wh_main)
+  const [locationMode, setLocationMode] = useState<'wh_main' | 'wh_shop' | 'split'>('wh_main');
+  const [mainQty, setMainQty] = useState<string>('1');
+  const [shopQty, setShopQty] = useState<string>('1');
+  const [splitMainQty, setSplitMainQty] = useState<string>('1');
+  const [splitShopQty, setSplitShopQty] = useState<string>('0');
+  const [supplier, setSupplier] = useState<string>('');
+  const [confirmStep, setConfirmStep] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mainQtyInputRef = useRef<HTMLInputElement | null>(null);
+  const shopQtyInputRef = useRef<HTMLInputElement | null>(null);
+  const splitMainQtyInputRef = useRef<HTMLInputElement | null>(null);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+
+  const activeProducts = useMemo(() => products.filter(p => !p.is_bundle), [products]);
+  const selectedProduct = useMemo(
+    () => activeProducts.find(p => p.id === selectedProductId) || products.find(p => p.id === selectedProductId) || null,
+    [activeProducts, products, selectedProductId]
   );
-};
 
-/* -------------------- Opening Balance Modal -------------------- */
-const OpeningModal: React.FC<{ products: Product[]; onClose: () => void; onSubmit: (data: any) => void; isSubmitting: boolean }> = ({ products, onClose, onSubmit, isSubmitting }) => {
-  const [productId, setProductId] = useState(products[0]?.id || '');
-  const [warehouseId, setWarehouseId] = useState('wh_shop');
-  const [qty, setQty] = useState('0');
-  const [cost, setCost] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const mainWarehouseName = useMemo(() => {
+    const wh = warehouses.find(w => w.id === 'wh_main');
+    return wh?.name || 'Main Store';
+  }, [warehouses]);
+
+  const shopWarehouseName = useMemo(() => {
+    const wh = warehouses.find(w => w.id === 'wh_shop');
+    return wh?.name || 'Outlet (Shop Floor)';
+  }, [warehouses]);
+
+  useEffect(() => {
+    if (!initialProduct) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
+  }, [initialProduct]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setShowDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const focusQuantityInput = () => {
+    window.setTimeout(() => {
+      if (locationMode === 'wh_main') mainQtyInputRef.current?.focus();
+      else if (locationMode === 'wh_shop') shopQtyInputRef.current?.focus();
+      else splitMainQtyInputRef.current?.focus();
+    }, 30);
+  };
+
+  const selectProduct = (prod: Product) => {
+    setSelectedProductId(prod.id);
+    setSearchInput('');
+    setShowDropdown(false);
+    setScanError(null);
+    setFormError(null);
+    focusQuantityInput();
+  };
+
+  const findExactBarcodeMatch = (rawCode: string): Product | undefined => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return undefined;
+    return activeProducts.find(p => p.barcode && p.barcode.trim().toLowerCase() === code);
+  };
+
+  const findExactSkuOrBarcodeMatch = (rawCode: string): Product | undefined => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return undefined;
+    return (
+      activeProducts.find(p => p.barcode && p.barcode.trim().toLowerCase() === code) ||
+      activeProducts.find(p => p.sku && p.sku.trim().toLowerCase() === code)
+    );
+  };
+
+  const filteredMatches = useMemo(() => {
+    const q = searchInput.trim().toLowerCase();
+    if (!q) return activeProducts.slice(0, 25);
+    return activeProducts
+      .filter(p =>
+        p.display_name.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.brand.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q))
+      )
+      .slice(0, 25);
+  }, [activeProducts, searchInput]);
+
+  const handleSearchChange = (val: string) => {
+    setSearchInput(val);
+    setScanError(null);
+    setFormError(null);
+    const trimmed = val.trim();
+    if (trimmed.length >= 4) {
+      const exactBarcode = findExactBarcodeMatch(trimmed);
+      if (exactBarcode) {
+        selectProduct(exactBarcode);
+        return;
+      }
+    }
+    setShowDropdown(trimmed.length > 0);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const trimmed = searchInput.trim();
+      if (!trimmed) return;
+      const exact = findExactSkuOrBarcodeMatch(trimmed);
+      if (exact) {
+        selectProduct(exact);
+        return;
+      }
+      if (filteredMatches.length === 1) {
+        selectProduct(filteredMatches[0]);
+        return;
+      }
+      setScanError(`Product not found: "${trimmed}"`);
+      setShowDropdown(filteredMatches.length > 0);
+    } else if (e.key === 'Escape') {
+      setShowDropdown(false);
+    }
+  };
+
+  const handleCameraScan = (code: string) => {
+    const exact = findExactSkuOrBarcodeMatch(code);
+    if (!exact) {
+      return { ok: false, code, message: `Barcode not found: ${code}` };
+    }
+    selectProduct(exact);
+    setShowCameraScanner(false);
+    return { ok: true, code, product: exact, productName: exact.display_name, message: exact.display_name };
+  };
+
+  const selectedMainAvail = selectedProduct ? getWhStockSafe(selectedProduct, 'wh_main').available : 0;
+  const selectedShopAvail = selectedProduct ? getWhStockSafe(selectedProduct, 'wh_shop').available : 0;
+
+  const computedAllocations = useMemo(() => {
+    if (locationMode === 'wh_main') {
+      const qty = Math.floor(Number(mainQty) || 0);
+      return qty > 0 ? [{ warehouse_id: 'wh_main', label: mainWarehouseName, qty_received: qty, current: selectedMainAvail }] : [];
+    }
+    if (locationMode === 'wh_shop') {
+      const qty = Math.floor(Number(shopQty) || 0);
+      return qty > 0 ? [{ warehouse_id: 'wh_shop', label: shopWarehouseName, qty_received: qty, current: selectedShopAvail }] : [];
+    }
+    const list: Array<{ warehouse_id: string; label: string; qty_received: number; current: number }> = [];
+    const mQty = Math.floor(Number(splitMainQty) || 0);
+    const sQty = Math.floor(Number(splitShopQty) || 0);
+    if (mQty > 0) list.push({ warehouse_id: 'wh_main', label: mainWarehouseName, qty_received: mQty, current: selectedMainAvail });
+    if (sQty > 0) list.push({ warehouse_id: 'wh_shop', label: shopWarehouseName, qty_received: sQty, current: selectedShopAvail });
+    return list;
+  }, [locationMode, mainQty, shopQty, splitMainQty, splitShopQty, mainWarehouseName, shopWarehouseName, selectedMainAvail, selectedShopAvail]);
+
+  const totalReceivingQty = computedAllocations.reduce((sum, a) => sum + a.qty_received, 0);
+
+  const handleProceedToConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProduct) {
+      setFormError('Select a product.');
+      searchInputRef.current?.focus();
+      return;
+    }
+    if (computedAllocations.length === 0 || totalReceivingQty <= 0) {
+      setFormError('Enter a positive quantity.');
+      focusQuantityInput();
+      return;
+    }
+    setFormError(null);
+    setConfirmStep(true);
+  };
+
+  const handleConfirmSubmit = () => {
+    if (!selectedProduct || computedAllocations.length === 0 || isSubmitting) return;
+    onSubmit({
+      product_id: selectedProduct.id,
+      allocations: computedAllocations.map(({ warehouse_id, qty_received }) => ({ warehouse_id, qty_received })),
+      supplier_name: supplier.trim() || undefined,
+      notes: 'Received via Products screen',
+    });
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
-      <div className="bg-[var(--card)] w-full max-w-md rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
-          <h2 className="text-lg font-semibold text-[var(--text)]">Opening Balance</h2>
-          <button onClick={onClose} className="text-[var(--text-secondary)] hover:text-[var(--text)]"><X className="w-5 h-5" /></button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-2 sm:p-4" onClick={onClose}>
+      <div
+        className="bg-[var(--card)] w-full max-w-lg rounded-xl shadow-2xl border border-[var(--border)] max-h-[92vh] overflow-y-auto"
+        onClick={e => e.stopPropagation()}
+        data-testid="receive-stock-modal"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border)]">
+          <h2 className="text-base font-bold text-[var(--text)]">
+            {confirmStep ? 'Confirm Stock Receipt' : 'Receive Stock'}
+          </h2>
+          <button type="button" onClick={onClose} className="text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer" aria-label="Close">
+            <X className="w-5 h-5" />
+          </button>
         </div>
-        <form
-          onSubmit={e => {
-            e.preventDefault();
-            onSubmit({ product_id: productId, warehouse_id: warehouseId, quantity: Number(qty), unit_cost: Number(cost), date });
-          }}
-          className="p-5 space-y-4"
-        >
-          <Field label="Product">
-            <select value={productId} onChange={e => setProductId(e.target.value)} className={inputCls}>
-              {products.map(p => <option key={p.id} value={p.id}>{p.display_name} ({p.sku})</option>)}
-            </select>
-          </Field>
-          <Field label="Warehouse">
-            <select value={warehouseId} onChange={e => setWarehouseId(e.target.value)} className={inputCls}>
-              <option value="wh_shop">Shop Floor (Showroom)</option>
-              <option value="wh_main">Main / Back-store (2nd Floor)</option>
-            </select>
-          </Field>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Field label="Quantity">
-              <input type="number" required min="0" value={qty} onChange={e => setQty(e.target.value)} className={inputCls} />
-            </Field>
-            <Field label="Unit Cost (&#2547;)">
-              <input type="number" min="0" value={cost} onChange={e => setCost(e.target.value)} className={inputCls} />
-            </Field>
-            <Field label="Date">
-              <input type="date" value={date} onChange={e => setDate(e.target.value)} className={inputCls} />
-            </Field>
+
+        {confirmStep && selectedProduct ? (
+          <div className="p-5 space-y-4" data-testid="receive-confirm-step">
+            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>Double Verification Required</span>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-sunken)] p-3.5 space-y-3">
+              <div className="flex items-center gap-3">
+                {selectedProduct.photo_url ? (
+                  <img src={selectedProduct.photo_url} alt="" className="w-10 h-10 rounded-lg object-cover border border-[var(--border)] shrink-0" />
+                ) : (
+                  <div className="w-10 h-10 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center shrink-0">
+                    <Package className="w-4 h-4 text-[var(--text-muted)]" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[var(--text)] truncate">{selectedProduct.display_name}</div>
+                  <div className="text-xs text-[var(--text-muted)] font-num">
+                    {selectedProduct.sku}{selectedProduct.barcode ? ` · ${selectedProduct.barcode}` : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
+                {computedAllocations.map(alloc => (
+                  <div key={alloc.warehouse_id} className="flex items-center justify-between text-sm">
+                    <span className="font-semibold text-[var(--text-secondary)]">{alloc.label}</span>
+                    <div className="flex items-center gap-2 font-num">
+                      <span className="text-xs text-[var(--text-muted)]">{alloc.current} → {alloc.current + alloc.qty_received}</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold text-xs">
+                        +{alloc.qty_received}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-sm font-bold">
+                  <span className="text-[var(--text)]">Total Receiving</span>
+                  <span className="font-num text-[var(--accent)]">+{totalReceivingQty}</span>
+                </div>
+                {supplier.trim() && (
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <span className="text-[var(--text-muted)]">Supplier</span>
+                    <span className="font-semibold text-[var(--text)]">{supplier.trim()}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => setConfirmStep(false)}
+                disabled={isSubmitting}
+                className="px-4 py-2 rounded-lg border border-[var(--border)] text-sm font-semibold text-[var(--text)] cursor-pointer hover:bg-[var(--surface-hover)]"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSubmit}
+                disabled={isSubmitting}
+                data-testid="receive-confirm-submit"
+                className="px-4 py-2 rounded-lg text-sm font-bold text-white bg-[var(--accent)] hover:opacity-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {isSubmitting ? 'Receiving...' : 'Confirm & Receive'}
+              </button>
+            </div>
           </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
-            <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-[var(--border)] text-sm text-[var(--text)]">Cancel</button>
-            <button type="submit" className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[var(--accent)] disabled:opacity-50" disabled={isSubmitting}>
-              {isSubmitting ? 'Saving...' : 'Save'}
-            </button>
-          </div>
-        </form>
+        ) : (
+          <form onSubmit={handleProceedToConfirm} className="p-5 space-y-4">
+            {/* Product Search & Barcode Scan */}
+            <div ref={pickerRef} className="space-y-2 relative">
+              <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                Product
+              </span>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchInput}
+                    onChange={e => handleSearchChange(e.target.value)}
+                    onClick={() => setShowDropdown(true)}
+                    onKeyDown={handleSearchKeyDown}
+                    placeholder="Scan barcode or search product / SKU..."
+                    data-testid="receive-product-search"
+                    className={`${inputCls} pl-9 pr-8`}
+                  />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      onClick={() => { setSearchInput(''); setScanError(null); setShowDropdown(true); searchInputRef.current?.focus(); }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCameraScanner(true)}
+                  className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] hover:bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer shrink-0 flex items-center gap-1.5 text-xs font-semibold"
+                  title="Scan Barcode"
+                  aria-label="Scan Barcode"
+                  data-testid="receive-camera-btn"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span className="hidden sm:inline">Scan</span>
+                </button>
+              </div>
+
+              {scanError && (
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{scanError}</span>
+                </div>
+              )}
+
+              {showDropdown && (
+                <div className="absolute left-0 right-0 z-30 mt-1 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl max-h-56 overflow-y-auto divide-y divide-[var(--border)]">
+                  {filteredMatches.length === 0 ? (
+                    <div className="px-3 py-2.5 text-xs text-[var(--text-muted)]">No matching product</div>
+                  ) : (
+                    filteredMatches.map(p => {
+                      const mainA = getWhStockSafe(p, 'wh_main').available;
+                      const shopA = getWhStockSafe(p, 'wh_shop').available;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => selectProduct(p)}
+                          className="w-full px-3 py-2 text-left hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {p.photo_url ? (
+                              <img src={p.photo_url} alt="" className="w-7 h-7 rounded object-cover shrink-0" />
+                            ) : (
+                              <div className="w-7 h-7 rounded bg-[var(--surface-sunken)] flex items-center justify-center shrink-0">
+                                <Package className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[var(--text)] truncate">{p.display_name}</div>
+                              <div className="text-[11px] text-[var(--text-muted)] font-num truncate">
+                                {p.sku}{p.barcode ? ` · ${p.barcode}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-[11px] font-num text-[var(--text-secondary)] shrink-0">
+                            Store {mainA} · Outlet {shopA}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {selectedProduct && (
+                <div
+                  className="flex items-center justify-between gap-3 p-2.5 rounded-lg border border-[var(--accent)]/35 bg-[color-mix(in_srgb,var(--accent)_6%,transparent)]"
+                  data-testid="receive-selected-product"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {selectedProduct.photo_url ? (
+                      <img src={selectedProduct.photo_url} alt="" className="w-9 h-9 rounded-lg object-cover border border-[var(--border)] shrink-0" />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center shrink-0">
+                        <Package className="w-4 h-4 text-[var(--text-muted)]" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[var(--text)] truncate">{selectedProduct.display_name}</div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)] font-num">
+                        <span>{selectedProduct.sku}</span>
+                        {selectedProduct.barcode && (
+                          <span className="inline-flex items-center gap-1">
+                            <Barcode className="w-3 h-3" /> {selectedProduct.barcode}
+                          </span>
+                        )}
+                        <span className="text-[var(--text-muted)]">
+                          Store: {selectedMainAvail} · Outlet: {selectedShopAvail}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProductId('');
+                      setShowDropdown(true);
+                      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+                    }}
+                    className="text-xs font-semibold text-[var(--accent)] hover:underline shrink-0 cursor-pointer"
+                  >
+                    Change
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Location Selector (Default: Main Store) */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                Location
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLocationMode('wh_main')}
+                  data-testid="receive-loc-main"
+                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    locationMode === 'wh_main'
+                      ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                      : 'bg-[var(--surface-sunken)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  Main Store
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationMode('wh_shop')}
+                  data-testid="receive-loc-shop"
+                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    locationMode === 'wh_shop'
+                      ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                      : 'bg-[var(--surface-sunken)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  Outlet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationMode('split')}
+                  data-testid="receive-loc-split"
+                  className={`px-2.5 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    locationMode === 'split'
+                      ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                      : 'bg-[var(--surface-sunken)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  Split (Both)
+                </button>
+              </div>
+            </div>
+
+            {/* Quantity Input(s) */}
+            {locationMode === 'wh_main' && (
+              <Field label={`Main Store Quantity${selectedProduct ? ` (Current: ${selectedMainAvail})` : ''}`}>
+                <input
+                  ref={mainQtyInputRef}
+                  type="number"
+                  required
+                  min="1"
+                  value={mainQty}
+                  onChange={e => { setMainQty(e.target.value); setFormError(null); }}
+                  data-testid="receive-qty-main"
+                  className={inputCls}
+                />
+              </Field>
+            )}
+
+            {locationMode === 'wh_shop' && (
+              <Field label={`Outlet Quantity${selectedProduct ? ` (Current: ${selectedShopAvail})` : ''}`}>
+                <input
+                  ref={shopQtyInputRef}
+                  type="number"
+                  required
+                  min="1"
+                  value={shopQty}
+                  onChange={e => { setShopQty(e.target.value); setFormError(null); }}
+                  data-testid="receive-qty-shop"
+                  className={inputCls}
+                />
+              </Field>
+            )}
+
+            {locationMode === 'split' && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={`Main Store Qty${selectedProduct ? ` (${selectedMainAvail})` : ''}`}>
+                  <input
+                    ref={splitMainQtyInputRef}
+                    type="number"
+                    min="0"
+                    value={splitMainQty}
+                    onChange={e => { setSplitMainQty(e.target.value); setFormError(null); }}
+                    data-testid="receive-split-main"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label={`Outlet Qty${selectedProduct ? ` (${selectedShopAvail})` : ''}`}>
+                  <input
+                    type="number"
+                    min="0"
+                    value={splitShopQty}
+                    onChange={e => { setSplitShopQty(e.target.value); setFormError(null); }}
+                    data-testid="receive-split-shop"
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+            )}
+
+            <Field label="Supplier (optional)">
+              <input value={supplier} onChange={e => setSupplier(e.target.value)} className={inputCls} />
+            </Field>
+
+            {formError && (
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg border border-[var(--border)] text-sm text-[var(--text)] cursor-pointer">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                data-testid="receive-next-btn"
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[var(--accent)] disabled:opacity-50 cursor-pointer"
+              >
+                Receive Stock
+              </button>
+            </div>
+          </form>
+        )}
       </div>
+
+      <CameraBarcodeScannerModal
+        isOpen={showCameraScanner}
+        onClose={() => setShowCameraScanner(false)}
+        onScan={handleCameraScan}
+        title="Scan Product Barcode"
+      />
     </div>
   );
 };

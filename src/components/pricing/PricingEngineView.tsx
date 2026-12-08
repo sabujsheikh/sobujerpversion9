@@ -1,9 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
-  Zap,
   Search,
   ShieldCheck,
-  Sliders,
   X,
   Percent,
   Plus,
@@ -17,8 +15,6 @@ import {
   Clock,
   CheckCircle2,
   Trash2,
-  ChevronLeft,
-  ChevronRight,
   PencilLine,
   Upload,
   Barcode as BarcodeIcon,
@@ -28,7 +24,6 @@ import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import {
   Product,
-  RepricingSuggestion,
   PerfumeConcentration,
   PerfumeType,
   BundleComponent,
@@ -48,7 +43,6 @@ const GENDERS = ['Men', 'Women', 'Unisex'] as const;
 
 type PricingStatusFilter =
   | 'all'
-  | 'needs_repricing'
   | 'recently_repriced'
   | 'missing_cost'
   | 'out_of_stock'
@@ -76,7 +70,6 @@ type SortKey =
 
 interface PriceListRow {
   product: Product;
-  suggestion?: RepricingSuggestion;
   shopAvail: number;
   mainAvail: number;
   reserved: number;
@@ -85,22 +78,29 @@ interface PriceListRow {
   isOutOfStock: boolean;
   isLowStock: boolean;
   isRecentlyRepriced: boolean;
+  purchaseCost: number;
+  landingCost: number;
+  vatTax: number;
   avgCost: number;
   costMissing: boolean;
   retailPrice: number;
   wholesaleType: 'same_as_retail' | 'separate';
   effectiveWholesalePrice: number;
   retailMarginPct: number | null;
+  retailProfit: number | null;
   wholesaleMarginPct: number | null;
-  competitorPrice: number | null;
-  competitorName?: string;
-  suggestedPrice: number | null;
-  needsRepricing: boolean;
-  floorPrice: number;
+  wholesaleProfit: number | null;
 }
 
 const formatMarginPct = (pct: number | null): string =>
   pct === null || !Number.isFinite(pct) ? 'Cost Pending' : `${pct.toFixed(1)}%`;
+
+const formatProfitTaka = (profit: number | null): string => {
+  if (profit === null || !Number.isFinite(profit)) return 'Cost Pending';
+  const rounded = Math.round(profit);
+  const absFormatted = Math.abs(rounded).toLocaleString();
+  return rounded >= 0 ? `+\u09F3${absFormatted}` : `-\u09F3${absFormatted}`;
+};
 
 const getWarehouseAvailable = (p: Product, warehouseId: string): number => {
   const byWh = p.stock_by_warehouse?.find((w) => w.warehouse_id === warehouseId);
@@ -122,11 +122,8 @@ const getEffectiveWholesaleType = (p: Product): 'same_as_retail' | 'separate' =>
 export const PricingEngineView: React.FC = () => {
   const {
     products,
-    repricingSuggestions,
-    pricingRules,
     pricingCampaigns,
     settings,
-    savePricingRule,
     applyRepricing,
     createProduct,
     updateProduct,
@@ -163,25 +160,6 @@ export const PricingEngineView: React.FC = () => {
   // Text-selection guard for row click
   const rowPointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Rule Modal state
-  const activeRule = pricingRules[0] || {
-    id: 'rule_default',
-    name: 'Dynamic Market Undercut & Cost-Plus Guardrail',
-    strategy: 'competitor_undercut' as const,
-    minimum_margin_percent: 20,
-    target_margin_percent: 35,
-    max_discount_percent: 15,
-    undercut_amount: 50,
-    active: true,
-  };
-  const [showRuleModal, setShowRuleModal] = useState(false);
-  const [minMargin, setMinMargin] = useState<number>(activeRule.minimum_margin_percent);
-  const [targetMargin, setTargetMargin] = useState<number>(activeRule.target_margin_percent);
-  const [undercutAmount, setUndercutAmount] = useState<number>(activeRule.undercut_amount);
-  const [strategy, setStrategy] = useState<string>(activeRule.strategy);
-  const [ruleError, setRuleError] = useState<string | null>(null);
-  const [isSavingRule, setIsSavingRule] = useState(false);
-
   // Add / Edit Product Modal state
   const [productFormState, setProductFormState] = useState<{
     mode: 'create' | 'edit';
@@ -194,7 +172,6 @@ export const PricingEngineView: React.FC = () => {
   // Reprice / Edit Price Modal state
   const [repriceTarget, setRepriceTarget] = useState<{
     row: PriceListRow;
-    prefillSuggested?: boolean;
     readOnly?: boolean;
   } | null>(null);
 
@@ -234,28 +211,19 @@ export const PricingEngineView: React.FC = () => {
         setRepriceTarget(null);
       } else if (productFormState) {
         setProductFormState(null);
-      } else if (showRuleModal) {
-        setShowRuleModal(false);
       } else if (viewProductId) {
         setViewProductId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [repriceTarget, productFormState, showRuleModal, viewProductId]);
-
-  const suggestionByProductId = useMemo(() => {
-    const map = new Map<string, RepricingSuggestion>();
-    repricingSuggestions.forEach((s) => map.set(s.product_id, s));
-    return map;
-  }, [repricingSuggestions]);
+  }, [repriceTarget, productFormState, viewProductId]);
 
   const rows: PriceListRow[] = useMemo(() => {
     const nowMs = Date.now();
     const highlightMs = highlightHours * 3600000;
 
     return products.map((p) => {
-      const s = suggestionByProductId.get(p.id);
       const shopAvail = getWarehouseAvailable(p, 'wh_shop');
       const mainAvail = getWarehouseAvailable(p, 'wh_main');
       const totalAvail =
@@ -273,6 +241,9 @@ export const PricingEngineView: React.FC = () => {
       const updatedTs = p.price_updated_at ? new Date(p.price_updated_at).getTime() : NaN;
       const isRecentlyRepriced = Number.isFinite(updatedTs) && nowMs - updatedTs <= highlightMs;
 
+      const purchaseCost = Number(p.purchase_cost || 0);
+      const landingCost = Number(p.landing_cost || 0);
+      const vatTax = Number(p.vat_tax || 0);
       const avgCost = Number(p.avg_cost || 0);
       const costMissing = !Number.isFinite(avgCost) || avgCost <= 0;
       const retailPrice = Number(p.selling_price || 0);
@@ -281,6 +252,9 @@ export const PricingEngineView: React.FC = () => {
       const effectiveWholesalePrice =
         wholesaleType === 'separate' && storedWholesale > 0 ? storedWholesale : retailPrice;
 
+      const retailProfit = !costMissing && retailPrice > 0 ? retailPrice - avgCost : null;
+      const wholesaleProfit =
+        !costMissing && effectiveWholesalePrice > 0 ? effectiveWholesalePrice - avgCost : null;
       const retailMarginPct =
         !costMissing && retailPrice > 0 ? ((retailPrice - avgCost) / retailPrice) * 100 : null;
       const wholesaleMarginPct =
@@ -288,15 +262,8 @@ export const PricingEngineView: React.FC = () => {
           ? ((effectiveWholesalePrice - avgCost) / effectiveWholesalePrice) * 100
           : null;
 
-      const suggestedPrice =
-        s && !costMissing && !s.cost_missing ? Number(s.suggested_price) : null;
-      const needsRepricing = Boolean(
-        s && !s.cost_missing && s.status !== 'optimal' && suggestedPrice !== null
-      );
-
       return {
         product: p,
-        suggestion: s,
         shopAvail,
         mainAvail,
         reserved,
@@ -305,21 +272,21 @@ export const PricingEngineView: React.FC = () => {
         isOutOfStock,
         isLowStock,
         isRecentlyRepriced,
+        purchaseCost,
+        landingCost,
+        vatTax,
         avgCost,
         costMissing,
         retailPrice,
         wholesaleType,
         effectiveWholesalePrice,
         retailMarginPct,
+        retailProfit,
         wholesaleMarginPct,
-        competitorPrice: s?.lowest_competitor_price ?? null,
-        competitorName: s?.lowest_competitor_name,
-        suggestedPrice,
-        needsRepricing,
-        floorPrice: s?.floor_price ?? 0,
+        wholesaleProfit,
       };
     });
-  }, [products, suggestionByProductId, highlightHours]);
+  }, [products, highlightHours]);
 
   const viewRow = useMemo(
     () => (viewProductId ? rows.find((r) => r.product.id === viewProductId) || null : null),
@@ -337,7 +304,6 @@ export const PricingEngineView: React.FC = () => {
   const kpis = useMemo(() => {
     return {
       totalCount: rows.length,
-      needsRepricingCount: rows.filter((r) => r.needsRepricing).length,
       recentlyRepricedCount: rows.filter((r) => r.isRecentlyRepriced).length,
       missingCostCount: rows.filter((r) => r.costMissing).length,
       outOfStockCount: rows.filter((r) => r.isOutOfStock).length,
@@ -364,7 +330,6 @@ export const PricingEngineView: React.FC = () => {
       if (stockFilter === 'low_stock' && !r.isLowStock) return false;
       if (stockFilter === 'in_stock' && (r.isOutOfStock || r.isLowStock)) return false;
 
-      if (pricingFilter === 'needs_repricing' && !r.needsRepricing) return false;
       if (pricingFilter === 'recently_repriced' && !r.isRecentlyRepriced) return false;
       if (pricingFilter === 'missing_cost' && !r.costMissing) return false;
       if (pricingFilter === 'out_of_stock' && !r.isOutOfStock) return false;
@@ -524,26 +489,6 @@ export const PricingEngineView: React.FC = () => {
     setViewProductId(productId);
   };
 
-  const handleSaveRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRuleError(null);
-    setIsSavingRule(true);
-    try {
-      await savePricingRule({
-        ...activeRule,
-        strategy,
-        minimum_margin_percent: Number(minMargin),
-        target_margin_percent: Number(targetMargin),
-        undercut_amount: Number(undercutAmount),
-      });
-      setShowRuleModal(false);
-    } catch (err: any) {
-      setRuleError(err.message || 'Failed to save pricing rule');
-    } finally {
-      setIsSavingRule(false);
-    }
-  };
-
   const frozenCols = {
     sku: 'freeze-col md:left-0',
     brand: 'freeze-col md:left-[72px]',
@@ -566,7 +511,7 @@ export const PricingEngineView: React.FC = () => {
             Product Price List
           </h1>
           <span className="text-[11px] text-[var(--text-muted)]">
-            Product &amp; Pricing &bull; Full catalog, stock &amp; authorized repricing
+            Product &amp; Pricing &bull; Catalog, cost breakdown, margin &amp; manual pricing
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -578,16 +523,6 @@ export const PricingEngineView: React.FC = () => {
             >
               <Plus className="w-3.5 h-3.5" />
               Add Product
-            </button>
-          )}
-          {can('manage_pricing') && (
-            <button
-              type="button"
-              onClick={() => setShowRuleModal(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-hover)] shadow-2xs cursor-pointer"
-            >
-              <Sliders className="w-3.5 h-3.5 text-[var(--accent)]" />
-              Configure Margin Guardrails
             </button>
           )}
         </div>
@@ -626,7 +561,7 @@ export const PricingEngineView: React.FC = () => {
       )}
 
       {/* Slim Compact KPI Strip */}
-      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="shrink-0 grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div className="bg-[var(--surface)] border border-[var(--border)] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2 shadow-2xs">
           <div className="min-w-0">
             <div className="text-[10px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
@@ -639,23 +574,6 @@ export const PricingEngineView: React.FC = () => {
           </div>
           <div className="text-sm font-bold text-[var(--text)] tabular-nums shrink-0">
             {kpis.totalCount} SKUs
-          </div>
-        </div>
-
-        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2 shadow-2xs">
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
-              <Zap className="w-3 h-3 text-[var(--status-amber)] shrink-0" />
-              Needs Repricing
-            </div>
-            <div className="text-[10px] text-[var(--text-muted)] truncate">
-              {canViewCost
-                ? `Floor ${activeRule.minimum_margin_percent}% / Target ${activeRule.target_margin_percent}%`
-                : 'Rule & market checks'}
-            </div>
-          </div>
-          <div className="text-sm font-bold text-[var(--status-amber)] tabular-nums shrink-0">
-            {kpis.needsRepricingCount} SKUs
           </div>
         </div>
 
@@ -744,7 +662,6 @@ export const PricingEngineView: React.FC = () => {
               className="pricing-filter-control h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-semibold"
             >
               <option value="all">All Products</option>
-              <option value="needs_repricing">Needs Repricing</option>
               <option value="recently_repriced">Recently Repriced</option>
               <option value="missing_cost">Missing Cost</option>
               <option value="out_of_stock">Out of Stock</option>
@@ -758,7 +675,6 @@ export const PricingEngineView: React.FC = () => {
           {(
             [
               ['all', `All Products (${kpis.totalCount})`],
-              ['needs_repricing', `Needs Repricing (${kpis.needsRepricingCount})`],
               ['recently_repriced', `Recently Repriced (${kpis.recentlyRepricedCount})`],
               ...(canViewCost ? [['missing_cost', `Missing Cost (${kpis.missingCostCount})`] as const] : []),
               ['out_of_stock', `Out of Stock (${kpis.outOfStockCount})`],
@@ -804,7 +720,7 @@ export const PricingEngineView: React.FC = () => {
         >
           <table
             className="pricing-sheet-table w-full"
-            style={{ minWidth: `${canViewCost ? 1312 : 1056}px` }}
+            style={{ minWidth: `${canViewCost ? 1360 : 1090}px` }}
           >
             {/* Pixel-locked colgroup guarantees exact freeze-pane alignment on all viewports; Last col absorbs any extra width */}
             <colgroup>
@@ -818,12 +734,12 @@ export const PricingEngineView: React.FC = () => {
               <col style={{ width: '78px' }} />
               <col style={{ width: '70px' }} />
               <col style={{ width: '74px' }} />
-              {canViewCost && <col style={{ width: '96px' }} />}
+              {canViewCost && <col style={{ width: '98px' }} />}
               <col style={{ width: '86px' }} />
               <col style={{ width: '98px' }} />
-              {canViewCost && <col style={{ width: '78px' }} />}
-              {canViewCost && <col style={{ width: '82px' }} />}
-              <col style={{ minWidth: '96px' }} />
+              {canViewCost && <col style={{ width: '94px' }} />}
+              {canViewCost && <col style={{ width: '98px' }} />}
+              <col style={{ minWidth: '142px' }} />
             </colgroup>
             <thead>
               <tr>
@@ -1106,15 +1022,20 @@ export const PricingEngineView: React.FC = () => {
                               Cost Pending
                             </span>
                           ) : (
-                            <span
-                              className={`font-bold ${
-                                row.retailMarginPct < activeRule.minimum_margin_percent
-                                  ? 'text-[var(--status-red)]'
-                                  : 'text-[var(--status-green)]'
-                              }`}
-                            >
-                              {formatMarginPct(row.retailMarginPct)}
-                            </span>
+                            <div className="leading-tight">
+                              <div
+                                className={`font-bold ${
+                                  row.retailMarginPct <= 0
+                                    ? 'text-[var(--status-red)]'
+                                    : 'text-[var(--status-green)]'
+                                }`}
+                              >
+                                {formatMarginPct(row.retailMarginPct)}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-muted)]">
+                                {formatProfitTaka(row.retailProfit)}
+                              </div>
+                            </div>
                           )}
                         </td>
                       )}
@@ -1126,27 +1047,48 @@ export const PricingEngineView: React.FC = () => {
                               Cost Pending
                             </span>
                           ) : (
-                            <span
-                              className={`font-bold ${
-                                row.wholesaleMarginPct < activeRule.minimum_margin_percent
-                                  ? 'text-[var(--status-red)]'
-                                  : 'text-[var(--status-green)]'
-                              }`}
-                            >
-                              {formatMarginPct(row.wholesaleMarginPct)}
-                            </span>
+                            <div className="leading-tight">
+                              <div
+                                className={`font-bold ${
+                                  row.wholesaleMarginPct <= 0
+                                    ? 'text-[var(--status-red)]'
+                                    : 'text-[var(--status-green)]'
+                                }`}
+                              >
+                                {formatMarginPct(row.wholesaleMarginPct)}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-muted)]">
+                                {formatProfitTaka(row.wholesaleProfit)}
+                              </div>
+                            </div>
                           )}
                         </td>
                       )}
 
                       <td className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums whitespace-nowrap">
-                        {p.price_updated_at
-                          ? new Date(p.price_updated_at).toLocaleDateString('en-GB', {
-                              day: '2-digit',
-                              month: 'short',
-                              year: 'numeric',
-                            })
-                          : '\u2014'}
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            {p.price_updated_at
+                              ? new Date(p.price_updated_at).toLocaleDateString('en-GB', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                })
+                              : '\u2014'}
+                          </span>
+                          {(canEditMetadata || canEditPrices) && (
+                            <button
+                              type="button"
+                              data-no-row-click
+                              onClick={() => setProductFormState({ mode: 'edit', product: p })}
+                              aria-label={`Edit ${p.display_name}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--surface)] font-sans text-[10px] font-bold text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer shrink-0"
+                            >
+                              <PencilLine className="w-3 h-3" />
+                              Edit
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1164,17 +1106,16 @@ export const PricingEngineView: React.FC = () => {
           canViewCost={canViewCost}
           canEditPrices={canEditPrices}
           canEditMetadata={canEditMetadata}
-          minMarginFloor={activeRule.minimum_margin_percent}
           onClose={() => setViewProductId(null)}
           onEditProduct={() => {
             const target = viewRow.product;
             setViewProductId(null);
             setProductFormState({ mode: 'edit', product: target });
           }}
-          onReprice={(prefillSuggested = false) => {
+          onReprice={() => {
             const targetRow = viewRow;
             setViewProductId(null);
-            setRepriceTarget({ row: targetRow, prefillSuggested });
+            setRepriceTarget({ row: targetRow });
           }}
         />
       )}
@@ -1188,7 +1129,6 @@ export const PricingEngineView: React.FC = () => {
           isOwner={isOwner}
           canEditPrices={canEditPrices}
           canViewCost={canViewCost}
-          minMarginFloor={activeRule.minimum_margin_percent}
           onClose={() => setProductFormState(null)}
           onSubmitCreate={async (payload) => {
             const created = await createProduct(payload);
@@ -1209,123 +1149,15 @@ export const PricingEngineView: React.FC = () => {
       {repriceTarget && (
         <RepriceConfirmationModal
           row={repriceTarget.row}
-          prefillSuggested={Boolean(repriceTarget.prefillSuggested)}
           readOnly={Boolean(repriceTarget.readOnly)}
           canViewCost={canViewCost}
-          minMarginFloor={activeRule.minimum_margin_percent}
           onClose={() => setRepriceTarget(null)}
           onConfirm={async (payload) => {
             await applyRepricing(payload);
             setRepriceTarget(null);
-            setPageSuccess(`Updated prices for ${repriceTarget.row.product.display_name}.`);
+            setPageSuccess(`Updated pricing for ${repriceTarget.row.product.display_name}.`);
           }}
         />
-      )}
-
-      {/* Configure Margin Rules Modal */}
-      {showRuleModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowRuleModal(false)}
-        >
-          <div
-            className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-md overflow-hidden shadow-2xl text-xs"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
-              <div className="flex items-center gap-2">
-                <Sliders className="w-5 h-5 text-[var(--accent)]" />
-                <div>
-                  <h3 className="text-sm font-bold text-[var(--text)]">Configure Margin &amp; Repricing Rules</h3>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Guardrails protecting retail &amp; wholesale profitability
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowRuleModal(false)}
-                className="text-[var(--text-muted)] hover:text-[var(--text)] p-1 cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveRule} className="p-5 space-y-4">
-              <div>
-                <label className="block font-bold text-[var(--text)] mb-1">Repricing Strategy</label>
-                <select
-                  value={strategy}
-                  onChange={(e) => setStrategy(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-semibold"
-                >
-                  <option value="competitor_undercut">Competitor Undercut</option>
-                  <option value="market_match">Market Average Match</option>
-                  <option value="cost_plus">Cost-Plus Margin Target</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-[var(--text)] mb-1">Min Floor (%)</label>
-                  <input
-                    type="number"
-                    min="5"
-                    max="60"
-                    value={minMargin}
-                    onChange={(e) => setMinMargin(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--status-red)] font-mono font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[var(--text)] mb-1">Target (%)</label>
-                  <input
-                    type="number"
-                    min="10"
-                    max="85"
-                    value={targetMargin}
-                    onChange={(e) => setTargetMargin(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--status-green)] font-mono font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[var(--text)] mb-1">Undercut (&#2547;)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={undercutAmount}
-                    onChange={(e) => setUndercutAmount(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-mono font-bold tabular-nums"
-                  />
-                </div>
-              </div>
-
-              {ruleError && (
-                <div className="px-3 py-2 rounded-lg text-xs font-semibold text-[var(--status-red)] bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)]">
-                  {ruleError}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-3 pt-4 border-t border-[var(--border)]">
-                <button
-                  type="button"
-                  onClick={() => setShowRuleModal(false)}
-                  className="px-4 py-2 bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-xs font-bold rounded-lg hover:bg-[var(--surface-hover)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingRule}
-                  className="px-5 py-2 bg-[var(--accent)] text-white text-xs font-bold rounded-lg hover:opacity-90 shadow-sm cursor-pointer disabled:opacity-50"
-                >
-                  {isSavingRule ? 'Saving...' : 'Save Rules'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
     </div>
   );
@@ -1337,16 +1169,14 @@ const ProductPricingViewModal: React.FC<{
   canViewCost: boolean;
   canEditPrices: boolean;
   canEditMetadata: boolean;
-  minMarginFloor: number;
   onClose: () => void;
   onEditProduct: () => void;
-  onReprice: (prefillSuggested?: boolean) => void;
+  onReprice: () => void;
 }> = ({
   row,
   canViewCost,
   canEditPrices,
   canEditMetadata,
-  minMarginFloor,
   onClose,
   onEditProduct,
   onReprice,
@@ -1471,7 +1301,7 @@ const ProductPricingViewModal: React.FC<{
               </div>
               {canViewCost && (
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Avg Landed Cost</div>
+                  <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Total Landed Cost</div>
                   <div className="text-sm font-mono font-bold tabular-nums">
                     {row.costMissing ? (
                       <span className="text-[var(--status-amber)]">Cost Pending</span>
@@ -1479,6 +1309,11 @@ const ProductPricingViewModal: React.FC<{
                       `\u09F3${row.avgCost.toLocaleString()}`
                     )}
                   </div>
+                  {(row.purchaseCost > 0 || row.landingCost > 0 || row.vatTax > 0) && (
+                    <div className="text-[10px] text-[var(--text-muted)] font-mono">
+                      Buy &#2547;{row.purchaseCost.toLocaleString()} + Land &#2547;{row.landingCost.toLocaleString()} + VAT &#2547;{row.vatTax.toLocaleString()}
+                    </div>
+                  )}
                 </div>
               )}
               {canViewCost && (
@@ -1486,26 +1321,35 @@ const ProductPricingViewModal: React.FC<{
                   <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
                     Retail / Wholesale Margin
                   </div>
-                  <div className="text-sm font-mono font-bold tabular-nums">
-                    <span
-                      className={
-                        row.retailMarginPct !== null && row.retailMarginPct < minMarginFloor
-                          ? 'text-[var(--status-red)]'
-                          : 'text-[var(--status-green)]'
-                      }
-                    >
-                      {formatMarginPct(row.retailMarginPct)}
-                    </span>
-                    <span className="text-[var(--text-muted)] mx-1">/</span>
-                    <span
-                      className={
-                        row.wholesaleMarginPct !== null && row.wholesaleMarginPct < minMarginFloor
-                          ? 'text-[var(--status-red)]'
-                          : 'text-[var(--status-green)]'
-                      }
-                    >
-                      {formatMarginPct(row.wholesaleMarginPct)}
-                    </span>
+                  <div className="text-xs font-mono font-bold tabular-nums space-y-0.5">
+                    <div>
+                      <span className="text-[10px] text-[var(--text-muted)] font-sans mr-1">Retail:</span>
+                      <span
+                        className={
+                          row.retailMarginPct !== null && row.retailMarginPct <= 0
+                            ? 'text-[var(--status-red)]'
+                            : 'text-[var(--status-green)]'
+                        }
+                      >
+                        {row.costMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(row.retailProfit)} (${formatMarginPct(row.retailMarginPct)})`}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[var(--text-muted)] font-sans mr-1">Wholesale:</span>
+                      <span
+                        className={
+                          row.wholesaleMarginPct !== null && row.wholesaleMarginPct <= 0
+                            ? 'text-[var(--status-red)]'
+                            : 'text-[var(--status-green)]'
+                        }
+                      >
+                        {row.costMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(row.wholesaleProfit)} (${formatMarginPct(row.wholesaleMarginPct)})`}
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1533,12 +1377,10 @@ const ProductPricingViewModal: React.FC<{
               <div>
                 <div className="text-[10px] font-sans font-bold uppercase text-[var(--text-muted)]">Shop Floor Avail</div>
                 <div className="font-bold text-[var(--text)]">{row.shopAvail}</div>
-                {p.location_shop && <div className="text-[10px] font-sans text-[var(--text-muted)]">Loc: {p.location_shop}</div>}
               </div>
               <div>
                 <div className="text-[10px] font-sans font-bold uppercase text-[var(--text-muted)]">Main Store Avail</div>
                 <div className="font-bold text-[var(--text)]">{row.mainAvail}</div>
-                {p.location_main && <div className="text-[10px] font-sans text-[var(--text-muted)]">Loc: {p.location_main}</div>}
               </div>
               <div>
                 <div className="text-[10px] font-sans font-bold uppercase text-[var(--text-muted)]">Reserved / Total Avail</div>
@@ -1547,9 +1389,9 @@ const ProductPricingViewModal: React.FC<{
                 </div>
               </div>
               <div>
-                <div className="text-[10px] font-sans font-bold uppercase text-[var(--text-muted)]">Low-Stock / Tracking</div>
+                <div className="text-[10px] font-sans font-bold uppercase text-[var(--text-muted)]">Low-Stock Alert</div>
                 <div className="font-sans font-semibold text-[var(--text)]">
-                  Threshold {row.threshold} &bull; {p.batch_tracked === false ? 'Unbatched' : 'Batch Tracked'}
+                  Threshold {row.threshold}
                 </div>
               </div>
             </div>
@@ -1593,21 +1435,11 @@ const ProductPricingViewModal: React.FC<{
             {canEditPrices && (
               <button
                 type="button"
-                onClick={() => onReprice(false)}
+                onClick={onReprice}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] font-bold hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5 text-[var(--accent)]" />
                 Reprice
-              </button>
-            )}
-            {canEditPrices && row.suggestedPrice !== null && row.suggestedPrice !== row.retailPrice && (
-              <button
-                type="button"
-                onClick={() => onReprice(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent)] text-white font-bold hover:opacity-90 cursor-pointer"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                Apply Suggested (&#2547;{row.suggestedPrice.toLocaleString()})
               </button>
             )}
           </div>
@@ -1632,7 +1464,6 @@ const ProductFormModal: React.FC<{
   isOwner: boolean;
   canEditPrices: boolean;
   canViewCost: boolean;
-  minMarginFloor: number;
   onClose: () => void;
   onSubmitCreate: (payload: any) => Promise<void>;
   onSubmitEdit: (id: string, payload: any) => Promise<void>;
@@ -1643,7 +1474,6 @@ const ProductFormModal: React.FC<{
   isOwner,
   canEditPrices,
   canViewCost,
-  minMarginFloor,
   onClose,
   onSubmitCreate,
   onSubmitEdit,
@@ -1683,15 +1513,30 @@ const ProductFormModal: React.FC<{
     initialProduct?.bundle_components || []
   );
 
-  // Section 2: Inventory Information
-  const [locationShop, setLocationShop] = useState(initialProduct?.location_shop || '');
-  const [locationMain, setLocationMain] = useState(initialProduct?.location_main || '');
+  // Section 2: Inventory Information (low stock threshold only; batch tracking stays true under the hood)
   const [lowStockThreshold, setLowStockThreshold] = useState(
     String(initialProduct?.low_stock_threshold ?? 3)
   );
-  const [batchTracked, setBatchTracked] = useState(initialProduct?.batch_tracked !== false);
 
-  // Section 3: Pricing Information
+  // Section 3: Pricing & Cost Information
+  const initialPurchaseCost = Number(initialProduct?.purchase_cost ?? 0);
+  const initialLandingCost = Number(initialProduct?.landing_cost ?? 0);
+  const initialVatTax = Number(initialProduct?.vat_tax ?? 0);
+  const initialAvgCost = Number(initialProduct?.avg_cost ?? 0);
+
+  const [purchaseCost, setPurchaseCost] = useState(
+    initialPurchaseCost > 0 ? String(initialPurchaseCost) : ''
+  );
+  const [landingCost, setLandingCost] = useState(
+    initialLandingCost > 0 ? String(initialLandingCost) : ''
+  );
+  const [vatTax, setVatTax] = useState(
+    initialVatTax > 0 ? String(initialVatTax) : ''
+  );
+  const [totalLandedCost, setTotalLandedCost] = useState(
+    initialAvgCost > 0 ? String(initialAvgCost) : ''
+  );
+
   const initialWholesaleType = initialProduct
     ? getEffectiveWholesaleType(initialProduct)
     : 'same_as_retail';
@@ -1711,7 +1556,7 @@ const ProductFormModal: React.FC<{
     initialProduct ? String(initialWholesaleNum) : ''
   );
 
-  // Price confirmation step when prices change in edit mode
+  // Price confirmation step when prices/costs change in edit mode
   const [confirmPriceStep, setConfirmPriceStep] = useState(false);
   const [priceChangeReason, setPriceChangeReason] = useState('');
 
@@ -1745,8 +1590,45 @@ const ProductFormModal: React.FC<{
     reader.readAsDataURL(file);
   };
 
-  const avgCostNum = Number(initialProduct?.avg_cost || 0);
+  const updateBreakdownField = (
+    field: 'purchase' | 'landing' | 'vat',
+    nextVal: string
+  ) => {
+    const nextP = field === 'purchase' ? nextVal : purchaseCost;
+    const nextL = field === 'landing' ? nextVal : landingCost;
+    const nextV = field === 'vat' ? nextVal : vatTax;
+    if (field === 'purchase') setPurchaseCost(nextVal);
+    if (field === 'landing') setLandingCost(nextVal);
+    if (field === 'vat') setVatTax(nextVal);
+
+    const anyEntered =
+      nextP.trim() !== '' || nextL.trim() !== '' || nextV.trim() !== '';
+    if (anyEntered) {
+      const sum =
+        (Math.max(0, Number(nextP) || 0)) +
+        (Math.max(0, Number(nextL) || 0)) +
+        (Math.max(0, Number(nextV) || 0));
+      setTotalLandedCost(String(sum));
+    } else {
+      setTotalLandedCost('');
+    }
+  };
+
+  const parsedPurchaseCost = purchaseCost.trim() === '' ? 0 : Math.max(0, Number(purchaseCost) || 0);
+  const parsedLandingCost = landingCost.trim() === '' ? 0 : Math.max(0, Number(landingCost) || 0);
+  const parsedVatTax = vatTax.trim() === '' ? 0 : Math.max(0, Number(vatTax) || 0);
+  const hasBreakdownInput =
+    purchaseCost.trim() !== '' || landingCost.trim() !== '' || vatTax.trim() !== '';
+  const hasAnyCostInput = totalLandedCost.trim() !== '' || hasBreakdownInput;
+
+  const avgCostNum =
+    totalLandedCost.trim() !== ''
+      ? Math.max(0, Number(totalLandedCost) || 0)
+      : hasBreakdownInput
+      ? parsedPurchaseCost + parsedLandingCost + parsedVatTax
+      : 0;
   const costMissing = !Number.isFinite(avgCostNum) || avgCostNum <= 0;
+
   const retailNum = Number(sellingPrice);
   const effectiveWholesaleNum =
     wholesaleType === 'separate' ? Number(wholesalePrice) || 0 : retailNum;
@@ -1756,7 +1638,12 @@ const ProductFormModal: React.FC<{
     canEditPrices &&
     (retailNum !== initialRetailNum ||
       wholesaleType !== initialWholesaleType ||
-      effectiveWholesaleNum !== initialWholesaleNum);
+      effectiveWholesaleNum !== initialWholesaleNum ||
+      (canViewCost &&
+        (avgCostNum !== initialAvgCost ||
+          parsedPurchaseCost !== initialPurchaseCost ||
+          parsedLandingCost !== initialLandingCost ||
+          parsedVatTax !== initialVatTax)));
 
   const buildPayload = () => ({
     brand: brand.trim(),
@@ -1777,10 +1664,16 @@ const ProductFormModal: React.FC<{
     manual_verify_allowed: isOwner ? manualVerifyAllowed : undefined,
     is_bundle: isBundle,
     bundle_components: isBundle ? bundleComponents : [],
-    location_shop: locationShop.trim() || undefined,
-    location_main: locationMain.trim() || undefined,
     low_stock_threshold: Number(lowStockThreshold) || 3,
-    batch_tracked: batchTracked,
+    batch_tracked: isEdit ? (initialProduct?.batch_tracked ?? true) : true,
+    ...(canViewCost && (isEdit || hasAnyCostInput)
+      ? {
+          purchase_cost: parsedPurchaseCost,
+          landing_cost: parsedLandingCost,
+          vat_tax: parsedVatTax,
+          avg_cost: avgCostNum,
+        }
+      : {}),
     ...(canEditPrices
       ? {
           selling_price: retailNum,
@@ -1848,14 +1741,9 @@ const ProductFormModal: React.FC<{
       return;
     }
 
-    // If prices changed during Edit Product, pause on Confirmation step to confirm prices & reason
+    // If prices or cost changed during Edit Product, show summary confirmation step
     if (pricesChangedInEdit && !confirmPriceStep) {
       setConfirmPriceStep(true);
-      return;
-    }
-
-    if (pricesChangedInEdit && !priceChangeReason.trim()) {
-      setError('Please enter a reason for the retail or wholesale price update.');
       return;
     }
 
@@ -1865,7 +1753,9 @@ const ProductFormModal: React.FC<{
       if (isEdit && initialProduct) {
         await onSubmitEdit(initialProduct.id, {
           ...payload,
-          ...(pricesChangedInEdit ? { price_change_reason: priceChangeReason.trim() } : {}),
+          ...(pricesChangedInEdit
+            ? { price_change_reason: priceChangeReason.trim() || 'Manual pricing update' }
+            : {}),
         });
       } else {
         await onSubmitCreate(payload);
@@ -1880,8 +1770,11 @@ const ProductFormModal: React.FC<{
   const inputCls =
     'w-full px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-xs text-[var(--text)] focus:outline-hidden focus:ring-2 focus:ring-[var(--accent)]';
 
+  const projRetailProfit = !costMissing && retailNum > 0 ? retailNum - avgCostNum : null;
   const projRetailMargin =
     !costMissing && retailNum > 0 ? ((retailNum - avgCostNum) / retailNum) * 100 : null;
+  const projWsProfit =
+    !costMissing && effectiveWholesaleNum > 0 ? effectiveWholesaleNum - avgCostNum : null;
   const projWsMargin =
     !costMissing && effectiveWholesaleNum > 0
       ? ((effectiveWholesaleNum - avgCostNum) / effectiveWholesaleNum) * 100
@@ -1908,8 +1801,8 @@ const ProductFormModal: React.FC<{
             </h2>
             <p className="text-[11px] text-[var(--text-muted)]">
               {confirmPriceStep
-                ? 'Review price changes, projected margin, and enter reason before saving'
-                : 'Manage product metadata, optional barcode & image, inventory rules, and selling prices'}
+                ? 'Review cost, selling price, and projected margin before saving'
+                : 'Manage product details, landed cost breakdown, and retail/wholesale pricing'}
             </p>
           </div>
           <button
@@ -1926,6 +1819,15 @@ const ProductFormModal: React.FC<{
           {confirmPriceStep && isEdit ? (
             <div className="p-5 space-y-4 overflow-y-auto flex-1">
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-sunken)] divide-y divide-[var(--border)]">
+                {canViewCost && (
+                  <div className="px-3.5 py-2.5 flex justify-between items-center">
+                    <span className="text-[var(--text-secondary)]">Total Landed Cost</span>
+                    <span className="font-mono font-bold text-[var(--text)]">
+                      {initialAvgCost > 0 ? `\u09F3${initialAvgCost.toLocaleString()}` : 'Pending'} &rarr;{' '}
+                      {costMissing ? 'Cost Pending' : `\u09F3${avgCostNum.toLocaleString()}`}
+                    </span>
+                  </div>
+                )}
                 <div className="px-3.5 py-2.5 flex justify-between items-center">
                   <span className="text-[var(--text-secondary)]">Retail Price</span>
                   <span className="font-mono font-bold text-[var(--text)]">
@@ -1941,51 +1843,46 @@ const ProductFormModal: React.FC<{
                   </span>
                 </div>
                 {canViewCost && (
-                  <>
-                    <div className="px-3.5 py-2.5 flex justify-between items-center">
-                      <span className="text-[var(--text-secondary)]">Average Landed Cost</span>
-                      <span className="font-mono font-bold text-[var(--text)]">
-                        {costMissing ? 'Cost Pending' : `\u09F3${avgCostNum.toLocaleString()}`}
+                  <div className="px-3.5 py-2.5 flex justify-between items-center">
+                    <span className="text-[var(--text-secondary)]">Projected Retail / Wholesale Margin</span>
+                    <span className="font-mono font-bold text-[var(--text)]">
+                      <span
+                        className={
+                          projRetailMargin !== null && projRetailMargin <= 0
+                            ? 'text-[var(--status-red)]'
+                            : 'text-[var(--status-green)]'
+                        }
+                      >
+                        {costMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projRetailProfit)} (${formatMarginPct(projRetailMargin)})`}
                       </span>
-                    </div>
-                    <div className="px-3.5 py-2.5 flex justify-between items-center">
-                      <span className="text-[var(--text-secondary)]">Projected Retail / Wholesale Margin</span>
-                      <span className="font-mono font-bold text-[var(--text)]">
-                        <span
-                          className={
-                            projRetailMargin !== null && projRetailMargin < minMarginFloor
-                              ? 'text-[var(--status-red)]'
-                              : 'text-[var(--status-green)]'
-                          }
-                        >
-                          {formatMarginPct(projRetailMargin)}
-                        </span>
-                        {' / '}
-                        <span
-                          className={
-                            projWsMargin !== null && projWsMargin < minMarginFloor
-                              ? 'text-[var(--status-red)]'
-                              : 'text-[var(--status-green)]'
-                          }
-                        >
-                          {formatMarginPct(projWsMargin)}
-                        </span>
+                      {' / '}
+                      <span
+                        className={
+                          projWsMargin !== null && projWsMargin <= 0
+                            ? 'text-[var(--status-red)]'
+                            : 'text-[var(--status-green)]'
+                        }
+                      >
+                        {costMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projWsProfit)} (${formatMarginPct(projWsMargin)})`}
                       </span>
-                    </div>
-                  </>
+                    </span>
+                  </div>
                 )}
               </div>
 
               <div>
                 <label className="block font-semibold text-[var(--text)] mb-1">
-                  Reason for Price Update *
+                  Note / Reason (optional)
                 </label>
                 <input
                   type="text"
-                  required
                   value={priceChangeReason}
                   onChange={(e) => setPriceChangeReason(e.target.value)}
-                  placeholder="Explain why retail or wholesale price is changing..."
+                  placeholder="Optional note for audit trail (defaults to Manual pricing update)"
                   className={inputCls}
                 />
               </div>
@@ -2306,25 +2203,7 @@ const ProductFormModal: React.FC<{
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] border-b border-[var(--border)] pb-1.5">
                   2. Inventory Information
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-                  <div>
-                    <label className="block font-semibold text-[var(--text)] mb-1">Shop Floor Location</label>
-                    <input
-                      value={locationShop}
-                      onChange={(e) => setLocationShop(e.target.value)}
-                      placeholder="e.g. A-03"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[var(--text)] mb-1">Main Store Location</label>
-                    <input
-                      value={locationMain}
-                      onChange={(e) => setLocationMain(e.target.value)}
-                      placeholder="e.g. B-02"
-                      className={inputCls}
-                    />
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                   <div>
                     <label className="block font-semibold text-[var(--text)] mb-1">Low Stock Threshold</label>
                     <input
@@ -2335,25 +2214,89 @@ const ProductFormModal: React.FC<{
                       className={inputCls}
                     />
                   </div>
-                  <label className="flex items-center gap-2 py-2 font-semibold text-[var(--text)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={batchTracked}
-                      onChange={(e) => setBatchTracked(e.target.checked)}
-                      className="rounded border-[var(--border)]"
-                    />
-                    Batch / Lot Tracked
-                  </label>
                 </div>
               </section>
 
               {/* Section 3: Pricing Information */}
-              <section className="space-y-3">
+              <section className="space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] border-b border-[var(--border)] pb-1.5">
                   3. Pricing Information
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
-                  <div>
+
+                {canViewCost && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl border border-[var(--border)] bg-[var(--surface-sunken)]">
+                    <div>
+                      <label className="block font-semibold text-[var(--text)] mb-1">
+                        Buying Cost (&#2547;)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        data-testid="input-purchase-cost"
+                        value={purchaseCost}
+                        onChange={(e) => updateBreakdownField('purchase', e.target.value)}
+                        placeholder="e.g. 2000"
+                        className={`${inputCls} bg-[var(--surface)] font-mono font-bold`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[var(--text)] mb-1">
+                        Landing Cost (&#2547;)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        data-testid="input-landing-cost"
+                        value={landingCost}
+                        onChange={(e) => updateBreakdownField('landing', e.target.value)}
+                        placeholder="e.g. 250"
+                        className={`${inputCls} bg-[var(--surface)] font-mono font-bold`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[var(--text)] mb-1">
+                        VAT &amp; Tax (&#2547;)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        data-testid="input-vat-tax"
+                        value={vatTax}
+                        onChange={(e) => updateBreakdownField('vat', e.target.value)}
+                        placeholder="e.g. 150"
+                        className={`${inputCls} bg-[var(--surface)] font-mono font-bold`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[var(--text)] mb-1">
+                        Total Landed Cost (&#2547;)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        data-testid="input-total-landed-cost"
+                        value={totalLandedCost}
+                        onChange={(e) => setTotalLandedCost(e.target.value)}
+                        placeholder="Auto or enter total"
+                        className={`${inputCls} bg-[var(--surface)] font-mono font-bold`}
+                      />
+                      <div className="text-[10px] text-[var(--text-muted)] mt-1">
+                        {hasBreakdownInput
+                          ? `Buy + Land + VAT = \u09F3${(parsedPurchaseCost + parsedLandingCost + parsedVatTax).toLocaleString()}`
+                          : costMissing
+                          ? 'Cost Pending until entered'
+                          : `Current cost: \u09F3${avgCostNum.toLocaleString()}`}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2">
                     <label className="block font-semibold text-[var(--text)] mb-1">Retail Price (&#2547;) *</label>
                     <input
                       type="number"
@@ -2365,9 +2308,32 @@ const ProductFormModal: React.FC<{
                       placeholder="e.g. 3400"
                       className={`${inputCls} font-mono font-bold disabled:opacity-60`}
                     />
+                    {canViewCost && (
+                      <div
+                        data-testid="live-retail-margin"
+                        className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between text-[11px]"
+                      >
+                        <span className="text-[var(--text-muted)] font-semibold">Retail Margin</span>
+                        {costMissing || !Number.isFinite(retailNum) || retailNum <= 0 ? (
+                          <span className="text-[var(--status-amber)] font-semibold">
+                            {costMissing ? 'Cost Pending' : 'Enter retail price'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`font-mono font-bold ${
+                              (projRetailMargin ?? 0) <= 0
+                                ? 'text-[var(--status-red)]'
+                                : 'text-[var(--status-green)]'
+                            }`}
+                          >
+                            {formatProfitTaka(projRetailProfit)} ({formatMarginPct(projRetailMargin)})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <div>
+                  <div className="space-y-2">
                     <label className="block font-semibold text-[var(--text)] mb-1">Wholesale Pricing Mode</label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -2404,34 +2370,36 @@ const ProductFormModal: React.FC<{
                         value={wholesalePrice}
                         onChange={(e) => setWholesalePrice(e.target.value)}
                         placeholder="Wholesale Price (&#2547;)"
-                        className={`${inputCls} mt-2 font-mono font-bold disabled:opacity-60`}
+                        className={`${inputCls} font-mono font-bold disabled:opacity-60`}
                       />
                     ) : (
-                      <div className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                      <div className="text-[11px] text-[var(--text-muted)]">
                         Uses Retail Price (&#2547;{sellingPrice ? Number(sellingPrice).toLocaleString() : '\u2014'})
                       </div>
                     )}
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-[var(--text)] mb-1">
-                      Average Landed Cost (Calculated / Read-Only)
-                    </label>
-                    <div
-                      data-testid="readonly-avg-cost"
-                      className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text-secondary)] font-semibold"
-                    >
-                      {isEdit && !costMissing ? (
-                        <span className="font-mono font-bold text-[var(--text)]">
-                          &#2547;{avgCostNum.toLocaleString()}
-                        </span>
-                      ) : (
-                        <span className="text-[var(--status-amber)] font-bold">Cost Pending</span>
-                      )}
-                      <span className="block text-[10px] text-[var(--text-muted)] mt-0.5">
-                        Calculated automatically from stock receiving, opening stock, or purchase orders.
-                      </span>
-                    </div>
+                    {canViewCost && (
+                      <div
+                        data-testid="live-wholesale-margin"
+                        className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between text-[11px]"
+                      >
+                        <span className="text-[var(--text-muted)] font-semibold">Wholesale Margin</span>
+                        {costMissing || effectiveWholesaleNum <= 0 ? (
+                          <span className="text-[var(--status-amber)] font-semibold">
+                            {costMissing ? 'Cost Pending' : 'Enter wholesale price'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`font-mono font-bold ${
+                              (projWsMargin ?? 0) <= 0
+                                ? 'text-[var(--status-red)]'
+                                : 'text-[var(--status-green)]'
+                            }`}
+                          >
+                            {formatProfitTaka(projWsProfit)} ({formatMarginPct(projWsMargin)})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
@@ -2498,59 +2466,90 @@ const ProductFormModal: React.FC<{
 /* -------------------- Reprice & Confirmation Modal -------------------- */
 const RepriceConfirmationModal: React.FC<{
   row: PriceListRow;
-  prefillSuggested: boolean;
   readOnly: boolean;
   canViewCost: boolean;
-  minMarginFloor: number;
   onClose: () => void;
   onConfirm: (payload: {
     product_id: string;
     new_selling_price: number;
     new_wholesale_price: number;
     wholesale_type: 'same_as_retail' | 'separate';
+    avg_cost?: number;
+    purchase_cost?: number;
+    landing_cost?: number;
+    vat_tax?: number;
     reason: string;
     is_manual: boolean;
   }) => Promise<void>;
-}> = ({ row, prefillSuggested, readOnly, canViewCost, minMarginFloor, onClose, onConfirm }) => {
-  const initialRetail =
-    prefillSuggested && row.suggestedPrice !== null ? row.suggestedPrice : row.retailPrice;
-  const [newRetailPrice, setNewRetailPrice] = useState<string>(String(initialRetail));
+}> = ({ row, readOnly, canViewCost, onClose, onConfirm }) => {
+  const [purchaseCost, setPurchaseCost] = useState<string>(
+    row.purchaseCost > 0 ? String(row.purchaseCost) : ''
+  );
+  const [landingCost, setLandingCost] = useState<string>(
+    row.landingCost > 0 ? String(row.landingCost) : ''
+  );
+  const [vatTax, setVatTax] = useState<string>(
+    row.vatTax > 0 ? String(row.vatTax) : ''
+  );
+  const [totalLandedCost, setTotalLandedCost] = useState<string>(
+    row.avgCost > 0 ? String(row.avgCost) : ''
+  );
+  const [newRetailPrice, setNewRetailPrice] = useState<string>(String(row.retailPrice));
   const [wholesaleType, setWholesaleType] = useState<'same_as_retail' | 'separate'>(
     row.wholesaleType
   );
   const [newWholesalePrice, setNewWholesalePrice] = useState<string>(
     String(row.effectiveWholesalePrice)
   );
-  const [reason, setReason] = useState<string>(
-    prefillSuggested && row.suggestion?.recommendation_reason
-      ? row.suggestion.recommendation_reason
-      : ''
-  );
-  const [step, setStep] = useState<'edit' | 'confirm'>(prefillSuggested ? 'confirm' : 'edit');
+  const [reason, setReason] = useState<string>('');
+  const [step, setStep] = useState<'edit' | 'confirm'>('edit');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const updateCostPart = (field: 'purchase' | 'landing' | 'vat', val: string) => {
+    const nextP = field === 'purchase' ? val : purchaseCost;
+    const nextL = field === 'landing' ? val : landingCost;
+    const nextV = field === 'vat' ? val : vatTax;
+    if (field === 'purchase') setPurchaseCost(val);
+    if (field === 'landing') setLandingCost(val);
+    if (field === 'vat') setVatTax(val);
+
+    if (nextP.trim() !== '' || nextL.trim() !== '' || nextV.trim() !== '') {
+      const sum =
+        (Math.max(0, Number(nextP) || 0)) +
+        (Math.max(0, Number(nextL) || 0)) +
+        (Math.max(0, Number(nextV) || 0));
+      setTotalLandedCost(String(sum));
+    } else {
+      setTotalLandedCost('');
+    }
+  };
+
+  const parsedPurchase = purchaseCost.trim() === '' ? 0 : Math.max(0, Number(purchaseCost) || 0);
+  const parsedLanding = landingCost.trim() === '' ? 0 : Math.max(0, Number(landingCost) || 0);
+  const parsedVat = vatTax.trim() === '' ? 0 : Math.max(0, Number(vatTax) || 0);
+  const parsedAvgCost =
+    totalLandedCost.trim() !== ''
+      ? Math.max(0, Number(totalLandedCost) || 0)
+      : parsedPurchase + parsedLanding + parsedVat;
+  const projectedCostMissing = !Number.isFinite(parsedAvgCost) || parsedAvgCost <= 0;
 
   const parsedRetail = Number(newRetailPrice) || 0;
   const parsedWholesale =
     wholesaleType === 'same_as_retail' ? parsedRetail : Number(newWholesalePrice) || 0;
 
-  const isUsingSuggested =
-    row.suggestedPrice !== null &&
-    parsedRetail === row.suggestedPrice &&
-    wholesaleType === row.wholesaleType &&
-    parsedWholesale === row.effectiveWholesalePrice;
-
+  const projectedRetailProfit =
+    !projectedCostMissing && parsedRetail > 0 ? parsedRetail - parsedAvgCost : null;
   const projectedRetailMargin =
-    !row.costMissing && parsedRetail > 0
-      ? ((parsedRetail - row.avgCost) / parsedRetail) * 100
+    !projectedCostMissing && parsedRetail > 0
+      ? ((parsedRetail - parsedAvgCost) / parsedRetail) * 100
       : null;
+  const projectedWholesaleProfit =
+    !projectedCostMissing && parsedWholesale > 0 ? parsedWholesale - parsedAvgCost : null;
   const projectedWholesaleMargin =
-    !row.costMissing && parsedWholesale > 0
-      ? ((parsedWholesale - row.avgCost) / parsedWholesale) * 100
+    !projectedCostMissing && parsedWholesale > 0
+      ? ((parsedWholesale - parsedAvgCost) / parsedWholesale) * 100
       : null;
-
-  const retailBelowFloor =
-    !row.costMissing && row.floorPrice > 0 && parsedRetail < row.floorPrice;
 
   const handleProceedToConfirm = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2561,10 +2560,6 @@ const RepriceConfirmationModal: React.FC<{
     }
     if (wholesaleType === 'separate' && (!Number.isFinite(parsedWholesale) || parsedWholesale <= 0)) {
       setError('Separate wholesale price must be greater than zero.');
-      return;
-    }
-    if (!isUsingSuggested && !reason.trim()) {
-      setError('Please enter a reason for this manual price update.');
       return;
     }
     setStep('confirm');
@@ -2579,8 +2574,16 @@ const RepriceConfirmationModal: React.FC<{
         new_selling_price: parsedRetail,
         new_wholesale_price: parsedWholesale,
         wholesale_type: wholesaleType,
-        reason: reason.trim() || 'Applied suggested pricing rule',
-        is_manual: !isUsingSuggested,
+        ...(canViewCost
+          ? {
+              avg_cost: parsedAvgCost,
+              purchase_cost: parsedPurchase,
+              landing_cost: parsedLanding,
+              vat_tax: parsedVat,
+            }
+          : {}),
+        reason: reason.trim() || 'Manual pricing update',
+        is_manual: true,
       });
     } catch (err: any) {
       setError(err.message || 'Failed to update price');
@@ -2603,7 +2606,7 @@ const RepriceConfirmationModal: React.FC<{
                 ? 'Product Pricing Breakdown'
                 : step === 'confirm'
                 ? 'Confirm Price Authorization'
-                : 'Reprice Product'}
+                : 'Edit Cost & Pricing'}
             </h3>
             <p className="text-[11px] text-[var(--text-muted)]">
               {row.product.display_name} &bull; {row.product.sku}
@@ -2620,62 +2623,66 @@ const RepriceConfirmationModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-4">
-          {/* Reference Metrics Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-[var(--surface-sunken)] border border-[var(--border)]">
-            {canViewCost && (
-              <div>
-                <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Avg Landed Cost</div>
-                <div className="font-mono font-bold text-[var(--text)] mt-0.5">
-                  {row.costMissing ? (
-                    <span className="text-[var(--status-amber)]">Cost Pending</span>
-                  ) : (
-                    `\u09F3${row.avgCost.toLocaleString()}`
-                  )}
-                </div>
-              </div>
-            )}
-            {canViewCost && (
-              <div>
-                <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
-                  Min Price Floor ({minMarginFloor}%)
-                </div>
-                <div className="font-mono font-bold text-[var(--status-red)] mt-0.5">
-                  {row.costMissing ? 'Cost Pending' : `\u09F3${row.floorPrice.toLocaleString()}`}
-                </div>
-              </div>
-            )}
-            <div>
-              <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Competitor Reference</div>
-              <div className="font-mono font-bold text-[var(--status-teal)] mt-0.5">
-                {row.competitorPrice !== null
-                  ? `\u09F3${row.competitorPrice.toLocaleString()} (${row.competitorName || 'Market'})`
-                  : 'No recent observation'}
-              </div>
-            </div>
-          </div>
-
           {step === 'edit' && !readOnly ? (
             <form onSubmit={handleProceedToConfirm} className="space-y-4">
-              {row.suggestedPrice !== null && !row.costMissing && (
-                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+              {canViewCost && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl bg-[var(--surface-sunken)] border border-[var(--border)]">
                   <div>
-                    <div className="text-[11px] font-bold text-[var(--text)]">
-                      Suggested Retail Price: <span className="font-mono text-[var(--status-green)]">&#2547;{row.suggestedPrice.toLocaleString()}</span>
-                    </div>
-                    <div className="text-[10px] text-[var(--text-muted)]">
-                      {row.suggestion?.recommendation_reason}
-                    </div>
+                    <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                      Buying Cost
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={purchaseCost}
+                      onChange={(e) => updateCostPart('purchase', e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono font-bold text-[var(--text)]"
+                    />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewRetailPrice(String(row.suggestedPrice));
-                      setReason(row.suggestion?.recommendation_reason || 'Applied suggested pricing');
-                    }}
-                    className="px-2.5 py-1 rounded bg-[var(--surface-sunken)] border border-[var(--border)] text-[11px] font-bold text-[var(--accent)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0"
-                  >
-                    Use Suggested
-                  </button>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                      Landing Cost
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={landingCost}
+                      onChange={(e) => updateCostPart('landing', e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono font-bold text-[var(--text)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                      VAT &amp; Tax
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={vatTax}
+                      onChange={(e) => updateCostPart('vat', e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono font-bold text-[var(--text)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
+                      Landed Cost
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={totalLandedCost}
+                      onChange={(e) => setTotalLandedCost(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono font-bold text-[var(--text)]"
+                    />
+                  </div>
                 </div>
               )}
 
@@ -2688,6 +2695,7 @@ const RepriceConfirmationModal: React.FC<{
                     type="number"
                     min="1"
                     required
+                    data-testid="reprice-retail-input"
                     value={newRetailPrice}
                     onChange={(e) => setNewRetailPrice(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] font-mono font-bold text-[var(--text)]"
@@ -2743,15 +2751,16 @@ const RepriceConfirmationModal: React.FC<{
                       Retail Gross Margin
                     </div>
                     <div className="mt-1 font-mono font-bold text-[var(--text)]">
-                      {formatMarginPct(row.retailMarginPct)} &rarr;{' '}
                       <span
                         className={
-                          projectedRetailMargin !== null && projectedRetailMargin < minMarginFloor
+                          projectedRetailMargin !== null && projectedRetailMargin <= 0
                             ? 'text-[var(--status-red)]'
                             : 'text-[var(--status-green)]'
                         }
                       >
-                        {formatMarginPct(projectedRetailMargin)}
+                        {projectedCostMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projectedRetailProfit)} (${formatMarginPct(projectedRetailMargin)})`}
                       </span>
                     </div>
                   </div>
@@ -2760,39 +2769,31 @@ const RepriceConfirmationModal: React.FC<{
                       Wholesale Gross Margin
                     </div>
                     <div className="mt-1 font-mono font-bold text-[var(--text)]">
-                      {formatMarginPct(row.wholesaleMarginPct)} &rarr;{' '}
                       <span
                         className={
-                          projectedWholesaleMargin !== null && projectedWholesaleMargin < minMarginFloor
+                          projectedWholesaleMargin !== null && projectedWholesaleMargin <= 0
                             ? 'text-[var(--status-red)]'
                             : 'text-[var(--status-green)]'
                         }
                       >
-                        {formatMarginPct(projectedWholesaleMargin)}
+                        {projectedCostMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projectedWholesaleProfit)} (${formatMarginPct(projectedWholesaleMargin)})`}
                       </span>
                     </div>
                   </div>
                 </div>
               )}
 
-              {retailBelowFloor && canViewCost && (
-                <div className="flex items-center gap-2 px-3 py-2 rounded-lg text-[11px] font-semibold bg-[color-mix(in_srgb,var(--status-amber)_12%,transparent)] text-[var(--status-amber)]">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    Warning: Retail price &#2547;{parsedRetail.toLocaleString()} is below minimum margin floor &#2547;{row.floorPrice.toLocaleString()}.
-                  </span>
-                </div>
-              )}
-
               <div>
                 <label className="block font-semibold text-[var(--text)] mb-1">
-                  Reason {!isUsingSuggested ? '*' : '(optional)'}
+                  Reason (optional)
                 </label>
                 <input
                   type="text"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Explain why retail or wholesale price is changing..."
+                  placeholder="Optional note for cost/price update..."
                   className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] text-[var(--text)]"
                 />
               </div>
@@ -2822,6 +2823,15 @@ const RepriceConfirmationModal: React.FC<{
           ) : (
             <div className="space-y-4" data-testid="reprice-confirmation-dialog">
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+                {canViewCost && (
+                  <div className="px-3.5 py-2.5 flex justify-between items-center">
+                    <span className="text-[var(--text-secondary)]">Total Landed Cost</span>
+                    <span className="font-mono font-bold text-[var(--text)]">
+                      {row.costMissing ? 'Pending' : `\u09F3${row.avgCost.toLocaleString()}`} &rarr;{' '}
+                      {projectedCostMissing ? 'Cost Pending' : `\u09F3${parsedAvgCost.toLocaleString()}`}
+                    </span>
+                  </div>
+                )}
                 <div className="px-3.5 py-2.5 flex justify-between items-center">
                   <span className="text-[var(--text-secondary)]">Retail Price</span>
                   <span className="font-mono font-bold text-[var(--text)]">
@@ -2837,21 +2847,19 @@ const RepriceConfirmationModal: React.FC<{
                 {canViewCost && (
                   <>
                     <div className="px-3.5 py-2.5 flex justify-between items-center">
-                      <span className="text-[var(--text-secondary)]">Average Landed Cost</span>
-                      <span className="font-mono font-bold text-[var(--text)]">
-                        {row.costMissing ? 'Cost Pending' : `\u09F3${row.avgCost.toLocaleString()}`}
-                      </span>
-                    </div>
-                    <div className="px-3.5 py-2.5 flex justify-between items-center">
                       <span className="text-[var(--text-secondary)]">Retail Gross Margin</span>
                       <span className="font-mono font-bold text-[var(--text)]">
-                        {formatMarginPct(row.retailMarginPct)} &rarr; {formatMarginPct(projectedRetailMargin)}
+                        {projectedCostMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projectedRetailProfit)} (${formatMarginPct(projectedRetailMargin)})`}
                       </span>
                     </div>
                     <div className="px-3.5 py-2.5 flex justify-between items-center">
                       <span className="text-[var(--text-secondary)]">Wholesale Gross Margin</span>
                       <span className="font-mono font-bold text-[var(--text)]">
-                        {formatMarginPct(row.wholesaleMarginPct)} &rarr; {formatMarginPct(projectedWholesaleMargin)}
+                        {projectedCostMissing
+                          ? 'Cost Pending'
+                          : `${formatProfitTaka(projectedWholesaleProfit)} (${formatMarginPct(projectedWholesaleMargin)})`}
                       </span>
                     </div>
                   </>
@@ -2859,7 +2867,7 @@ const RepriceConfirmationModal: React.FC<{
                 <div className="px-3.5 py-2.5 flex justify-between items-start gap-4">
                   <span className="text-[var(--text-secondary)] shrink-0">Reason</span>
                   <span className="text-right font-medium text-[var(--text)]">
-                    {reason.trim() || 'Applied suggested pricing rule'}
+                    {reason.trim() || 'Manual pricing update'}
                   </span>
                 </div>
               </div>

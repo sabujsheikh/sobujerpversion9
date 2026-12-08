@@ -270,19 +270,22 @@ describe('WalkInPOS — POS-UI-2', () => {
   });
 
   it('5. Split payment validates total due, disables Complete on mismatch, and enables when rows sum to total', () => {
+    vi.useFakeTimers();
     act(() => {
       root.render(<WalkInPOS />);
     });
 
-    // Add item via product search box (or HID burst scan)
-    const searchInput = container.querySelector('input[placeholder="Search product name, brand or SKU"]') as HTMLInputElement;
-    expect(searchInput).toBeTruthy();
+    // Add item via HID burst scan (mandatory barcode verification satisfied)
+    for (const ch of '8800112233') {
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+        vi.advanceTimersByTime(10);
+      });
+    }
     act(() => {
-      setInputValue(searchInput, 'KDL006');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });
-    act(() => {
-      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    });
+    vi.useRealTimers();
     expect(container.textContent).toContain('Khadlaj Karus Gold Absolu EDP 100ML');
 
     // Switch to Split

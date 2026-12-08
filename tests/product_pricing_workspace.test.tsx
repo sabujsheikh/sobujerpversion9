@@ -328,18 +328,23 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     expect(canSeePricing('inventory')).toBe(false);
   });
 
-  it('2. PricingEngineView shows ALL products, supports search & Missing Cost filter, and hides Cost/Margin without view_cost_margin', async () => {
+  it('2. PricingEngineView removes guardrails/competitor clutter, shows Taka + % margins, supports Missing Cost filter, and hides Cost/Margin without view_cost_margin', async () => {
     act(() => {
       root.render(<PricingEngineView />);
     });
 
-    // All 3 products rendered (even prod_low_stock which has NO repricing suggestion)
+    // All 3 products rendered, guardrails & Needs Repricing clutter removed
     expect(container.textContent).toContain('KDL006');
     expect(container.textContent).toContain('AMF002');
     expect(container.textContent).toContain('RS011');
     expect(container.textContent).toContain('Cost Pending');
     expect(container.textContent).toContain('Avg Landed');
-    // Competitor Price and Suggested Retail columns removed from Product Price List
+    expect(container.textContent).not.toContain('Configure Margin Guardrails');
+    expect(container.textContent).not.toContain('Needs Repricing');
+    // Both % and Taka profit displayed in Margin cells for KDL006 (2750 - 1650 = +৳1,100, 40.0%)
+    expect(container.textContent).toContain('40.0%');
+    expect(container.textContent).toContain('+৳1,100');
+
     const headers = Array.from(container.querySelectorAll('th')).map((th) => th.textContent?.replace(/\s+/g, ' ').trim());
     expect(headers.some((h) => h?.includes('Competitor Price'))).toBe(false);
     expect(headers.some((h) => h?.includes('Suggested Retail'))).toBe(false);
@@ -364,7 +369,7 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     expect(container.textContent).not.toContain('Margin %');
   });
 
-  it('3. Add Product from Product Price List renders 3 sections with read-only Cost Pending and creates product with prices', async () => {
+  it('3. Add Product renders clean Section 2 (no location/batch fields), editable Buying/Landing/VAT/Landed cost, live Taka + % margins, and submits full cost + price', async () => {
     act(() => {
       root.render(<PricingEngineView />);
     });
@@ -378,27 +383,47 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
       addBtn.click();
     });
 
-    expect(container.textContent).toContain('1. Product Information');
-    expect(container.textContent).toContain('2. Inventory Information');
-    expect(container.textContent).toContain('3. Pricing Information');
-    expect(container.querySelector('[data-testid="readonly-avg-cost"]')?.textContent).toContain('Cost Pending');
+    const formModal = container.querySelector('[data-testid="pricing-product-form-modal"]')!;
+    expect(formModal.textContent).toContain('1. Product Information');
+    expect(formModal.textContent).toContain('2. Inventory Information');
+    expect(formModal.textContent).toContain('3. Pricing Information');
+    expect(formModal.textContent).not.toContain('Shop Floor Location');
+    expect(formModal.textContent).not.toContain('Main Store Location');
+    expect(formModal.textContent).not.toContain('Batch / Lot Tracked');
 
-    const brandInput = container.querySelector('input[placeholder="e.g. Khadlaj"]') as HTMLInputElement;
-    const nameInput = container.querySelector('input[placeholder="e.g. Karus Gold Absolu"]') as HTMLInputElement;
-    const skuInput = container.querySelector('input[placeholder="Auto-generated if blank"]') as HTMLInputElement;
-    const retailInput = container.querySelector('input[placeholder="e.g. 3400"]') as HTMLInputElement;
+    const brandInput = formModal.querySelector('input[placeholder="e.g. Khadlaj"]') as HTMLInputElement;
+    const nameInput = formModal.querySelector('input[placeholder="e.g. Karus Gold Absolu"]') as HTMLInputElement;
+    const skuInput = formModal.querySelector('input[placeholder="Auto-generated if blank"]') as HTMLInputElement;
+    const purchaseInput = formModal.querySelector('[data-testid="input-purchase-cost"]') as HTMLInputElement;
+    const landingInput = formModal.querySelector('[data-testid="input-landing-cost"]') as HTMLInputElement;
+    const vatInput = formModal.querySelector('[data-testid="input-vat-tax"]') as HTMLInputElement;
+    const totalCostInput = formModal.querySelector('[data-testid="input-total-landed-cost"]') as HTMLInputElement;
+    const retailInput = formModal.querySelector('input[placeholder="e.g. 3400"]') as HTMLInputElement;
 
     expect(brandInput).toBeTruthy();
     expect(nameInput).toBeTruthy();
     expect(skuInput).toBeTruthy();
+    expect(purchaseInput).toBeTruthy();
+    expect(landingInput).toBeTruthy();
+    expect(vatInput).toBeTruthy();
+    expect(totalCostInput).toBeTruthy();
     expect(retailInput).toBeTruthy();
 
     await act(async () => {
       setInputValue(brandInput, 'Lattafa');
       setInputValue(nameInput, 'Khamrah');
       setInputValue(skuInput, 'LTF099');
+      setInputValue(purchaseInput, '1800');
+      setInputValue(landingInput, '200');
+      setInputValue(vatInput, '100');
       setInputValue(retailInput, '3150');
     });
+
+    // Auto-summed landed cost = 1800 + 200 + 100 = 2100; profit = +৳1,050 (33.3%)
+    expect(totalCostInput.value).toBe('2100');
+    const retailMarginBox = formModal.querySelector('[data-testid="live-retail-margin"]')?.textContent || '';
+    expect(retailMarginBox).toContain('+৳1,050');
+    expect(retailMarginBox).toContain('33.3%');
 
     const form = brandInput.closest('form') as HTMLFormElement;
     await act(async () => {
@@ -410,12 +435,16 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
         brand: 'Lattafa',
         name: 'Khamrah',
         sku: 'LTF099',
+        purchase_cost: 1800,
+        landing_cost: 200,
+        vat_tax: 100,
+        avg_cost: 2100,
         selling_price: 3150,
         wholesale_type: 'same_as_retail',
         wholesale_price: 3150,
+        batch_tracked: true,
       })
     );
-    expect(mockCreateProduct.mock.calls[0][0]).not.toHaveProperty('avg_cost');
   });
 
   it('4 & 5. ProductsView removes cost/wholesale/margin/toggle, applies warehouse-aware red/yellow backgrounds, and pins Price Updated items', async () => {
@@ -482,7 +511,7 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     expect(container.textContent).not.toContain('Unit Cost');
   });
 
-  it('6. Clicking a row opens Product View modal, allows Reprice with Confirmation dialog, and has no far-right Actions column', async () => {
+  it('6. Clicking a row opens Product View modal, Reprice supports manual cost & price editing without competitor clutter, and has no far-right Actions header', async () => {
     act(() => {
       root.render(<PricingEngineView />);
     });
@@ -490,10 +519,13 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     const headers = Array.from(container.querySelectorAll('th')).map((th) => th.textContent?.trim());
     expect(headers).not.toContain('Actions');
 
+    // Direct row Edit button opens ProductFormModal without opening View modal
     const kdlRow = Array.from(container.querySelectorAll('tbody tr')).find((tr) =>
       tr.textContent?.includes('KDL006')
     ) as HTMLTableRowElement;
     expect(kdlRow).toBeTruthy();
+    const rowEditBtn = kdlRow.querySelector('button[aria-label*="Edit"]') as HTMLButtonElement;
+    expect(rowEditBtn).toBeTruthy();
 
     await act(async () => {
       kdlRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100, clientY: 100 }));
@@ -513,15 +545,18 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
       repriceBtn.click();
     });
 
-    const numInputs = Array.from(container.querySelectorAll('input[type="number"]')) as HTMLInputElement[];
+    expect(container.textContent).not.toContain('Competitor Reference');
+    expect(container.textContent).not.toContain('Min Price Floor');
+
+    const retailInput = container.querySelector('[data-testid="reprice-retail-input"]') as HTMLInputElement;
     const reasonInput = container.querySelector(
-      'input[placeholder*="Explain why retail or wholesale price"]'
+      'input[placeholder*="Optional note for cost/price update"]'
     ) as HTMLInputElement;
-    expect(numInputs.length).toBeGreaterThanOrEqual(1);
+    expect(retailInput).toBeTruthy();
     expect(reasonInput).toBeTruthy();
 
     await act(async () => {
-      setInputValue(numInputs[0], '2900');
+      setInputValue(retailInput, '2900');
       setInputValue(reasonInput, 'Q4 margin update');
     });
 
@@ -539,7 +574,7 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     expect(confirmDialog).toBeTruthy();
     expect(container.textContent).toContain('Confirm Price Authorization');
     expect(container.textContent).toContain('Retail Gross Margin');
-    expect(container.textContent).toContain('Average Landed Cost');
+    expect(container.textContent).toContain('Total Landed Cost');
 
     const confirmBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Confirm & Authorize Price')
@@ -556,6 +591,7 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
         new_selling_price: 2900,
         new_wholesale_price: 2400,
         wholesale_type: 'separate',
+        avg_cost: 1650,
         reason: 'Q4 margin update',
         is_manual: true,
       })
@@ -635,29 +671,26 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     });
     expect(container.querySelector('[data-testid="pricing-product-view-modal"]')).toBeNull();
 
-    // Reopen and click Edit Product
+    // Click direct row Edit button on AMF002 to open Edit Product modal
+    const directRowEditBtn = amfRow.querySelector('button[aria-label*="Edit"]') as HTMLButtonElement;
+    expect(directRowEditBtn).toBeTruthy();
     await act(async () => {
-      amfRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 50, clientY: 50 }));
-      amfRow.click();
-    });
-    viewModal = container.querySelector('[data-testid="pricing-product-view-modal"]');
-    const editBtn = Array.from(viewModal!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Edit Product')
-    ) as HTMLButtonElement;
-    await act(async () => {
-      editBtn.click();
+      directRowEditBtn.click();
     });
 
     const editModal = container.querySelector('[data-testid="pricing-product-form-modal"]');
     expect(editModal).toBeTruthy();
     expect(editModal?.textContent).toContain('Edit Product');
+    expect(editModal?.textContent).not.toContain('Shop Floor Location');
+    expect(editModal?.textContent).not.toContain('Main Store Location');
+    expect(editModal?.textContent).not.toContain('Batch / Lot Tracked');
 
     const barcodeInput = editModal!.querySelector('input[placeholder*="Scan or enter barcode"]') as HTMLInputElement;
     const photoInput = editModal!.querySelector('input[placeholder="https://... image link"]') as HTMLInputElement;
     expect(barcodeInput).toBeTruthy();
     expect(photoInput).toBeTruthy();
 
-    // Clear barcode (optional) and set photo URL -> saves directly without price confirmation if price unchanged
+    // Clear barcode (optional) and set photo URL -> saves directly without price confirmation if price/cost unchanged
     await act(async () => {
       setInputValue(barcodeInput, '');
       setInputValue(photoInput, 'https://cdn.example.com/dunescape.jpg');

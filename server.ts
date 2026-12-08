@@ -373,6 +373,9 @@ export function createApp() {
     const out: Record<string, any> = { ...product };
     if (!canViewCostMargin) {
       delete out.avg_cost;
+      delete out.purchase_cost;
+      delete out.landing_cost;
+      delete out.vat_tax;
     }
     if (!canViewWholesale) {
       delete out.wholesale_price;
@@ -1221,6 +1224,9 @@ export function createApp() {
         barcode,
         selling_price,
         avg_cost,
+        purchase_cost,
+        landing_cost,
+        vat_tax,
         wholesale_price,
         wholesale_type,
         low_stock_threshold,
@@ -1239,18 +1245,40 @@ export function createApp() {
         manual_verify_allowed,
       } = req.body;
 
-      if (
-        'avg_cost' in req.body &&
-        avg_cost !== undefined &&
-        avg_cost !== null &&
-        avg_cost !== '' &&
-        Number(avg_cost) > 0
-      ) {
-        return res.status(400).json({
-          error:
-            'Average landed cost cannot be set manually during product creation. Cost is calculated automatically from opening stock, stock receiving, or purchase orders.',
+      const canViewCost = hasEffectiveCapability(actor.user, 'view_cost_margin');
+      const hasNonEmptyCostField = (v: any) => v !== undefined && v !== null && v !== '';
+      const isSettingCost =
+        hasNonEmptyCostField(avg_cost) ||
+        hasNonEmptyCostField(purchase_cost) ||
+        hasNonEmptyCostField(landing_cost) ||
+        hasNonEmptyCostField(vat_tax);
+
+      if (isSettingCost && !canViewCost) {
+        return res.status(403).json({
+          error: 'Access denied: view_cost_margin capability required to set product landed cost.',
         });
       }
+
+      const parsedPurchaseCost = hasNonEmptyCostField(purchase_cost) ? Number(purchase_cost) : undefined;
+      const parsedLandingCost = hasNonEmptyCostField(landing_cost) ? Number(landing_cost) : undefined;
+      const parsedVatTax = hasNonEmptyCostField(vat_tax) ? Number(vat_tax) : undefined;
+      const parsedAvgCostExplicit = hasNonEmptyCostField(avg_cost) ? Number(avg_cost) : undefined;
+
+      for (const [label, num] of [
+        ['Purchase Cost', parsedPurchaseCost],
+        ['Landing Cost', parsedLandingCost],
+        ['VAT / Tax', parsedVatTax],
+        ['Total Landed Cost', parsedAvgCostExplicit],
+      ] as const) {
+        if (num !== undefined && (!Number.isFinite(num) || num < 0)) {
+          return res.status(400).json({ error: `${label} cannot be negative or invalid.` });
+        }
+      }
+
+      const resolvedAvgCost =
+        parsedAvgCostExplicit !== undefined
+          ? parsedAvgCostExplicit
+          : (parsedPurchaseCost ?? 0) + (parsedLandingCost ?? 0) + (parsedVatTax ?? 0);
 
       const isSettingSellingPrice = selling_price !== undefined && Number(selling_price) > 0;
       const isSettingWholesale =
@@ -1344,7 +1372,10 @@ export function createApp() {
         base_notes: Array.isArray(base_notes) ? base_notes : [],
         main_accords: Array.isArray(main_accords) ? main_accords : [],
         gross_weight: gross_weight !== undefined && gross_weight !== null && gross_weight !== '' ? Number(gross_weight) || 0 : undefined,
-        avg_cost: 0,
+        ...(parsedPurchaseCost !== undefined ? { purchase_cost: parsedPurchaseCost } : {}),
+        ...(parsedLandingCost !== undefined ? { landing_cost: parsedLandingCost } : {}),
+        ...(parsedVatTax !== undefined ? { vat_tax: parsedVatTax } : {}),
+        avg_cost: resolvedAvgCost,
         selling_price: resolvedSellingPrice,
         wholesale_price: resolvedWholesalePrice,
         wholesale_type: resolvedWholesaleType,
@@ -1368,7 +1399,7 @@ export function createApp() {
           warehouse_id: wh.id,
           on_hand: 0,
           reserved: 0,
-          avg_cost: 0,
+          avg_cost: resolvedAvgCost,
         });
       });
 
@@ -1418,6 +1449,9 @@ export function createApp() {
         barcode,
         selling_price,
         avg_cost,
+        purchase_cost,
+        landing_cost,
+        vat_tax,
         wholesale_price,
         wholesale_type,
         low_stock_threshold,
@@ -1435,16 +1469,16 @@ export function createApp() {
         price_change_reason,
       } = req.body;
 
-      // Average landed cost is read-only and derived from receiving / opening stock / POs only
-      if (
-        'avg_cost' in req.body &&
-        avg_cost !== undefined &&
-        avg_cost !== null &&
-        avg_cost !== '' &&
-        Number(avg_cost) !== Number(prod.avg_cost ?? 0)
-      ) {
-        return res.status(400).json({
-          error: 'Average landed cost cannot be edited manually. Cost must come from stock receiving, opening stock, or purchase orders.',
+      const canViewCost = hasEffectiveCapability(actor.user, 'view_cost_margin');
+      const hasCostInput =
+        ('avg_cost' in req.body && avg_cost !== undefined && avg_cost !== null && avg_cost !== '') ||
+        ('purchase_cost' in req.body && purchase_cost !== undefined && purchase_cost !== null && purchase_cost !== '') ||
+        ('landing_cost' in req.body && landing_cost !== undefined && landing_cost !== null && landing_cost !== '') ||
+        ('vat_tax' in req.body && vat_tax !== undefined && vat_tax !== null && vat_tax !== '');
+
+      if (hasCostInput && (!canViewCost || (!canEditPrice && !canEditMetadata))) {
+        return res.status(403).json({
+          error: 'Access denied: view_cost_margin and pricing/product edit capabilities required to modify landed cost.',
         });
       }
 
@@ -1567,6 +1601,53 @@ export function createApp() {
         prod.gross_weight = gw !== undefined && gw !== null && gw !== '' ? Number(gw) || 0 : undefined;
       }
 
+      const prevAvgCost = Number(prod.avg_cost ?? 0);
+      if ('purchase_cost' in req.body && purchase_cost !== undefined) {
+        const val = purchase_cost === null || purchase_cost === '' ? undefined : Number(purchase_cost);
+        if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+          return res.status(400).json({ error: 'Purchase cost cannot be negative.' });
+        }
+        prod.purchase_cost = val;
+      }
+      if ('landing_cost' in req.body && landing_cost !== undefined) {
+        const val = landing_cost === null || landing_cost === '' ? undefined : Number(landing_cost);
+        if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+          return res.status(400).json({ error: 'Landing cost cannot be negative.' });
+        }
+        prod.landing_cost = val;
+      }
+      if ('vat_tax' in req.body && vat_tax !== undefined) {
+        const val = vat_tax === null || vat_tax === '' ? undefined : Number(vat_tax);
+        if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+          return res.status(400).json({ error: 'VAT / Tax cannot be negative.' });
+        }
+        prod.vat_tax = val;
+      }
+      if ('avg_cost' in req.body && avg_cost !== undefined && avg_cost !== null && avg_cost !== '') {
+        const nextAvg = Number(avg_cost);
+        if (!Number.isFinite(nextAvg) || nextAvg < 0) {
+          return res.status(400).json({ error: 'Landed cost cannot be negative.' });
+        }
+        prod.avg_cost = nextAvg;
+        db.warehouses.forEach(wh => {
+          const inv = db.inventory.get(`${prod.id}_${wh.id}`);
+          if (inv) inv.avg_cost = nextAvg;
+        });
+      } else if (
+        'purchase_cost' in req.body ||
+        'landing_cost' in req.body ||
+        'vat_tax' in req.body
+      ) {
+        const sumCost = (prod.purchase_cost ?? 0) + (prod.landing_cost ?? 0) + (prod.vat_tax ?? 0);
+        if (sumCost > 0) {
+          prod.avg_cost = sumCost;
+          db.warehouses.forEach(wh => {
+            const inv = db.inventory.get(`${prod.id}_${wh.id}`);
+            if (inv) inv.avg_cost = sumCost;
+          });
+        }
+      }
+
       if (selling_price !== undefined) {
         prod.selling_price = Number(selling_price);
         prod.regular_price = Number(selling_price);
@@ -1652,6 +1733,7 @@ export function createApp() {
       }
 
       const priceChanges: string[] = [];
+      if (Number(prod.avg_cost ?? 0) !== prevAvgCost) priceChanges.push(`landed cost \u09F3${prevAvgCost} -> \u09F3${Number(prod.avg_cost ?? 0)}`);
       if (didRetailChange) priceChanges.push(`retail \u09F3${prevSellingPrice} -> \u09F3${nextRetail}`);
       if (nextWholesale !== prevWholesalePrice) priceChanges.push(`wholesale \u09F3${prevWholesalePrice ?? 0} -> \u09F3${nextWholesale ?? 0}`);
       if (nextWholesaleType !== prevWholesaleType) priceChanges.push(`wholesale mode ${prevWholesaleType} -> ${nextWholesaleType}`);
@@ -1945,14 +2027,20 @@ export function createApp() {
     try {
       const actor = getAuthenticatedActor(req);
       const { product_id, warehouse_id, qty_received, qty_damaged, damage_severity, damage_notes, landed_cost_per_unit, supplier_name, batch_code, manufacturing_date, import_date, best_before_date, expiry_date, notes } = req.body;
+      const parsedCost =
+        landed_cost_per_unit === undefined ||
+        landed_cost_per_unit === null ||
+        landed_cost_per_unit === ''
+          ? undefined
+          : Number(landed_cost_per_unit);
       const result = db.receiveImportedStock({
         product_id,
-        warehouse_id: warehouse_id || 'wh_shop',
+        warehouse_id: warehouse_id || 'wh_main',
         qty_received: Number(qty_received),
         qty_damaged: qty_damaged !== undefined ? Number(qty_damaged) : 0,
         damage_severity,
         damage_notes,
-        landed_cost_per_unit: Number(landed_cost_per_unit),
+        landed_cost_per_unit: parsedCost,
         supplier_name,
         batch_code,
         manufacturing_date,
@@ -6802,9 +6890,22 @@ export function createApp() {
         new_selling_price,
         new_wholesale_price,
         wholesale_type,
+        avg_cost,
+        purchase_cost,
+        landing_cost,
+        vat_tax,
         reason,
         is_manual,
       } = req.body;
+      const canViewCost = hasEffectiveCapability(actor.user, 'view_cost_margin');
+      if (
+        (avg_cost !== undefined || purchase_cost !== undefined || landing_cost !== undefined || vat_tax !== undefined) &&
+        !canViewCost
+      ) {
+        return res.status(403).json({
+          error: 'Access denied: view_cost_margin capability required to modify landed cost.',
+        });
+      }
       const targetRetail =
         new_selling_price !== undefined
           ? new_selling_price
@@ -6819,6 +6920,10 @@ export function createApp() {
             ? Number(new_wholesale_price)
             : undefined,
         wholesale_type,
+        avg_cost: avg_cost !== undefined && avg_cost !== null && avg_cost !== '' ? Number(avg_cost) : undefined,
+        purchase_cost: purchase_cost !== undefined && purchase_cost !== null && purchase_cost !== '' ? Number(purchase_cost) : undefined,
+        landing_cost: landing_cost !== undefined && landing_cost !== null && landing_cost !== '' ? Number(landing_cost) : undefined,
+        vat_tax: vat_tax !== undefined && vat_tax !== null && vat_tax !== '' ? Number(vat_tax) : undefined,
         reason,
         is_manual: Boolean(is_manual),
         actor_id: actor.id,
