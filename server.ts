@@ -10,6 +10,7 @@ import {
   courierService,
   getCourierAdapter,
   CourierApiUnavailableError,
+  CourierApiRateLimitError,
   CourierProviderNotConfiguredError,
 } from './server/courierService';
 import { hrService } from './server/hrService';
@@ -1901,39 +1902,6 @@ export function createApp() {
     }
   });
 
-  app.get('/api/reports/stock/:product_id/history', (req, res) => {
-    try {
-      const user = getAuthenticatedUser(req);
-      const canViewCost = Boolean(user && hasEffectiveCapability(user, 'view_cost_margin'));
-      const history = db.getProductStockHistory(req.params.product_id, {
-        warehouse_id: (req.query.warehouse_id || req.query.location) as string,
-        movement_reason: req.query.movement_reason as string,
-        date_from: req.query.date_from as string,
-        date_to: req.query.date_to as string,
-        search: req.query.search as string,
-        sort_order: req.query.sort_order === 'asc' ? 'asc' : 'desc',
-        page: req.query.page ? Number(req.query.page) : undefined,
-        page_size: req.query.page_size ? Number(req.query.page_size) : undefined,
-      });
-
-      if (!canViewCost) {
-        history.product = {
-          ...history.product,
-          avg_cost: null,
-        };
-        history.movements = history.movements.map(m => ({
-          ...m,
-          unit_cost: null,
-          total_cost: null,
-        }));
-      }
-
-      res.json(history);
-    } catch (err: any) {
-      res.status(404).json({ error: err.message });
-    }
-  });
-
   // Section 32.4/41 reservation ledger \u2014 RESERVE/RELEASE events are separate
   // from the physical stock-movement ledger.
   app.get('/api/inventory/reservations', (req, res) => {
@@ -2884,9 +2852,16 @@ export function createApp() {
         };
       } else {
         const adapter = getCourierAdapter(provider);
+        if (!adapter.isEnabled()) {
+          throw new CourierProviderNotConfiguredError(
+            provider,
+            `${adapter.name} is currently disabled (Coming Soon). Steadfast is the active courier provider.`
+          );
+        }
         bookingResult = await adapter.createConsignment(order, {
           note: note || order.notes || order.qa_notes,
           weightGrams: package_weight_grams || order.package_weight_grams,
+          checkExistingRemote: Boolean(req.body?.check_existing_remote),
         });
       }
 
@@ -2941,6 +2916,128 @@ export function createApp() {
     }
   });
 
+  app.post('/api/orders/bulk-book-courier', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { order_ids, provider: requestedProvider, note } = req.body || {};
+      if (!Array.isArray(order_ids) || order_ids.length === 0) {
+        return res.status(400).json({ error: 'order_ids array is required' });
+      }
+      const provider = String(requestedProvider || 'steadfast').toLowerCase().trim() as CourierProviderId;
+      if (provider !== 'steadfast') {
+        return res.status(400).json({
+          error: `Bulk API booking is only supported for Steadfast Courier (requested "${provider}").`,
+        });
+      }
+
+      const eligibleOrders: Order[] = [];
+      const results: any[] = [];
+
+      for (const id of order_ids) {
+        const order = db.orders.get(String(id));
+        if (!order) {
+          results.push({ order_id: id, invoice: String(id), status: 'error', error: 'Order not found' });
+          continue;
+        }
+        if (order.courier_booked && order.courier_consignment_id) {
+          results.push({
+            order_id: order.id,
+            invoice: order.invoice_number,
+            status: 'already_booked',
+            consignment_id: order.courier_consignment_id,
+            tracking_code: order.courier_tracking_code,
+          });
+          continue;
+        }
+        if (order.status !== 'confirmed' && order.status !== 'packed') {
+          results.push({
+            order_id: order.id,
+            invoice: order.invoice_number,
+            status: 'error',
+            error: `Order status "${order.status}" cannot be booked`,
+          });
+          continue;
+        }
+        if (order.fulfillment_method !== 'steadfast') {
+          if (!order.fulfillment_method || (order.fulfillment_method as string) === 'steadfast_courier') {
+            order.fulfillment_method = 'steadfast';
+          } else {
+            results.push({
+              order_id: order.id,
+              invoice: order.invoice_number,
+              status: 'error',
+              error: `Fulfillment "${order.fulfillment_method}" is not external courier`,
+            });
+            continue;
+          }
+        }
+        eligibleOrders.push(order);
+      }
+
+      const bulkResults = await courierService.createBulkConsignments(eligibleOrders, {
+        note: note ? String(note) : undefined,
+        checkExistingRemote: true,
+      });
+
+      const updatedOrders: any[] = [];
+      for (const item of bulkResults) {
+        if (item.status === 'success' && item.consignment_id) {
+          try {
+            const updatedOrder = db.recordCourierBooking({
+              order_id: item.order_id,
+              provider: 'steadfast',
+              consignment_id: item.consignment_id,
+              tracking_code: item.tracking_code || String(item.consignment_id),
+              actual_charge: item.actual_charge ?? undefined,
+              customer_delivery_charge: item.customer_delivery_charge,
+              merchant_payout: item.merchant_payout,
+              carrier_status: item.carrier_status || 'in_review',
+              actor_id: actor.id,
+              actor_name: actor.name,
+            });
+            broadcastEvent('order_booked', updatedOrder);
+            const booking = db.courierBookings.get(`BK-${updatedOrder.id}`);
+            if (booking) broadcastEvent('courier_status_updated', booking);
+            updatedOrders.push(sanitizeOrderForViewer(updatedOrder, actor.user));
+          } catch (saveErr: any) {
+            results.push({
+              order_id: item.order_id,
+              invoice: item.invoice,
+              status: 'error',
+              error: saveErr?.message || 'Failed saving consignment locally',
+            });
+            continue;
+          }
+        } else if (item.status === 'error' && item.retryable) {
+          try {
+            db.enqueueCourierRetry(item.order_id, item.error || 'Bulk booking failed', actor.id, actor.name);
+          } catch {
+            // ignore
+          }
+        }
+        results.push(item);
+      }
+
+      res.json({
+        total_requested: order_ids.length,
+        booked_count: results.filter((r) => r.status === 'success').length,
+        already_booked_count: results.filter((r) => r.status === 'already_booked').length,
+        failed_count: results.filter((r) => r.status === 'error').length,
+        results,
+        orders: updatedOrders,
+      });
+    } catch (err: any) {
+      if (err instanceof CourierProviderNotConfiguredError) {
+        return res.status(400).json({
+          error: err.message,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          provider: err.provider,
+        });
+      }
+      res.status(400).json({ error: err.message || 'Bulk courier booking failed' });
+    }
+  });
+
   app.get('/api/courier/retry-queue', (_req, res) => {
     res.json(db.listCourierRetryQueue());
   });
@@ -2956,9 +3053,16 @@ export function createApp() {
 
       const provider = (order.courier_provider || 'steadfast') as CourierProviderId;
       const adapter = getCourierAdapter(provider);
+      if (!adapter.isEnabled()) {
+        throw new CourierProviderNotConfiguredError(
+          provider,
+          `${adapter.name} is currently disabled (Coming Soon). Steadfast is the active courier provider.`
+        );
+      }
       const bookingResult = await adapter.createConsignment(order, {
         note: order.notes || order.qa_notes,
         weightGrams: order.package_weight_grams,
+        checkExistingRemote: true,
       });
 
       const updatedOrder = db.recordCourierBooking({
@@ -3021,9 +3125,13 @@ export function createApp() {
         try {
           const provider = (order.courier_provider || 'steadfast') as CourierProviderId;
           const adapter = getCourierAdapter(provider);
+          if (!adapter.isEnabled()) {
+            throw new CourierProviderNotConfiguredError(provider, `${adapter.name} is disabled`);
+          }
           const bookingResult = await adapter.createConsignment(order, {
             note: order.notes || order.qa_notes,
             weightGrams: order.package_weight_grams,
+            checkExistingRemote: true,
           });
           const updated = db.recordCourierBooking({
             order_id: order.id,
@@ -3040,7 +3148,9 @@ export function createApp() {
           broadcastEvent('order_booked', updated);
           succeeded += 1;
         } catch (err: any) {
-          db.enqueueCourierRetry(order.id, err?.message || 'Retry failed', actor.id, actor.name);
+          if (err?.retryable !== false) {
+            db.enqueueCourierRetry(order.id, err?.message || 'Retry failed', actor.id, actor.name);
+          }
           failed += 1;
           errors.push(`${order.invoice_number}: ${err?.message || 'failed'}`);
         }
@@ -3135,6 +3245,19 @@ export function createApp() {
   // Courier & Multi-Courier Reconciliation API (Section 12.1, 15.2, 40.2)
   app.get('/api/courier/providers', (_req, res) => {
     res.json(db.listCourierProviders());
+  });
+
+  app.put('/api/courier/providers/:id/toggle', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const providerId = String(req.params.id).toLowerCase().trim() as CourierProviderId;
+      const enabled = Boolean(req.body?.enabled);
+      const providers = db.setCourierProviderEnabled(providerId, enabled, actor.id, actor.name);
+      broadcastEvent('courier_config_updated', db.getCourierApiConfig());
+      res.json({ providers, config: db.getCourierApiConfig() });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   app.get('/api/courier/pricing-agreements', (req, res) => {
@@ -3528,16 +3651,12 @@ export function createApp() {
 
   // --- Phase 4: Steadfast Courier Webhooks & Automated API Sync (Section 11, 12, 40.4) ---
 
-  // Inbound Webhook Listener for Steadfast Courier Gateway
+  // Inbound Webhook Listener for Steadfast Courier Gateway (Supports Authorization: Bearer <token> & x-steadfast-secret)
   app.post('/api/webhooks/steadfast', (req, res) => {
     try {
-      // Section 35.6: verify the request genuinely came from Steadfast before
-      // acting. A forged webhook would otherwise trigger real revenue/COGS
-      // recognition on the Delivered transition. Fail-closed: if no webhook
-      // secret is configured yet, or the supplied token doesn't match, reject.
-      const supplied = String(
-        req.headers['x-steadfast-secret'] || req.headers['authorization'] || ''
-      ).trim();
+      const rawAuth = String(req.headers['authorization'] || '').trim();
+      const rawCustom = String(req.headers['x-steadfast-secret'] || '').trim();
+      const bearerToken = rawAuth.replace(/^Bearer\s+/i, '').trim();
       const configured = db.getCourierPlaintextSecret('webhook_secret').trim();
       const thirdPartyEnabled = db.courierApiConfig.webhook_enabled !== false;
 
@@ -3546,23 +3665,31 @@ export function createApp() {
       }
       if (!configured) {
         return res.status(401).json({
-          error: 'Webhook secret not configured. Set the Steadfast webhook secret in Settings \u2192 Delivery & Courier before enabling inbound webhooks.',
+          error: 'Webhook secret not configured. Set the Steadfast webhook Bearer token in Courier Settings before enabling inbound webhooks.',
         });
       }
-      if (!supplied || !timingSafeEqual(supplied, configured)) {
-        return res.status(401).json({ error: 'Invalid webhook signature. Request rejected.' });
+
+      const isAuthorized =
+        (rawCustom && timingSafeEqual(rawCustom, configured)) ||
+        (rawAuth && timingSafeEqual(rawAuth, configured)) ||
+        (bearerToken && timingSafeEqual(bearerToken, configured));
+
+      if (!isAuthorized) {
+        return res.status(401).json({ error: 'Invalid webhook signature/Bearer token. Request rejected.' });
       }
 
-      const secret = req.headers['x-steadfast-secret'] || req.headers['authorization'];
-      const result = db.processSteadfastWebhook(req.body, secret as string);
+      const result = db.processSteadfastWebhook(req.body, bearerToken || rawCustom);
 
-      if (result.booking) {
+      if (result.booking && !result.duplicate) {
         broadcastEvent('courier_status_updated', result.booking);
       }
-      broadcastEvent('webhook_received', result.log);
+      if (!result.duplicate) {
+        broadcastEvent('webhook_received', result.log);
+      }
 
       res.status(200).json({
         status: 'success',
+        duplicate: Boolean(result.duplicate),
         message: result.log.processing_notes,
         log_id: result.log.id,
       });
@@ -3573,7 +3700,7 @@ export function createApp() {
   });
 
   // Courier Webhook Logs
-  app.get('/api/courier/webhooks/logs', (req, res) => {
+  app.get('/api/courier/webhooks/logs', (_req, res) => {
     res.json(db.courierWebhookLogs);
   });
 
@@ -3581,74 +3708,231 @@ export function createApp() {
   app.post('/api/courier/webhooks/simulate', (req, res) => {
     try {
       const result = db.simulateSteadfastWebhook(req.body);
-      if (result.booking) {
+      if (result.booking && !result.duplicate) {
         broadcastEvent('courier_status_updated', result.booking);
       }
-      broadcastEvent('webhook_received', result.log);
+      if (!result.duplicate) {
+        broadcastEvent('webhook_received', result.log);
+      }
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
   });
 
-  // Batch Sync from Steadfast API Gateway
-  app.post('/api/courier/sync-all', async (req, res) => {
+  // Steadfast Health & Balance Endpoint
+  app.get('/api/courier/health', async (req, res) => {
     try {
-      const actor = getAuthenticatedActor(req);
-      const activeBookings = Array.from(db.courierBookings.values()).filter(
-        b => b.status === 'booked' || b.status === 'in_transit'
-      );
-
-      let updatedCount = 0;
-      const generatedLogs = [];
-
-      for (const booking of activeBookings) {
+      const refreshBalance = req.query.refresh_balance === '1' || req.query.refresh_balance === 'true';
+      if (refreshBalance && courierService.getConfig().isLive && courierService.isConfigured()) {
         try {
-          const statusResult = await courierService.queryStatus({
-            trackingCode: booking.consignment_no,
-            consignmentId: booking.booking_id,
-            invoice: booking.invoice_number,
-          });
-          if (statusResult) {
-            const syncPayload = {
-              notification_type: 'status_poll_sync',
-              consignment_id: statusResult.consignment_id || booking.booking_id || booking.consignment_no,
-              tracking_code: booking.consignment_no,
-              invoice: booking.invoice_number,
-              status: statusResult.delivery_status,
-              delivery_charge: statusResult.delivery_charge || booking.actual_charge,
-              notes: statusResult.tracking_message || 'Polled from Steadfast API Gateway',
-            };
-            const result = db.processSteadfastWebhook(syncPayload);
-            if (result.success) {
-              updatedCount++;
-              generatedLogs.push(result.log);
-              if (result.booking) {
-                broadcastEvent('courier_status_updated', result.booking);
-              }
-            }
-          }
-        } catch (pollErr: any) {
-          console.error(`[Courier Sync] Error polling status for ${booking.consignment_no}:`, pollErr.message);
+          await courierService.getBalance();
+        } catch {
+          // health snapshot includes last_error cleanly
         }
       }
+      res.json(courierService.getHealthSnapshot());
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
 
-      db.courierApiConfig.last_sync_at = new Date().toISOString();
+  // Aggregated Courier Overview Analytics (cached backend aggregation)
+  app.get('/api/courier/analytics', (req, res) => {
+    try {
+      const range = typeof req.query.range === 'string' ? req.query.range : '30d';
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined;
+      const to = typeof req.query.to === 'string' ? req.query.to : undefined;
+      const provider = typeof req.query.provider === 'string' ? req.query.provider : 'all';
+      res.json(db.getCourierAnalytics({ range, from, to, provider }));
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Single Shipment Live Tracking Refresh (respects TTL cache unless force=true)
+  app.post('/api/courier/bookings/:id/refresh-status', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const booking = db.courierBookings.get(req.params.id);
+      if (!booking) {
+        return res.status(404).json({ error: 'Courier booking not found' });
+      }
+      if ((booking.courier_provider || 'steadfast') !== 'steadfast') {
+        return res.status(400).json({
+          error: `Live API status refresh is only available for Steadfast bookings (this shipment uses ${booking.courier_provider}).`,
+        });
+      }
+
+      const force = Boolean(req.body?.force);
+      const statusResult = await courierService.queryStatus(
+        {
+          consignmentId: booking.booking_id,
+          trackingCode: booking.consignment_no,
+          invoice: booking.invoice_number,
+        },
+        { skipCache: force, throwOnRateLimit: true }
+      );
+
+      if (!statusResult) {
+        booking.last_synced_at = new Date().toISOString();
+        return res.json({ booking, status_result: null, updated: false });
+      }
+
+      const syncRes = db.processSteadfastWebhook({
+        notification_type: 'status_poll_sync',
+        consignment_id: statusResult.consignment_id || booking.booking_id || booking.consignment_no,
+        tracking_code: statusResult.tracking_code || booking.consignment_no,
+        invoice: booking.invoice_number,
+        status: statusResult.delivery_status,
+        cod_amount: statusResult.cod_amount,
+        delivery_charge: statusResult.delivery_charge,
+        tracking_message: statusResult.tracking_message,
+        notes: statusResult.tracking_message || 'Manual status refresh from Steadfast',
+      });
+
+      const refreshed = db.courierBookings.get(booking.id) || booking;
+      if (syncRes.success && !syncRes.duplicate) {
+        broadcastEvent('courier_status_updated', refreshed);
+      }
       db.logAudit(
         actor.id,
         actor.name,
-        'courier_api_batch_synced',
-        'courier_gateway',
-        'steadfast',
-        `Synchronized ${activeBookings.length} active consignments with Steadfast API (${updatedCount} updated)`
+        'courier_status_refreshed',
+        'courier_booking',
+        booking.id,
+        `Refreshed tracking for ${booking.invoice_number} (${booking.consignment_no}): ${statusResult.delivery_status}`
       );
 
-      const result = {
-        total_checked: activeBookings.length,
-        updated_count: updatedCount,
-        logs: generatedLogs,
-      };
+      res.json({
+        booking: refreshed,
+        status_result: statusResult,
+        updated: Boolean(syncRes.success && !syncRes.duplicate),
+      });
+    } catch (err: any) {
+      if (err instanceof CourierApiRateLimitError) {
+        return res.status(429).json({ error: err.message, rate_limited: true });
+      }
+      res.status(400).json({ error: err.message });
+    }
+  });
 
+  // Paginated, Rate-Limit-Safe & Bounded-Concurrency Batch Sync
+  const runCourierSyncBatch = async (opts: {
+    actor_id: string;
+    actor_name: string;
+    limit?: number;
+    offset?: number;
+    force?: boolean;
+  }) => {
+    const cfg = courierService.getConfig();
+    if (!cfg.isLive) {
+      const sim = db.syncAllCourierBookingsFromApi(opts.actor_id, opts.actor_name);
+      return { ...sim, rate_limited: false, has_more: false, next_offset: null };
+    }
+
+    const cooldownMs = 3 * 60 * 1000;
+    const nowMs = Date.now();
+    const candidates = Array.from(db.courierBookings.values()).filter((b) => {
+      if ((b.courier_provider || 'steadfast') !== 'steadfast') return false;
+      if (b.status !== 'booked' && b.status !== 'in_transit') return false;
+      if (!opts.force && b.last_synced_at) {
+        const lastMs = Date.parse(b.last_synced_at);
+        if (Number.isFinite(lastMs) && nowMs - lastMs < cooldownMs) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const limit = Math.max(1, Math.min(100, Number(opts.limit || 25)));
+    const offset = Math.max(0, Number(opts.offset || 0));
+    const page = candidates.slice(offset, offset + limit);
+
+    let updatedCount = 0;
+    let rateLimited = false;
+    const generatedLogs: any[] = [];
+    const CONCURRENCY = 3;
+
+    for (let i = 0; i < page.length && !rateLimited; i += CONCURRENCY) {
+      const slice = page.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map(async (booking) => {
+          if (rateLimited) return;
+          try {
+            const statusResult = await courierService.queryStatus(
+              {
+                consignmentId: booking.booking_id,
+                trackingCode: booking.consignment_no,
+                invoice: booking.invoice_number,
+              },
+              { skipCache: Boolean(opts.force), throwOnRateLimit: true }
+            );
+            if (statusResult) {
+              const syncPayload = {
+                notification_type: 'status_poll_sync',
+                consignment_id: statusResult.consignment_id || booking.booking_id || booking.consignment_no,
+                tracking_code: statusResult.tracking_code || booking.consignment_no,
+                invoice: booking.invoice_number,
+                status: statusResult.delivery_status,
+                cod_amount: statusResult.cod_amount,
+                delivery_charge: statusResult.delivery_charge,
+                tracking_message: statusResult.tracking_message,
+                notes: statusResult.tracking_message || 'Polled from Steadfast API Gateway',
+              };
+              const resItem = db.processSteadfastWebhook(syncPayload);
+              if (resItem.success && !resItem.duplicate) {
+                updatedCount++;
+                generatedLogs.push(resItem.log);
+                if (resItem.booking) {
+                  broadcastEvent('courier_status_updated', resItem.booking);
+                }
+              }
+            }
+          } catch (pollErr: any) {
+            if (pollErr instanceof CourierApiRateLimitError) {
+              rateLimited = true;
+            } else {
+              console.error(`[Courier Sync] Error polling status for ${booking.consignment_no}:`, pollErr?.message);
+            }
+          }
+        })
+      );
+    }
+
+    db.courierApiConfig.last_sync_at = new Date().toISOString();
+    db.logAudit(
+      opts.actor_id,
+      opts.actor_name,
+      'courier_api_batch_synced',
+      'courier_gateway',
+      'steadfast',
+      `Synchronized ${page.length} of ${candidates.length} active Steadfast consignments (${updatedCount} updated${rateLimited ? ', paused due to 429 rate limit' : ''})`
+    );
+
+    const hasMore = offset + page.length < candidates.length;
+    return {
+      total_candidates: candidates.length,
+      total_checked: page.length,
+      updated_count: updatedCount,
+      rate_limited: rateLimited,
+      has_more: hasMore,
+      next_offset: hasMore ? offset + page.length : null,
+      logs: generatedLogs,
+    };
+  };
+
+  app.post('/api/courier/sync-all', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { limit, offset, force } = req.body || {};
+      const result = await runCourierSyncBatch({
+        actor_id: actor.id,
+        actor_name: actor.name,
+        limit,
+        offset,
+        force: Boolean(force),
+      });
       broadcastEvent('courier_batch_synced', result);
       res.json(result);
     } catch (err: any) {
@@ -3656,8 +3940,99 @@ export function createApp() {
     }
   });
 
+  // Steadfast Return Requests (/create_return_request, /get_return_request)
+  app.get('/api/courier/return-requests', (_req, res) => {
+    const items = Array.from(db.courierReturnRequests.values()).sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+    res.json(items);
+  });
+
+  app.post('/api/courier/return-requests', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const { consignment_id, invoice, tracking_code, reason } = req.body || {};
+      if (!consignment_id && !invoice && !tracking_code) {
+        return res.status(400).json({
+          error: 'Please provide a Steadfast Consignment ID, Invoice Number, or Tracking Code.',
+        });
+      }
+      const apiRes = await courierService.createReturnRequest({
+        consignment_id,
+        invoice,
+        tracking_code,
+        reason,
+      });
+      const record = db.recordCourierReturnRequest({
+        steadfast_return_id: apiRes.id,
+        consignment_id: apiRes.consignment_id ?? consignment_id,
+        invoice: apiRes.invoice ?? invoice,
+        tracking_code: apiRes.tracking_code ?? tracking_code,
+        reason: apiRes.reason ?? reason,
+        status: apiRes.status,
+        source: courierService.getConfig().isLive ? 'live_api' : 'simulation',
+        raw_payload: apiRes.raw ? JSON.stringify(apiRes.raw) : undefined,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      db.logAudit(
+        actor.id,
+        actor.name,
+        'courier_return_request_created',
+        'courier_return_request',
+        record.id,
+        `Created Steadfast return request for ${record.invoice || record.consignment_id || record.tracking_code}`
+      );
+      db.persistToDisk();
+      res.status(201).json(record);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/courier/return-requests/sync', async (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const list = await courierService.getReturnRequests();
+      const source = courierService.getConfig().isLive ? 'live_api' : 'simulation';
+      const synced = list.map((item) =>
+        db.recordCourierReturnRequest({
+          steadfast_return_id: item.id,
+          consignment_id: item.consignment_id,
+          invoice: item.invoice,
+          tracking_code: item.tracking_code,
+          reason: item.reason,
+          status: item.status,
+          source,
+          raw_payload: item.raw ? JSON.stringify(item.raw) : undefined,
+          actor_id: actor.id,
+          actor_name: actor.name,
+        })
+      );
+      db.persistToDisk();
+      res.json({
+        synced_count: synced.length,
+        items: Array.from(db.courierReturnRequests.values()).sort((a, b) =>
+          b.created_at.localeCompare(a.created_at)
+        ),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Steadfast Merchant Payouts / Payments Lookup (/payments)
+  app.get('/api/courier/payments', async (_req, res) => {
+    try {
+      const result = await courierService.getPayments();
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // Courier API Settings & Connection
-  app.get('/api/courier/config', (req, res) => {
+  app.get('/api/courier/config', (_req, res) => {
     // Never return plaintext secrets (Section 39.1) — only masked values.
     res.json(db.getCourierApiConfig());
   });
@@ -3665,16 +4040,16 @@ export function createApp() {
   app.put('/api/courier/config', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const { actor_id: _aid, actor_name: _aname, ...configData } = req.body;
-      db.updateCourierApiConfig(configData, actor.id, actor.name);
-      broadcastEvent('courier_config_updated', db.getCourierApiConfig());
-      res.json(db.getCourierApiConfig());
+      const { actor_id: _aid, actor_name: _aname, ...configData } = req.body || {};
+      const updated = db.updateCourierApiConfig(configData, actor.id, actor.name);
+      broadcastEvent('courier_config_updated', updated);
+      res.json(updated);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
   });
 
-  app.post('/api/courier/config/test', async (req, res) => {
+  app.post('/api/courier/config/test', async (_req, res) => {
     try {
       const result = await courierService.testConnection();
       if (!result.success) {
@@ -3682,7 +4057,7 @@ export function createApp() {
       }
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message });
+      res.status(500).json({ success: false, status: 'error', connection_state: 'error', message: err.message });
     }
   });
 
@@ -7703,7 +8078,60 @@ export async function startServer() {
     console.log(`[Mirage ERP] Server running on http://0.0.0.0:${PORT}`);
   });
 
+  // Background fallback sync job when auto_sync_enabled is enabled in Live Mode
+  let autoSyncInFlight = false;
+  const autoSyncTimer = setInterval(async () => {
+    if (autoSyncInFlight) return;
+    const cfg = courierService.getConfig();
+    if (!db.courierApiConfig.auto_sync_enabled || !cfg.isLive || !courierService.isConfigured()) {
+      return;
+    }
+    const intervalMs = Math.max(5, Number(db.courierApiConfig.auto_sync_interval_minutes || 30)) * 60 * 1000;
+    const lastSyncMs = db.courierApiConfig.last_sync_at ? Date.parse(db.courierApiConfig.last_sync_at) : 0;
+    if (Number.isFinite(lastSyncMs) && Date.now() - lastSyncMs < intervalMs) {
+      return;
+    }
+    autoSyncInFlight = true;
+    try {
+      const activeBookings = Array.from(db.courierBookings.values())
+        .filter((b) => (b.courier_provider || 'steadfast') === 'steadfast' && (b.status === 'booked' || b.status === 'in_transit'))
+        .slice(0, 25);
+      for (let i = 0; i < activeBookings.length; i += 3) {
+        const chunk = activeBookings.slice(i, i + 3);
+        await Promise.all(
+          chunk.map(async (b) => {
+            try {
+              const st = await courierService.queryStatus(
+                { consignmentId: b.booking_id, trackingCode: b.consignment_no, invoice: b.invoice_number },
+                { throwOnRateLimit: true }
+              );
+              if (st) {
+                db.processSteadfastWebhook({
+                  notification_type: 'status_poll_sync',
+                  consignment_id: st.consignment_id || b.booking_id || b.consignment_no,
+                  tracking_code: st.tracking_code || b.consignment_no,
+                  invoice: b.invoice_number,
+                  status: st.delivery_status,
+                  cod_amount: st.cod_amount,
+                  delivery_charge: st.delivery_charge,
+                  tracking_message: st.tracking_message,
+                });
+              }
+            } catch {
+              // skip individual failure in background poll
+            }
+          })
+        );
+      }
+      db.courierApiConfig.last_sync_at = new Date().toISOString();
+    } finally {
+      autoSyncInFlight = false;
+    }
+  }, 60_000);
+  autoSyncTimer.unref();
+
   const handleShutdown = () => {
+    clearInterval(autoSyncTimer);
     db.persistToDisk();
     server.close(() => {
       process.exit(0);

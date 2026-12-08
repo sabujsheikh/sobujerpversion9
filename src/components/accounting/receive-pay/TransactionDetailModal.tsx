@@ -496,7 +496,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 <div className="px-3 py-2 bg-[var(--surface-sunken)] border-b border-[var(--border)] font-semibold text-[var(--text)]">
                   Invoice Allocation Breakdown
                 </div>
-                <table className="w-full text-left border-collapse text-xs">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[460px] text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border)] text-[var(--text-muted)] bg-[var(--surface)]">
                       <th className="py-2 px-3 font-medium">Invoice / Ref</th>
@@ -520,6 +521,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 

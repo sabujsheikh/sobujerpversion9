@@ -42,6 +42,7 @@ export const TopBar: React.FC = () => {
   const [notifCategory, setNotifCategory] = useState<'all' | 'orders_sales' | 'payment_notifications'>('all');
   const [showProfileMenu, setShowProfileMenu] = useState<boolean>(false);
   const [searchDropdownOpen, setSearchDropdownOpen] = useState<boolean>(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -50,6 +51,7 @@ export const TopBar: React.FC = () => {
   const profileRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   const canViewCatalog = can('view_inventory_stock') || can('create_edit_products');
 
@@ -103,10 +105,11 @@ export const TopBar: React.FC = () => {
         setShowNotifMenu(false);
         setShowProfileMenu(false);
         setSearchDropdownOpen(false);
+        setMobileSearchOpen(false);
       }
     };
 
-    if (showNotifMenu || showProfileMenu || searchDropdownOpen) {
+    if (showNotifMenu || showProfileMenu || searchDropdownOpen || mobileSearchOpen) {
       document.addEventListener('mousedown', handleClickOutside);
       document.addEventListener('keydown', handleKeyDown);
     }
@@ -114,7 +117,7 @@ export const TopBar: React.FC = () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showNotifMenu, showProfileMenu, searchDropdownOpen]);
+  }, [showNotifMenu, showProfileMenu, searchDropdownOpen, mobileSearchOpen]);
 
   const matchedProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -154,8 +157,10 @@ export const TopBar: React.FC = () => {
 
   const handleSelectSuggestedProduct = (product: Product) => {
     setSearchDropdownOpen(false);
+    setMobileSearchOpen(false);
     setSearchQuery('');
     searchInputRef.current?.blur();
+    mobileSearchInputRef.current?.blur();
     focusProductInCatalog(product.id);
   };
 
@@ -253,25 +258,25 @@ export const TopBar: React.FC = () => {
   };
 
   return (
-    <header className="h-14 bg-white border-b border-gray-200 px-3 sm:px-6 flex items-center justify-between sticky top-0 z-30 transition-colors shrink-0 select-none">
+    <header className="h-14 bg-white border-b border-gray-200 px-2.5 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-30 transition-colors shrink-0 select-none">
       {/* Left: Single Sidebar Toggle & Breadcrumb Title */}
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         <button
           type="button"
           onClick={toggleSidebar}
-          className="p-1.5 -ml-1 text-gray-700 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer shrink-0"
+          className="min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 p-1.5 -ml-1 text-gray-700 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer shrink-0 flex items-center justify-center"
           aria-label={sidebarOpen ? 'Collapse navigation' : 'Expand navigation'}
           title={sidebarOpen ? 'Collapse navigation' : 'Expand navigation'}
         >
           <Menu className="w-5 h-5 text-gray-800" />
         </button>
 
-        <div className="flex flex-col justify-center min-w-0">
-          <div className="text-[10px] sm:text-[11px] text-gray-400 font-normal leading-tight truncate">
+        <div className="flex flex-col justify-center min-w-0 flex-1">
+          <div className="hidden sm:block text-[11px] text-gray-400 font-normal leading-tight truncate">
             Mirage Perfume / {currentSection}
           </div>
-          <div className="flex items-center gap-1.5 mt-0.5">
-            <h1 className="text-xs sm:text-sm font-bold text-gray-900 tracking-tight leading-tight truncate max-w-[160px] xs:max-w-[220px] sm:max-w-none">
+          <div className="flex items-center gap-1.5 sm:mt-0.5 min-w-0">
+            <h1 className="text-[13px] sm:text-sm font-bold text-gray-900 tracking-tight leading-tight truncate">
               {getPageTitle(activePath)}
             </h1>
           </div>
@@ -279,133 +284,234 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right Controls: Global Search Box, Live Date/Time, POS Shortcut, Refresh, Notifications, User Profile */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {/* Global Product Search Box */}
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        {/* Global Product Search Box (Inline on md+, trigger button on mobile) */}
         {canViewCatalog && (
-          <div className="relative w-36 xs:w-44 sm:w-56 md:w-64" ref={searchRef}>
-            <div
-              className={`h-8 px-2.5 rounded-md border flex items-center gap-1.5 transition-colors shadow-2xs ${
-                searchDropdownOpen
-                  ? 'border-teal-600 bg-white'
-                  : 'border-gray-200 bg-gray-50 hover:bg-white focus-within:bg-white focus-within:border-teal-600'
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotifMenu(false);
+                setShowProfileMenu(false);
+                setMobileSearchOpen(prev => {
+                  const next = !prev;
+                  if (next) {
+                    setTimeout(() => mobileSearchInputRef.current?.focus(), 20);
+                  }
+                  return next;
+                });
+              }}
+              aria-label="Toggle product search"
+              title="Search products"
+              className={`md:hidden w-8 h-8 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+                mobileSearchOpen
+                  ? 'border-teal-600 bg-teal-50 text-teal-700'
+                  : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
               }`}
             >
-              <Search className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onFocus={() => {
-                  setShowNotifMenu(false);
-                  setShowProfileMenu(false);
-                  if (searchQuery.trim() !== '') setSearchDropdownOpen(true);
-                }}
-                onChange={e => {
-                  const val = e.target.value;
-                  setSearchQuery(val);
-                  setSearchDropdownOpen(val.trim() !== '');
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'ArrowDown' && matchedProducts.length > 0) {
-                    e.preventDefault();
-                    setSearchDropdownOpen(true);
-                    setActiveSuggestionIdx(prev => (prev + 1) % matchedProducts.length);
-                  } else if (e.key === 'ArrowUp' && matchedProducts.length > 0) {
-                    e.preventDefault();
-                    setSearchDropdownOpen(true);
-                    setActiveSuggestionIdx(prev => (prev - 1 + matchedProducts.length) % matchedProducts.length);
-                  } else if (e.key === 'Enter' && matchedProducts.length > 0) {
-                    e.preventDefault();
-                    const target = matchedProducts[activeSuggestionIdx] || matchedProducts[0];
-                    if (target) handleSelectSuggestedProduct(target);
-                  } else if (e.key === 'Escape') {
-                    setSearchDropdownOpen(false);
-                  }
-                }}
-                aria-label="Global product search"
-                className="w-full h-full bg-transparent text-xs text-gray-900 outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSearchDropdownOpen(false);
-                    searchInputRef.current?.focus();
+              <Search className="w-4 h-4" />
+            </button>
+
+            <div className="hidden md:block relative md:w-56 lg:w-64" ref={searchRef}>
+              <div
+                className={`h-8 px-2.5 rounded-md border flex items-center gap-1.5 transition-colors shadow-2xs ${
+                  searchDropdownOpen
+                    ? 'border-teal-600 bg-white'
+                    : 'border-gray-200 bg-gray-50 hover:bg-white focus-within:bg-white focus-within:border-teal-600'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onFocus={() => {
+                    setShowNotifMenu(false);
+                    setShowProfileMenu(false);
+                    if (searchQuery.trim() !== '') setSearchDropdownOpen(true);
                   }}
-                  className="p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer shrink-0"
-                  aria-label="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                  onChange={e => {
+                    const val = e.target.value;
+                    setSearchQuery(val);
+                    setSearchDropdownOpen(val.trim() !== '');
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'ArrowDown' && matchedProducts.length > 0) {
+                      e.preventDefault();
+                      setSearchDropdownOpen(true);
+                      setActiveSuggestionIdx(prev => (prev + 1) % matchedProducts.length);
+                    } else if (e.key === 'ArrowUp' && matchedProducts.length > 0) {
+                      e.preventDefault();
+                      setSearchDropdownOpen(true);
+                      setActiveSuggestionIdx(prev => (prev - 1 + matchedProducts.length) % matchedProducts.length);
+                    } else if (e.key === 'Enter' && matchedProducts.length > 0) {
+                      e.preventDefault();
+                      const target = matchedProducts[activeSuggestionIdx] || matchedProducts[0];
+                      if (target) handleSelectSuggestedProduct(target);
+                    } else if (e.key === 'Escape') {
+                      setSearchDropdownOpen(false);
+                    }
+                  }}
+                  aria-label="Global product search"
+                  className="w-full h-full bg-transparent text-xs text-gray-900 outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchDropdownOpen(false);
+                      searchInputRef.current?.focus();
+                    }}
+                    className="p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer shrink-0"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {searchDropdownOpen && searchQuery.trim() !== '' && (
+                <div className="absolute right-0 sm:left-0 mt-1.5 w-80 max-w-[calc(100vw-1rem)] bg-white border border-gray-200 rounded-lg shadow-lg z-50 overflow-hidden">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
+                    {matchedProducts.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-gray-400">
+                        No matching products
+                      </div>
+                    ) : (
+                      matchedProducts.map((p, idx) => {
+                        const avail = p.stock_available ?? 0;
+                        const isOut = avail <= 0;
+                        const isLow = !isOut && avail <= (p.low_stock_threshold ?? 3);
+                        const isActive = idx === activeSuggestionIdx;
+                        const label =
+                          p.display_name ||
+                          [p.brand, p.name, p.concentration, p.size_variant].filter(Boolean).join(' ');
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={() => handleSelectSuggestedProduct(p)}
+                            className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                              isActive ? 'bg-teal-50/80' : 'hover:bg-gray-50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-gray-900 truncate">
+                                {label}
+                              </div>
+                              <div className="text-[10px] text-gray-500 font-num truncate">
+                                {p.sku}
+                                {p.size_variant ? ` • ${p.size_variant}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col items-end shrink-0 gap-0.5">
+                              <span className="text-xs font-bold text-gray-900 font-num">
+                                &#2547;{(p.selling_price ?? 0).toLocaleString()}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.2 rounded font-num ${
+                                  isOut
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : isLow
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {isOut ? 'Out of stock' : `${avail} available`}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
               )}
             </div>
+          </>
+        )}
 
-            {searchDropdownOpen && searchQuery.trim() !== '' && (
-              <div className="absolute right-0 sm:left-0 mt-1.5 w-80 bg-white border border-gray-200 rounded-lg shadow-lg z-50 overflow-hidden">
-                <div className="max-h-72 overflow-y-auto divide-y divide-gray-100">
-                  {matchedProducts.length === 0 ? (
-                    <div className="px-3 py-3 text-center text-xs text-gray-400">
-                      No matching products
-                    </div>
-                  ) : (
-                    matchedProducts.map((p, idx) => {
-                      const avail = p.stock_available ?? 0;
-                      const isOut = avail <= 0;
-                      const isLow = !isOut && avail <= (p.low_stock_threshold ?? 3);
-                      const isActive = idx === activeSuggestionIdx;
-                      const label =
-                        p.display_name ||
-                        [p.brand, p.name, p.concentration, p.size_variant].filter(Boolean).join(' ');
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onMouseEnter={() => setActiveSuggestionIdx(idx)}
-                          onMouseDown={e => e.preventDefault()}
-                          onClick={() => handleSelectSuggestedProduct(p)}
-                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
-                            isActive ? 'bg-teal-50/80' : 'hover:bg-gray-50'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-semibold text-gray-900 truncate">
-                              {label}
-                            </div>
-                            <div className="text-[10px] text-gray-500 font-num truncate">
-                              {p.sku}
-                              {p.size_variant ? ` • ${p.size_variant}` : ''}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-col items-end shrink-0 gap-0.5">
-                            <span className="text-xs font-bold text-gray-900 font-num">
-                              &#2547;{(p.selling_price ?? 0).toLocaleString()}
-                            </span>
-                            <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.2 rounded font-num ${
-                                isOut
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : isLow
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {isOut ? 'Out of stock' : `${avail} available`}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+        {/* Mobile Expandable Search Panel */}
+        {canViewCatalog && mobileSearchOpen && (
+          <div className="md:hidden fixed top-14 inset-x-0 z-50 bg-white border-b border-gray-200 px-3 py-2.5 shadow-lg">
+            <div className="h-10 px-3 rounded-lg border border-teal-600 bg-white flex items-center gap-2">
+              <Search className="w-4 h-4 text-gray-400 shrink-0" />
+              <input
+                ref={mobileSearchInputRef}
+                type="text"
+                placeholder="Search products, brand, SKU..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && matchedProducts.length > 0) {
+                    e.preventDefault();
+                    handleSelectSuggestedProduct(matchedProducts[0]);
+                  } else if (e.key === 'Escape') {
+                    setMobileSearchOpen(false);
+                  }
+                }}
+                aria-label="Mobile product search"
+                className="w-full h-full bg-transparent text-[15px] text-gray-900 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (searchQuery) setSearchQuery('');
+                  else setMobileSearchOpen(false);
+                }}
+                className="p-1.5 text-gray-500 hover:text-gray-800 cursor-pointer"
+                aria-label="Close mobile search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {searchQuery.trim() !== '' && (
+              <div className="mt-2 max-h-64 overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white">
+                {matchedProducts.length === 0 ? (
+                  <div className="px-3 py-3 text-center text-xs text-gray-400">
+                    No matching products
+                  </div>
+                ) : (
+                  matchedProducts.map(p => {
+                    const avail = p.stock_available ?? 0;
+                    const isOut = avail <= 0;
+                    const label =
+                      p.display_name ||
+                      [p.brand, p.name, p.concentration, p.size_variant].filter(Boolean).join(' ');
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleSelectSuggestedProduct(p)}
+                        className="w-full text-left px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-gray-50 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-gray-900 truncate">{label}</div>
+                          <div className="text-[11px] text-gray-500 font-num truncate">{p.sku}</div>
+                        </div>
+                        <div className="flex flex-col items-end shrink-0">
+                          <span className="text-xs font-bold text-gray-900 font-num">
+                            &#2547;{(p.selling_price ?? 0).toLocaleString()}
+                          </span>
+                          <span className={`text-[10px] font-semibold font-num ${isOut ? 'text-rose-600' : 'text-emerald-600'}`}>
+                            {isOut ? 'Out of stock' : `${avail} avail`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             )}
           </div>
         )}
 
         {/* Live Date & Time Display */}
-        <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-200 bg-gray-50 text-[11px] text-gray-700 font-mono font-medium shadow-2xs">
+        <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-200 bg-gray-50 text-[11px] text-gray-700 font-mono font-medium shadow-2xs">
           <span>{formattedDateTime}</span>
         </div>
 
@@ -413,7 +519,7 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActivePath('/orders/walk-in')}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
           title="Open Walk-in POS"
         >
           <Store className="w-3.5 h-3.5 shrink-0" />
@@ -446,7 +552,7 @@ export const TopBar: React.FC = () => {
           </button>
 
           {showNotifMenu && (
-            <div className="absolute right-0 mt-2 w-80 bg-white border border-gray-200 rounded-xl shadow-lg py-2 z-50 animate-in fade-in duration-100">
+            <div className="fixed inset-x-2 top-[58px] sm:inset-x-auto sm:top-full sm:absolute sm:right-0 sm:mt-2 sm:w-80 bg-white border border-gray-200 rounded-xl shadow-lg py-2 z-50 animate-in fade-in duration-100">
               <div className="px-3.5 py-1.5 border-b border-gray-100 flex items-center justify-between">
                 <span className="text-xs font-semibold text-gray-900">Notifications</span>
                 <span className="text-[11px] text-gray-400">{visibleNotifications.length} alerts</span>
@@ -562,7 +668,7 @@ export const TopBar: React.FC = () => {
             onClick={() => setShowProfileMenu(prev => !prev)}
             aria-expanded={showProfileMenu}
             aria-label="User account menu"
-            className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-full border border-gray-200 bg-white hover:bg-gray-50 hover:border-gray-300 transition-colors cursor-pointer shadow-2xs"
+            className="flex items-center gap-1.5 sm:gap-2 p-1 sm:pr-2 rounded-full border border-gray-200 bg-white hover:bg-gray-50 hover:border-gray-300 transition-colors cursor-pointer shadow-2xs"
           >
             {currentUser?.profile_photo_url ? (
               <img
@@ -575,11 +681,11 @@ export const TopBar: React.FC = () => {
                 {shortInitials}
               </div>
             )}
-            <span className="text-xs font-semibold text-gray-800 truncate max-w-[100px] xs:max-w-[120px]">
+            <span className="hidden sm:inline text-xs font-semibold text-gray-800 truncate max-w-[100px] lg:max-w-[120px]">
               {shortDisplayName}
             </span>
             <ChevronDown
-              className={`w-3.5 h-3.5 text-gray-400 transition-transform duration-150 ${
+              className={`hidden sm:block w-3.5 h-3.5 text-gray-400 transition-transform duration-150 ${
                 showProfileMenu ? 'rotate-180 text-gray-700' : ''
               }`}
             />

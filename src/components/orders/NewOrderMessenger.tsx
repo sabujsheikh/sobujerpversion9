@@ -1488,7 +1488,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
 
             {/* Dropship-Only Fields */}
             {orderType === 'merchant_fulfillment' && (
-              <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                 <div>
                   <label className="block text-[10px] font-medium text-[var(--text-secondary)] mb-0.5">
                     Parcel ID <span className="text-[var(--status-red)]">*</span>
@@ -1725,9 +1725,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             ) : (
               <div
                 ref={itemsScrollContainerRef}
-                className="max-h-[260px] xl:max-h-[300px] overflow-y-auto border border-[var(--border)] rounded-xl scrollbar-thin divide-y divide-[var(--border)]"
+                className="max-h-[280px] xl:max-h-[300px] overflow-x-auto overflow-y-auto border border-[var(--border)] rounded-xl scrollbar-thin divide-y divide-[var(--border)]"
               >
-                <table className="w-full text-left text-[11px]">
+                <table className="w-full min-w-[560px] text-left text-[11px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[10px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider sticky top-0 z-10">
                     <tr>
                       <th className="py-1.5 px-2.5">Product</th>
@@ -2088,8 +2088,8 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             {/* Compact Partial/Full Prepaid Controls */}
             {paymentState === 'prepaid' && (
               <div className="p-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-lg space-y-1.5 text-[11px]">
-                <div className="flex items-center justify-between text-[11px]">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium text-[var(--text)]">Prepaid Amount</span>
                     {effectivePrepaidAmount >= calculatedTotal && calculatedTotal > 0 ? (
                       <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
@@ -2154,7 +2154,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
                   </div>
                 </div>
 
-                <div className="pt-1 flex items-center justify-between text-[10px] border-t border-[var(--border)] font-mono text-[var(--text-secondary)]">
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] border-t border-[var(--border)] font-mono text-[var(--text-secondary)]">
                   <span>Paid: ৳{effectivePrepaidAmount.toLocaleString()}</span>
                   <span>
                     {remainingDueAmount > 0 ? (
@@ -2732,7 +2732,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
       {/* Order Parser Modal: Practical Large Dialog for Real-World Orders */}
       {isParserModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 animate-in fade-in overflow-hidden"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6 animate-in fade-in overflow-hidden"
           onClick={e => {
             if (e.target === e.currentTarget) {
               setIsParserModalOpen(false);
@@ -2741,7 +2741,7 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
         >
           <div
             ref={parserModalRef}
-            className="w-[94vw] sm:w-[85vw] md:w-[75vw] lg:w-[68vw] max-w-[1080px] h-[72vh] max-h-[75vh] min-h-[480px] bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 sm:p-5 shadow-2xl flex flex-col animate-in zoom-in-95 overflow-hidden"
+            className="w-full sm:w-[88vw] md:w-[75vw] lg:w-[68vw] max-w-[1080px] h-[85dvh] sm:h-[75dvh] max-h-[90dvh] min-h-[300px] bg-[var(--surface)] border border-[var(--border)] rounded-xl p-3 sm:p-5 shadow-2xl flex flex-col animate-in zoom-in-95 overflow-hidden"
             onClick={e => e.stopPropagation()}
           >
             {/* Header */}
@@ -2798,9 +2798,9 @@ export const NewOrderMessenger: React.FC<{ onOrderCreated?: (order: any) => void
             )}
 
             {/* Action Bar */}
-            <div className="flex items-center justify-between pt-3 border-t border-[var(--border)] mt-2 shrink-0">
-              <span className="text-[10px] text-[var(--text-secondary)] font-mono">Press Ctrl+Enter to parse</span>
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border)] mt-2 shrink-0">
+              <span className="text-[10px] text-[var(--text-secondary)] font-mono hidden sm:inline">Press Ctrl+Enter to parse</span>
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
                 <button
                   type="button"
                   onClick={() => {

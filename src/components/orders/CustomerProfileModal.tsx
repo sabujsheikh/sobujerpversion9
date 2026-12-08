@@ -185,8 +185,8 @@ export const CustomerProfileModal: React.FC<CustomerProfileModalProps> = ({
             </h4>
           </div>
 
-          <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs max-h-56 overflow-y-auto">
-            <table className="dense-table">
+          <div className="border border-[var(--border)] rounded-lg overflow-x-auto overflow-y-auto text-xs max-h-56">
+            <table className="dense-table min-w-[480px]">
               <thead>
                 <tr>
                   <th>Order / Date</th>

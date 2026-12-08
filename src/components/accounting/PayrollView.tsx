@@ -467,7 +467,7 @@ export const PayrollView: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-3 p-3 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)]">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)]">
                 <div>
                   <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Base Salary</span>
                   <p className="text-sm font-black text-[var(--text)] font-mono">
@@ -488,7 +488,7 @@ export const PayrollView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-[var(--text)] mb-1">Performance Bonus / Commission (&#2547;)</label>
                   <input
@@ -512,7 +512,7 @@ export const PayrollView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-[var(--text)] mb-1">Disburse From Account *</label>
                   <select
@@ -585,8 +585,8 @@ export const PayrollView: React.FC = () => {
 
       {/* --- MODAL: Printable Payslip Viewer --- */}
       {showPayslipModal && selectedPayslip && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150 text-xs">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150 text-xs">
             <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-[var(--accent)]" />
@@ -614,8 +614,8 @@ export const PayrollView: React.FC = () => {
             </div>
 
             {/* Printable Payslip Card */}
-            <div className="p-8 space-y-6 bg-white text-slate-900 font-sans" id="printable-payslip">
-              <div className="flex justify-between items-start border-b border-slate-200 pb-4">
+            <div className="p-4 sm:p-8 space-y-6 bg-white text-slate-900 font-sans overflow-y-auto" id="printable-payslip">
+              <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 border-b border-slate-200 pb-4">
                 <div>
                   <h2 className="text-lg font-black tracking-tight text-slate-950">MIRAGE PERFUME BANGLADESH</h2>
                   <p className="text-[11px] text-slate-500">House 47, Road 27, Banani, Dhaka &#8226; +8801999033027</p>
@@ -623,20 +623,20 @@ export const PayrollView: React.FC = () => {
                     Salary Compensation Voucher
                   </span>
                 </div>
-                <div className="text-right">
+                <div className="text-left sm:text-right">
                   <p className="text-[11px] font-bold text-slate-500">Payslip No:</p>
                   <p className="font-mono font-bold text-sm text-slate-950">{selectedPayslip.payslip_number}</p>
                   <p className="text-[11px] text-slate-500 mt-1">Payment Date: {selectedPayslip.payment_date}</p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4 p-3 bg-slate-50 rounded-lg border border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 p-3 bg-slate-50 rounded-lg border border-slate-200">
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase font-bold">Employee Name</span>
                   <p className="font-bold text-sm text-slate-950">{selectedPayslip.employee_name}</p>
                   <p className="text-[11px] text-slate-600">{selectedPayslip.designation}</p>
                 </div>
-                <div className="text-right">
+                <div className="text-left sm:text-right">
                   <span className="text-[10px] text-slate-500 uppercase font-bold">Payroll Month</span>
                   <p className="font-bold text-sm text-slate-950 font-mono">{selectedPayslip.payroll_month}</p>
                   <p className="text-[11px] text-slate-600">Disbursed via {selectedPayslip.payment_account_name}</p>
@@ -644,8 +644,8 @@ export const PayrollView: React.FC = () => {
               </div>
 
               {/* Earnings & Deductions Breakdown */}
-              <div className="border border-slate-200 rounded-lg overflow-hidden">
-                <table className="dense-table">
+              <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                <table className="dense-table min-w-[480px]">
                   <thead className="bg-slate-100 border-b border-slate-200 font-bold text-slate-700 uppercase tracking-wider text-[10px]">
                     <tr>
                       <th className="py-2.5 px-4">Earnings / Allowances</th>

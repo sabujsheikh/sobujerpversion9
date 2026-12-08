@@ -1904,7 +1904,7 @@ export const AllOrdersView: React.FC = () => {
             </button>
 
             {showColumnsPopover && (
-              <div className="absolute left-0 top-[34px] z-40 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E4E8EE] dark:border-[var(--border)] rounded-[8px] shadow-[0_8px_28px_rgba(16,24,40,0.13)] p-[9px] w-[210px]">
+              <div className="absolute left-0 top-[34px] z-40 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E4E8EE] dark:border-[var(--border)] rounded-[8px] shadow-[0_8px_28px_rgba(16,24,40,0.13)] p-[9px] w-[210px] max-w-[calc(100vw-2rem)]">
                 <div className="flex items-center justify-between px-1 mb-1.5 pb-1 border-b border-[#EEF1F5] dark:border-[var(--border)]">
                   <h4 className="text-[11.5px] font-semibold text-[#202B38] dark:text-[var(--text)] m-0">
                     Visible columns
@@ -1945,7 +1945,7 @@ export const AllOrdersView: React.FC = () => {
         </div>
 
         {/* Search Input */}
-        <div className="relative ml-auto">
+        <div className="relative w-full sm:w-auto sm:ml-auto">
           <Search className="w-3.5 h-3.5 text-[#8B96A4] absolute left-[9px] top-[8px] pointer-events-none" />
           <input
             type="text"
@@ -1955,7 +1955,7 @@ export const AllOrdersView: React.FC = () => {
               setCurrentPage(1);
             }}
             placeholder="Search invoice, customer, phone, consignment..."
-            className="h-[30px] w-[230px] sm:w-[250px] border border-[#D8DEE7] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface-sunken)] rounded-[7px] pl-[27px] pr-[9px] text-[11px] text-[#202B38] dark:text-[var(--text)] outline-none focus:border-[#8AA0B7]"
+            className="h-[30px] w-full sm:w-[250px] border border-[#D8DEE7] dark:border-[var(--border)] bg-[#FFFFFF] dark:bg-[var(--surface-sunken)] rounded-[7px] pl-[27px] pr-[9px] text-[11px] text-[#202B38] dark:text-[var(--text)] outline-none focus:border-[#8AA0B7]"
           />
         </div>
       </section>
@@ -1979,7 +1979,7 @@ export const AllOrdersView: React.FC = () => {
                 {selectMode && (
                   <th
                     scope="col"
-                    className="sticky top-0 left-0 z-30 bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] border-b border-r border-[#EDF0F4] dark:border-[var(--border)] text-center px-1"
+                    className="sticky top-0 md:left-0 z-30 bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] border-b border-r border-[#EDF0F4] dark:border-[var(--border)] text-center px-1"
                   >
                     <input
                       type="checkbox"
@@ -2015,7 +2015,7 @@ export const AllOrdersView: React.FC = () => {
                       key={col.key}
                       scope="col"
                       className={`sticky top-0 ${
-                        isSticky ? 'z-30' : 'z-20'
+                        isSticky ? 'z-30 max-md:!left-auto' : 'z-20'
                       } bg-[#F8FAFC] dark:bg-[var(--surface-sunken)] px-[7px] py-[8px] h-[39px] border-b border-[#DFE5EC] dark:border-[var(--border)] ${
                         col.key !== 'quick_actions'
                           ? 'border-r border-[#EDF0F4] dark:border-[var(--border)]'
@@ -2023,7 +2023,7 @@ export const AllOrdersView: React.FC = () => {
                       } text-[9.5px] font-semibold uppercase tracking-[0.02em] leading-[1.15] text-[#667085] dark:text-[var(--text-secondary)] whitespace-normal select-none ${alignClass(
                         col.align
                       )} ${
-                        isLastSticky ? 'shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]' : ''
+                        isLastSticky ? 'md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]' : ''
                       }`}
                       style={isSticky ? { left: `${stickyOffset}px` } : undefined}
                     >
@@ -2177,7 +2177,7 @@ export const AllOrdersView: React.FC = () => {
                     >
                       {selectMode && (
                         <td
-                          className={`${cellBaseClass} sticky left-0 z-10 text-center px-1 ${stickyRowBg}`}
+                          className={`${cellBaseClass} md:sticky md:left-0 z-10 text-center px-1 ${stickyRowBg}`}
                           onClick={(e) => e.stopPropagation()}
                         >
                           <input
@@ -2192,9 +2192,9 @@ export const AllOrdersView: React.FC = () => {
                       {/* 1. Invoice No. */}
                       {visibleColumns.invoice && (
                         <td
-                          className={`${cellBaseClass} sticky z-10 ${stickyRowBg} ${
+                          className={`${cellBaseClass} md:sticky z-10 ${stickyRowBg} ${
                             lastStickyKey === 'invoice'
-                              ? 'border-r border-[#EDF0F4] dark:border-[var(--border)] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]'
+                              ? 'border-r border-[#EDF0F4] dark:border-[var(--border)] md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]'
                               : ''
                           }`}
                           style={{ left: `${stickyLeftOffsets.invoice ?? 0}px` }}
@@ -2221,9 +2221,9 @@ export const AllOrdersView: React.FC = () => {
                       {/* 2. Date */}
                       {visibleColumns.date && (
                         <td
-                          className={`${cellBaseClass} sticky z-10 ${stickyRowBg} ${
+                          className={`${cellBaseClass} md:sticky z-10 ${stickyRowBg} ${
                             lastStickyKey === 'date'
-                              ? 'border-r border-[#EDF0F4] dark:border-[var(--border)] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]'
+                              ? 'border-r border-[#EDF0F4] dark:border-[var(--border)] md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]'
                               : ''
                           }`}
                           style={{ left: `${stickyLeftOffsets.date ?? 0}px` }}
@@ -2323,7 +2323,7 @@ export const AllOrdersView: React.FC = () => {
                           {openItemsBreakdownOrderId === order.id && (
                             <div
                               onClick={(e) => e.stopPropagation()}
-                              className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 w-72 bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E4E8EE] dark:border-[var(--border)] rounded-[8px] shadow-[0_8px_28px_rgba(16,24,40,0.13)] p-2.5 text-left"
+                              className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 w-72 max-w-[calc(100vw-2rem)] bg-[#FFFFFF] dark:bg-[var(--surface)] border border-[#E4E8EE] dark:border-[var(--border)] rounded-[8px] shadow-[0_8px_28px_rgba(16,24,40,0.13)] p-2.5 text-left"
                             >
                               <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-[#EEF1F5] dark:border-[var(--border)]">
                                 <span className="text-[10.5px] font-semibold uppercase text-[#475467] dark:text-[var(--text-secondary)]">
@@ -2895,7 +2895,7 @@ export const AllOrdersView: React.FC = () => {
               Marks order delivered, recognizes revenue &amp; COGS, clears any pre-delivery advances [2020], and moves any unpaid balance to Customer Receivable [1110].
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
                   Collect Cash / Payment (৳)

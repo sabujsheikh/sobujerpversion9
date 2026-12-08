@@ -33,6 +33,7 @@ export const SettingsModal: React.FC = () => {
 
   const {
     settings,
+    courierApiConfig,
     updateSettings,
     updateCourierApiConfig,
     testCourierApiConnection,
@@ -62,6 +63,7 @@ export const SettingsModal: React.FC = () => {
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string>('');
 
   useEffect(() => {
     if (isSettingsModalOpen) {
@@ -80,13 +82,14 @@ export const SettingsModal: React.FC = () => {
         settings?.invoice_note_prepaid ||
           'Prepaid Order: Payment already verified in full. No payment required at delivery. Thank you for shopping with Mirage Perfume.'
       );
-      setCourierApiKey(settings?.courier_api_key || 'stdf_live_key_9981247');
-      setCourierSecretKey(settings?.courier_secret_key || 'sec_live_mirage_88419');
-      setCourierBaseUrl(settings?.courier_base_url || 'https://portal.steadfast.com.bd/api/v1');
+      setCourierApiKey('');
+      setCourierSecretKey('');
+      setCourierBaseUrl(courierApiConfig?.base_url || 'https://portal.steadfast.com.bd/api/v1');
       setSaveSuccessMsg('');
+      setSaveErrorMsg('');
       setApiTestResult(null);
     }
-  }, [isSettingsModalOpen, settings, fontFamily, theme]);
+  }, [isSettingsModalOpen, settings, courierApiConfig?.base_url, fontFamily, theme]);
 
   if (!isSettingsModalOpen) return null;
 
@@ -116,6 +119,7 @@ export const SettingsModal: React.FC = () => {
 
   const handleSaveSettings = async () => {
     setIsSaving(true);
+    setSaveErrorMsg('');
     try {
       await updateSettings({
         business_name: businessName,
@@ -125,16 +129,20 @@ export const SettingsModal: React.FC = () => {
         outside_dhaka_delivery: Number(outsideDhaka),
         invoice_note_cod: invoiceNoteCod,
         invoice_note_prepaid: invoiceNotePrepaid,
-        courier_api_key: courierApiKey,
-        courier_secret_key: courierSecretKey,
-        courier_base_url: courierBaseUrl,
       });
 
-      if (courierApiKey || courierSecretKey) {
+      const cleanKey = courierApiKey.trim();
+      const cleanSecret = courierSecretKey.trim();
+      const cleanBaseUrl = courierBaseUrl.trim();
+      if (
+        (cleanKey && !cleanKey.includes('••••')) ||
+        (cleanSecret && !cleanSecret.includes('••••')) ||
+        (cleanBaseUrl && cleanBaseUrl !== (courierApiConfig?.base_url || ''))
+      ) {
         await updateCourierApiConfig({
-          api_key: courierApiKey,
-          secret_key: courierSecretKey,
-          base_url: courierBaseUrl,
+          ...(cleanKey && !cleanKey.includes('••••') ? { api_key: cleanKey } : {}),
+          ...(cleanSecret && !cleanSecret.includes('••••') ? { secret_key: cleanSecret } : {}),
+          base_url: cleanBaseUrl || 'https://portal.steadfast.com.bd/api/v1',
         });
       }
 
@@ -144,7 +152,7 @@ export const SettingsModal: React.FC = () => {
         closeSettingsModal();
       }, 700);
     } catch (err: any) {
-      alert(err.message || 'Failed to save settings');
+      setSaveErrorMsg(err.message || 'Failed to save settings');
     } finally {
       setIsSaving(false);
     }
@@ -247,7 +255,7 @@ export const SettingsModal: React.FC = () => {
                   <label className="block text-[13px] font-semibold text-[var(--text)]">
                     Appearance Mode
                   </label>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <button
                       type="button"
                       onClick={() => handleThemeChange('light')}
@@ -419,9 +427,15 @@ export const SettingsModal: React.FC = () => {
                     Steadfast API Key
                   </label>
                   <input
-                    type="text"
+                    type="password"
+                    autoComplete="off"
                     value={courierApiKey}
                     onChange={(e) => setCourierApiKey(e.target.value)}
+                    placeholder={
+                      courierApiConfig?.has_api_key
+                        ? `Saved (${courierApiConfig.api_key}) — leave blank to keep existing`
+                        : 'Enter Steadfast Api-Key'
+                    }
                     className="w-full px-3 py-2 bg-[var(--surface)] border border-[var(--border)] rounded-xl text-[13px] font-mono text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)] focus:outline-hidden"
                   />
                 </div>
@@ -432,8 +446,14 @@ export const SettingsModal: React.FC = () => {
                   </label>
                   <input
                     type="password"
+                    autoComplete="off"
                     value={courierSecretKey}
                     onChange={(e) => setCourierSecretKey(e.target.value)}
+                    placeholder={
+                      courierApiConfig?.has_secret_key
+                        ? `Saved (${courierApiConfig.secret_key}) — leave blank to keep existing`
+                        : 'Enter Steadfast Secret-Key'
+                    }
                     className="w-full px-3 py-2 bg-[var(--surface)] border border-[var(--border)] rounded-xl text-[13px] font-mono text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)] focus:outline-hidden"
                   />
                 </div>
@@ -461,23 +481,28 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         {/* Sticky Footer */}
-        <div className="h-14 px-5 border-t border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-end gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={closeSettingsModal}
-            className="px-4 py-2 border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] rounded-xl text-[12px] font-semibold transition-colors cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveSettings}
-            disabled={isSaving}
-            className="px-5 py-2 bg-[var(--accent)] text-white rounded-xl text-[12px] font-semibold hover:opacity-90 shadow-xs transition-opacity cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
-          </button>
+        <div className="h-14 px-5 border-t border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between gap-2.5 shrink-0">
+          <div className="text-[11px] truncate">
+            {saveErrorMsg && <span className="text-[var(--status-red)] font-medium">{saveErrorMsg}</span>}
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={closeSettingsModal}
+              className="px-4 py-2 border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] rounded-xl text-[12px] font-semibold transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveSettings}
+              disabled={isSaving}
+              className="px-5 py-2 bg-[var(--accent)] text-white rounded-xl text-[12px] font-semibold hover:opacity-90 shadow-xs transition-opacity cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -797,8 +797,8 @@ export const ProductsView: React.FC = () => {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
+        <div className="relative w-full sm:w-auto">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
           <input
             value={searchQuery}
             onChange={e => {
@@ -806,18 +806,18 @@ export const ProductsView: React.FC = () => {
               setSearchQuery(e.target.value);
             }}
             placeholder="Name, brand, SKU, barcode..."
-            className="erp-input pl-8 w-64"
+            className="erp-input pl-9 pr-3 py-2 w-full sm:w-64"
           />
         </div>
-        <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="erp-select">
+        <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="erp-select py-2">
           <option value="all">All Categories</option>
           {categories.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
-        <select value={genderFilter} onChange={e => setGenderFilter(e.target.value)} className="erp-select" title="Filter by gender">
+        <select value={genderFilter} onChange={e => setGenderFilter(e.target.value)} className="erp-select py-2" title="Filter by gender">
           <option value="all">Gender</option>
           {GENDERS.map(g => <option key={g} value={g}>{g}</option>)}
         </select>
-        <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="erp-select" title="Type / origin">
+        <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="erp-select py-2" title="Type / origin">
           <option value="all">All Types</option>
           {PRIMARY_PERFUME_TYPES.map(t => <option key={t} value={t} className="font-semibold">{t}</option>)}
           {(() => {
@@ -828,7 +828,7 @@ export const ProductsView: React.FC = () => {
             return secondary.map(t => <option key={t} value={t}>{t}</option>);
           })()}
         </select>
-        <select value={concentrationFilter} onChange={e => setConcentrationFilter(e.target.value)} className="erp-select">
+        <select value={concentrationFilter} onChange={e => setConcentrationFilter(e.target.value)} className="erp-select py-2">
           <option value="all">All Concentrations</option>
           {CONCENTRATIONS.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
@@ -847,7 +847,7 @@ export const ProductsView: React.FC = () => {
             )}
           </button>
           {showMoreFilters && (
-            <div className="absolute left-0 mt-2 z-50 w-64 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xl p-3 space-y-3 animate-in fade-in duration-100">
+            <div className="absolute left-0 mt-2 z-50 w-64 max-w-[calc(100vw-2rem)] bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xl p-3 space-y-3 animate-in fade-in duration-100">
               <button
                 type="button"
                 onClick={() => setShowMoreFilters(false)}
@@ -893,33 +893,10 @@ export const ProductsView: React.FC = () => {
         </span>
       </div>
 
-      {/* Stock-status & Price-Update highlight legend */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[11px] text-[var(--text-secondary)]">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-xs border border-amber-400/50 bg-amber-500/20 inline-block" />
-            Low Stock
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-xs border border-rose-400/50 bg-rose-500/20 inline-block" />
-            Out of Stock
-          </span>
-          {orderedProducts.some(isRecentlyRepriced) && (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent)]">
-              <span className="w-1.5 h-3.5 rounded-xs bg-[var(--accent)] inline-block" />
-              Price Updated pinned &amp; highlighted for {priceHighlightHours}h (Settings)
-            </span>
-          )}
-        </div>
-        <span className="text-[10px] text-[var(--text-muted)]">
-          Click row for details &bull; Drag text safely to copy
-        </span>
-      </div>
-
       {/* Product table */}
       <div className="dense-table-container">
         <div className="dense-table-scroll overflow-x-auto max-h-[72vh]">
-          <table className="dense-table w-full min-w-[1180px]">
+          <table className="dense-table w-full min-w-[980px]">
             <thead>
               <tr>
                 {selectionMode && (
@@ -941,10 +918,10 @@ export const ProductsView: React.FC = () => {
                 <th>Size</th>
                 <th>Gender</th>
                 <th>Barcode</th>
-                <th className="text-right">Shop Floor Available</th>
-                <th className="text-right">Main Store Available</th>
+                <th className="text-right whitespace-normal leading-[1.25]">Shop Floor <br />Available</th>
+                <th className="text-right whitespace-normal leading-[1.25]">Main Store <br />Available</th>
                 <th className="text-right">Reserved</th>
-                <th className="text-right">Total Available</th>
+                <th className="text-right whitespace-normal leading-[1.25]">Total <br />Available</th>
                 <th className="text-right">Retail Price</th>
                 <th>Type</th>
                 <th className="text-center">Notes</th>
@@ -1557,7 +1534,6 @@ const ProductDetailsModal: React.FC<{
   onClose: () => void;
   onEdit: () => void;
 }> = ({ product, batches, movements, canEdit, onClose, onEdit }) => {
-  const { setActivePath } = useApp();
   const [tab, setTab] = useState<'overview' | 'sales' | 'batches' | 'history'>('overview');
 
   // Real stock-in events (receiving / opening balance / restock). Sales,
@@ -1989,22 +1965,6 @@ const ProductDetailsModal: React.FC<{
       {/* STOCK HISTORY */}
       {tab === 'history' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[var(--text-muted)]">
-              Showing up to 50 recent movements. Open the full ledger for running balance, dates, reference numbers &amp; parties.
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                setActivePath(`/inventory/stock-history?product_id=${encodeURIComponent(product.id)}`);
-              }}
-              className="erp-btn-secondary inline-flex items-center gap-1.5 shrink-0"
-            >
-              <History className="w-3.5 h-3.5 text-[var(--accent)]" />
-              Open Full Stock History
-            </button>
-          </div>
           {movements.length === 0 ? (
             <div className="text-[12px] text-[var(--text-muted)]">No stock movements recorded for this product.</div>
           ) : (
@@ -2239,7 +2199,7 @@ const NotesPreviewModal: React.FC<{ product: Product; onClose: () => void }> = (
       : <span className="text-[11px] text-[var(--text-muted)]">Not set</span>;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
       <div className="bg-[var(--card)] w-full max-w-sm rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
           <h2 className="text-base font-semibold text-[var(--text)]">Fragrance Notes</h2>
@@ -2291,7 +2251,7 @@ const ReceiveModal: React.FC<{ products: Product[]; initialProduct?: Product | n
   const [supplier, setSupplier] = useState('');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
       <div className="bg-[var(--card)] w-full max-w-md rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
           <h2 className="text-lg font-semibold text-[var(--text)]">Receive Stock</h2>
@@ -2347,7 +2307,7 @@ const OpeningModal: React.FC<{ products: Product[]; onClose: () => void; onSubmi
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
       <div className="bg-[var(--card)] w-full max-w-md rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
           <h2 className="text-lg font-semibold text-[var(--text)]">Opening Balance</h2>
@@ -2371,7 +2331,7 @@ const OpeningModal: React.FC<{ products: Product[]; onClose: () => void; onSubmi
               <option value="wh_main">Main / Back-store (2nd Floor)</option>
             </select>
           </Field>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Field label="Quantity">
               <input type="number" required min="0" value={qty} onChange={e => setQty(e.target.value)} className={inputCls} />
             </Field>
@@ -2411,7 +2371,7 @@ const BulkModal: React.FC<{ onClose: () => void; onSubmit: (rows: any[]) => void
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" onClick={onClose}>
       <div className="bg-[var(--card)] w-full max-w-lg rounded-xl shadow-xl" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
           <h2 className="text-lg font-semibold text-[var(--text)]">Bulk CSV Import</h2>

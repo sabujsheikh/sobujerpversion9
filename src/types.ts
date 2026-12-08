@@ -643,10 +643,15 @@ export interface CourierPricingAgreement {
   updated_at?: string;
 }
 
+export type CourierConnectionState = 'live_connected' | 'simulation' | 'disconnected' | 'error';
+
 export interface CourierProviderDescriptor {
   id: CourierProviderId;
   name: string;
   integration_mode: 'live_api' | 'manual_tariff_ready';
+  enabled: boolean;
+  is_default?: boolean;
+  coming_soon?: boolean;
   api_configured: boolean;
   supports_live_booking: boolean;
   supports_webhooks: boolean;
@@ -1216,6 +1221,16 @@ export interface CourierApiConflict {
   note?: string;
 }
 
+export interface CourierTrackingEvent {
+  id: string;
+  timestamp: string;
+  status: CourierBookingStatus;
+  carrier_status: string;
+  message?: string;
+  source: 'booking' | 'webhook' | 'api_poll' | 'manual';
+  actor_name?: string;
+}
+
 export interface CourierBooking {
   id: string;
   order_id: string;
@@ -1226,6 +1241,7 @@ export interface CourierBooking {
   booking_id: string;
   consignment_no: string;
   status: CourierBookingStatus;
+  carrier_status_raw?: string;
   cod_amount: number;
   delivery_charge: number; // What the customer was charged (Section 3.1 & 41)
   estimated_charge?: number; // System-calculated/booking estimate only (NEVER treated as confirmed actual)
@@ -1236,7 +1252,9 @@ export interface CourierBooking {
   charge_entered_by_name?: string;
   charge_entered_at?: string;
   charge_synced_at?: string;
+  last_synced_at?: string;
   charge_history?: CourierChargeAuditEntry[];
+  tracking_history?: CourierTrackingEvent[];
   pending_api_conflict?: CourierApiConflict | null;
   customer_delivery_charge?: number;
   actual_courier_cost?: number | null;
@@ -1249,6 +1267,7 @@ export interface CourierBooking {
   updated_at?: string;
   payout_status?: 'pending' | 'reconciled' | 'discrepancy';
   payout_amount?: number;
+  outstanding_amount?: number;
   settlement_batch_id?: string;
   settled_at?: string;
   actual_cod_collected?: number;
@@ -1329,11 +1348,88 @@ export interface ReconciliationSummary {
   total_cod_collected: number;
   total_customer_delivery_charged: number;
   total_actual_courier_charges: number;
+  total_base_fee?: number;
+  total_weight_surcharge?: number;
+  total_cod_fee?: number;
+  total_vat_fee?: number;
+  total_return_fee?: number;
+  total_adjustments?: number;
+  expected_net_payout?: number;
+  actual_received_payout?: number;
+  outstanding_payout?: number;
+  settlement_discrepancy?: number;
   net_delivery_variance: number; // total charged - total actual (positive = profit, negative = deficit)
   reconciled_count: number;
   pending_count: number;
   discrepancy_count: number;
   pending_actual_charge_count?: number;
+}
+
+export type CourierAnalyticsRange = '7d' | '30d' | '90d' | 'custom';
+
+export interface CourierAnalyticsShipmentPoint {
+  date: string;
+  label: string;
+  booked: number;
+  delivered: number;
+  in_transit: number;
+  rto: number;
+}
+
+export interface CourierAnalyticsSettlementPoint {
+  bucket_key: string;
+  label: string;
+  expected_net_payout: number;
+  actual_received_payout: number;
+  outstanding_payout: number;
+  settled_count: number;
+}
+
+export interface CourierAnalyticsStatusSlice {
+  status: 'booked' | 'in_transit' | 'delivered' | 'rto' | 'cancelled';
+  label: string;
+  count: number;
+  percentage: number;
+  color: string;
+}
+
+export interface CourierAnalyticsChargePoint {
+  bucket_key: string;
+  label: string;
+  customer_delivery_charge: number;
+  actual_courier_charge: number;
+  variance: number;
+  confirmed_count: number;
+}
+
+export interface CourierOverviewAnalyticsResponse {
+  range: CourierAnalyticsRange;
+  from: string;
+  to: string;
+  granularity: 'day' | 'week';
+  provider: CourierProviderId | 'all';
+  cached?: boolean;
+  generated_at: string;
+  totals: {
+    total_shipments: number;
+    booked_count: number;
+    delivered_count: number;
+    in_transit_count: number;
+    rto_count: number;
+    cancelled_count: number;
+    expected_net_payout: number;
+    actual_received_payout: number;
+    outstanding_payout: number;
+    confirmed_charge_shipments: number;
+    pending_charge_shipments: number;
+    customer_delivery_charge_confirmed: number;
+    actual_courier_charge_confirmed: number;
+    net_charge_variance: number;
+  };
+  daily_shipments: CourierAnalyticsShipmentPoint[];
+  settlement_performance: CourierAnalyticsSettlementPoint[];
+  status_distribution: CourierAnalyticsStatusSlice[];
+  charge_analysis: CourierAnalyticsChargePoint[];
 }
 
 export interface NotificationItem {
@@ -1505,6 +1601,22 @@ export interface CourierWebhookLog {
   received_at: string;
 }
 
+export interface CourierReturnRequest {
+  id: string;
+  steadfast_return_id?: number | string;
+  consignment_id?: string | number;
+  invoice?: string;
+  tracking_code?: string;
+  reason?: string;
+  status: string;
+  source: 'live_api' | 'simulation';
+  raw_payload?: string;
+  created_by_id?: string;
+  created_by_name?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
 export interface CourierApiConfig {
   provider: 'steadfast';
   api_key: string;
@@ -1517,6 +1629,15 @@ export interface CourierApiConfig {
   auto_sync_interval_minutes: number;
   last_sync_at?: string;
   status: 'connected' | 'unconfigured' | 'error';
+  connection_state?: CourierConnectionState;
+  last_error?: string;
+  last_balance?: number | null;
+  last_health_check_at?: string;
+  has_api_key?: boolean;
+  has_secret_key?: boolean;
+  has_webhook_secret?: boolean;
+  using_demo_credentials?: boolean;
+  enabled_providers?: Record<CourierProviderId, boolean>;
 }
 
 export type ItemReturnCondition = 'restockable' | 'damaged_tester' | 'damaged_writeoff';
@@ -3175,66 +3296,6 @@ export interface StockReportSummary {
 export interface StockReportResponse {
   summary: StockReportSummary;
   products: StockReportItem[];
-  total: number;
-  page: number;
-  page_size: number;
-  total_pages: number;
-}
-
-export interface ProductStockHistorySummary {
-  total_purchase: number;
-  opening_stock: number;
-  total_sell_return: number;
-  stock_transfers_in: number;
-  total_sold: number;
-  total_stock_adjustment: number;
-  positive_adjustments?: number;
-  total_purchase_return: number;
-  stock_transfers_out: number;
-  current_stock: number;
-  total_inflow: number;
-  total_outflow: number;
-}
-
-export interface ProductStockHistoryMovement {
-  id: string;
-  movement_reason: StockMovementReason;
-  reason_label: string;
-  quantity_delta: number;
-  previous_quantity: number;
-  new_quantity: number; // running balance
-  created_at: string;
-  reference_id: string;
-  reference_number?: string;
-  warehouse_id: string;
-  warehouse_name: string;
-  unit_cost: number | null;
-  total_cost: number | null;
-  customer_name: string | null;
-  supplier_name: string | null;
-  party_name: string | null;
-  party_type?: 'customer' | 'supplier' | 'warehouse' | 'staff' | null;
-  actor_name?: string | null;
-  notes?: string;
-}
-
-export interface ProductStockHistoryResponse {
-  product: {
-    id: string;
-    sku: string;
-    name?: string;
-    display_name: string;
-    brand: string;
-    concentration?: string;
-    size_variant?: string;
-    category_name?: string;
-    selling_price: number;
-    avg_cost: number | null;
-    current_stock: number;
-  };
-  warehouse_id: string;
-  summary: ProductStockHistorySummary;
-  movements: ProductStockHistoryMovement[];
   total: number;
   page: number;
   page_size: number;

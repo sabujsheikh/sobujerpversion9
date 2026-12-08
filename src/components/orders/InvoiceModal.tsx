@@ -121,12 +121,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, isOpen, onClo
         )}
 
         {/* Top Action Bar (Compact, Clean & Minimalist) */}
-        <div className="px-4 py-2.5 bg-gray-900 text-white flex items-center justify-between gap-2 shrink-0 no-print">
+        <div className="px-3 sm:px-4 py-2.5 bg-gray-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
           <div className="text-xs font-bold tracking-tight text-gray-200">
             Invoice #{order.invoice_number}
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               disabled={isCapturing}
@@ -206,7 +206,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, isOpen, onClo
             </div>
 
             {/* 3-Column Metadata Block */}
-            <div className="grid grid-cols-3 gap-4 text-[11px] pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-[11px] pt-1">
               {/* FROM */}
               <div className="space-y-0.5">
                 <div className="text-[9px] font-bold uppercase tracking-wider text-gray-600">
@@ -246,8 +246,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, isOpen, onClo
             </div>
 
             {/* Itemized Table with Solid Black Header */}
-            <div className="pt-1">
-              <table className="w-full text-left text-[11px] border-collapse">
+            <div className="pt-1 overflow-x-auto">
+              <table className="w-full min-w-[440px] text-left text-[11px] border-collapse">
                 <thead>
                   <tr className="bg-black text-white font-bold uppercase text-[10px] tracking-wider">
                     <th className="py-2 px-2.5 text-left">ITEM</th>
@@ -301,7 +301,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, isOpen, onClo
 
             {/* Summary Stack (Right Aligned) */}
             <div className="flex justify-end pt-1">
-              <div className="w-56 space-y-1 text-[11px] font-mono">
+              <div className="w-full sm:w-56 space-y-1 text-[11px] font-mono">
                 <div className="flex justify-between py-0.5 text-gray-700">
                   <span className="font-sans">Subtotal</span>
                   <span className="font-medium">{subtotal.toLocaleString()} BDT</span>

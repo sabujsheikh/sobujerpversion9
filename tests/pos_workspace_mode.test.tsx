@@ -328,4 +328,66 @@ describe('Cash Counter POS Workspace Mode (Workstation-Scoped)', () => {
     expect(getWorkstationConfig().role).toBe('cash_counter');
     expect(container.textContent).toContain('Settings successfully updated and applied.');
   });
+
+  it('keeps sidebar completely hidden on mobile viewports when closed and opens as a full-screen slide-over drawer on Menu tap', async () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: 375,
+    });
+    // Even if desktop previously left mirage_sidebar_open = true, mobile must start with drawer closed
+    localStorage.setItem('mirage_sidebar_open', 'true');
+
+    try {
+      await act(async () => {
+        root.render(<App />);
+      });
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      });
+
+      let sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
+      let mainSidebar = container.querySelector('#main-sidebar') as HTMLElement;
+      expect(sidebarContainer).toBeTruthy();
+      expect(mainSidebar).toBeTruthy();
+      expect(sidebarContainer.className).toContain('max-md:hidden');
+      expect(sidebarContainer.className).toContain('overflow-hidden');
+      expect(sidebarContainer.className).toContain('pointer-events-none');
+      expect(sidebarContainer.className).toContain('invisible');
+      expect(mainSidebar.className).toContain('hidden');
+      expect(container.querySelector('[data-testid="sidebar-overlay-backdrop"]')).toBeNull();
+
+      // Open drawer via MobileBottomNav Menu button
+      const mobileMenuBtn = container.querySelector('button[aria-label="Open ERP Navigation Menu"]') as HTMLButtonElement;
+      expect(mobileMenuBtn).toBeTruthy();
+      await act(async () => {
+        mobileMenuBtn.click();
+      });
+
+      sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
+      mainSidebar = container.querySelector('#main-sidebar') as HTMLElement;
+      expect(sidebarContainer.className).toContain('translate-x-0');
+      expect(sidebarContainer.className).not.toContain('max-md:hidden');
+      expect(mainSidebar.className).not.toContain('hidden');
+      expect(container.querySelector('[data-testid="sidebar-overlay-backdrop"]')).toBeTruthy();
+
+      // Close drawer via Close button inside mobile drawer header
+      const closeBtn = container.querySelector('button[aria-label="Close navigation menu"]') as HTMLButtonElement;
+      expect(closeBtn).toBeTruthy();
+      await act(async () => {
+        closeBtn.click();
+      });
+
+      sidebarContainer = container.querySelector('[data-testid="sidebar-container"]') as HTMLElement;
+      expect(sidebarContainer.className).toContain('max-md:hidden');
+      expect(container.querySelector('[data-testid="sidebar-overlay-backdrop"]')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        writable: true,
+        configurable: true,
+        value: originalInnerWidth,
+      });
+    }
+  });
 });

@@ -164,7 +164,7 @@ export const InvoicePrintTemplate: React.FC<InvoicePrintTemplateProps> = ({ orde
         </div>
 
         {/* 3-Column Metadata Block */}
-        <div className="grid grid-cols-3 gap-6 text-[12px] pt-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 print:grid-cols-3 gap-4 sm:gap-6 text-[12px] pt-4">
           {/* FROM */}
           <div className="space-y-1">
             <div className="text-[10px] font-bold uppercase tracking-wider text-gray-600">
@@ -204,8 +204,8 @@ export const InvoicePrintTemplate: React.FC<InvoicePrintTemplateProps> = ({ orde
         </div>
 
         {/* Itemized Table with Solid Black Header */}
-        <div className="pt-2">
-          <table className="w-full text-left text-[12px] border-collapse">
+        <div className="pt-2 overflow-x-auto">
+          <table className="w-full min-w-[440px] text-left text-[12px] border-collapse">
             <thead>
               <tr className="bg-black text-white font-bold uppercase text-[11px] tracking-wider">
                 <th className="py-2 px-3 text-left">ITEM</th>
@@ -240,7 +240,7 @@ export const InvoicePrintTemplate: React.FC<InvoicePrintTemplateProps> = ({ orde
 
         {/* Summary Stack (Right Aligned) */}
         <div className="flex justify-end pt-4">
-          <div className="w-64 space-y-1.5 text-[12px] font-mono">
+          <div className="w-full sm:w-64 print:w-64 space-y-1.5 text-[12px] font-mono">
             <div className="flex justify-between py-0.5 text-gray-700">
               <span className="font-sans">Subtotal</span>
               <span className="font-medium">{subtotal.toLocaleString()} BDT</span>

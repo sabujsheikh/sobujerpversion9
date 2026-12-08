@@ -368,11 +368,11 @@ export const CustomerProfileView: React.FC = () => {
                   View all
                 </button>
               </div>
-              <div className="text-xs text-[var(--text-muted)] font-mono">
+              <div className="text-xs text-[var(--text-muted)] font-mono overflow-x-auto">
                 {topProducts.length === 0 ? (
                   <div>No purchase history yet.</div>
                 ) : (
-                  <table className="w-full text-left border-collapse text-xs">
+                  <table className="w-full min-w-[380px] text-left border-collapse text-xs">
                     <thead>
                       <tr className="text-[10px] text-[var(--text-muted)] uppercase border-b border-[var(--border)]">
                         <th className="py-1.5 px-2">SKU / Product</th>

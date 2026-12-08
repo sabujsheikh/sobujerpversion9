@@ -61,6 +61,9 @@ import {
   CurrencyCode,
   CourierWebhookLog,
   CourierApiConfig,
+  CourierConnectionState,
+  CourierTrackingEvent,
+  CourierReturnRequest,
   CustomerReturn,
   CustomerReturnItem,
   CustomerReturnType,
@@ -117,9 +120,6 @@ import {
   StockReportItem,
   StockReportSummary,
   StockReportResponse,
-  ProductStockHistorySummary,
-  ProductStockHistoryMovement,
-  ProductStockHistoryResponse,
   PackagingPurchase,
   PackagingMonthClose,
   WalkInDraft,
@@ -387,10 +387,11 @@ export class MirageDB {
   private nextMemberSeq = 1003;
   private nextMemberTxSeq = 101;
   public courierWebhookLogs: CourierWebhookLog[] = [];
+  public courierReturnRequests: Map<string, CourierReturnRequest> = new Map();
   public courierApiConfig: CourierApiConfig = {
     provider: 'steadfast',
-    api_key: encryptSecret(process.env.STEADFAST_API_KEY || 'demo-api-key'),
-    secret_key: encryptSecret(process.env.STEADFAST_SECRET_KEY || 'demo-secret-key'),
+    api_key: process.env.STEADFAST_API_KEY ? encryptSecret(process.env.STEADFAST_API_KEY) : '',
+    secret_key: process.env.STEADFAST_SECRET_KEY ? encryptSecret(process.env.STEADFAST_SECRET_KEY) : '',
     base_url: process.env.STEADFAST_BASE_URL || 'https://portal.steadfast.com.bd/api/v1',
     webhook_secret: process.env.STEADFAST_WEBHOOK_SECRET ? encryptSecret(process.env.STEADFAST_WEBHOOK_SECRET) : '',
     is_live: false,
@@ -398,6 +399,12 @@ export class MirageDB {
     auto_sync_enabled: false,
     auto_sync_interval_minutes: 30,
     status: 'connected',
+    connection_state: 'simulation',
+    enabled_providers: {
+      steadfast: true,
+      pathao: false,
+      carrybee: false,
+    },
   };
   public suppliers: Map<string, Supplier> = new Map();
   public purchaseOrders: Map<string, PurchaseOrder> = new Map();
@@ -586,6 +593,7 @@ export class MirageDB {
         manualAdjustments: Array.from(this.manualAdjustments.entries()),
         settlementBatches: Array.from(this.settlementBatches.entries()),
         courierPricingAgreements: Array.from(this.courierPricingAgreements.entries()),
+        courierReturnRequests: Array.from(this.courierReturnRequests.entries()),
         orderFinancialAdjustments: Array.from(this.orderFinancialAdjustments.entries()),
         partyPayments: Array.from(this.partyPayments.entries()),
         journalIdempotencyKeys: Array.from(this.journalIdempotencyKeys.entries()),
@@ -737,6 +745,7 @@ export class MirageDB {
     if (this.courierPricingAgreements.size === 0) {
       this.seedDefaultCourierPricingAgreements();
     }
+    restoreMap(this.courierReturnRequests, m.courierReturnRequests);
     restoreMap(this.orderFinancialAdjustments, m.orderFinancialAdjustments);
     restoreMap(this.partyPayments, m.partyPayments);
     restoreMap(this.journalIdempotencyKeys, m.journalIdempotencyKeys);
@@ -760,7 +769,16 @@ export class MirageDB {
 
     const o = parsed.objects || {};
     if (o.courierApiConfig && typeof o.courierApiConfig === 'object') {
-      this.courierApiConfig = { ...this.courierApiConfig, ...o.courierApiConfig };
+      this.courierApiConfig = {
+        ...this.courierApiConfig,
+        ...o.courierApiConfig,
+        enabled_providers: {
+          steadfast: true,
+          pathao: false,
+          carrybee: false,
+          ...(o.courierApiConfig.enabled_providers || {}),
+        },
+      };
     }
     if (o.packagingSettings && typeof o.packagingSettings === 'object') {
       this.packagingSettings = { ...this.packagingSettings, ...o.packagingSettings };
@@ -3451,45 +3469,138 @@ export class MirageDB {
     };
   }
 
+  public isCourierProviderEnabled(provider: CourierProviderId): boolean {
+    const flags = this.courierApiConfig.enabled_providers || { steadfast: true, pathao: false, carrybee: false };
+    if (provider === 'steadfast') {
+      return flags.steadfast !== false;
+    }
+    return flags[provider] === true;
+  }
+
+  public setCourierProviderEnabled(
+    provider: CourierProviderId,
+    enabled: boolean,
+    actor_id = 'usr_owner',
+    actor_name = 'Owner'
+  ): CourierProviderDescriptor[] {
+    const valid = this.assertValidCourierProvider(provider);
+    if (valid === 'steadfast' && !enabled) {
+      throw new Error('Steadfast Courier is the primary active courier provider and cannot be disabled.');
+    }
+    const current = this.courierApiConfig.enabled_providers || { steadfast: true, pathao: false, carrybee: false };
+    this.courierApiConfig.enabled_providers = {
+      ...current,
+      steadfast: true,
+      [valid]: Boolean(enabled),
+    };
+    this.logAudit(
+      actor_id,
+      actor_name,
+      'courier_provider_toggled',
+      'courier_provider',
+      valid,
+      `${this.getCourierProviderLabel(valid)} Courier ${enabled ? 'enabled' : 'disabled (Coming Soon)'} by ${actor_name}`
+    );
+    this.persistToDisk();
+    return this.listCourierProviders();
+  }
+
+  private isDemoCourierSecret(val: string): boolean {
+    const t = String(val || '').trim();
+    if (!t) return true;
+    return (
+      t === 'demo-api-key' ||
+      t === 'demo-secret-key' ||
+      t === 'stdf_live_key_9981247' ||
+      t === 'sec_live_mirage_88419' ||
+      t.toLowerCase().includes('demo') ||
+      t.includes('••••')
+    );
+  }
+
+  public computeCourierConnectionState(): CourierConnectionState {
+    if (!this.courierApiConfig.is_live) {
+      return 'simulation';
+    }
+    const steadfastKey = this.getCourierPlaintextSecret('api_key').trim();
+    const steadfastSecret = this.getCourierPlaintextSecret('secret_key').trim();
+    const validCreds =
+      Boolean(steadfastKey && steadfastSecret) &&
+      !this.isDemoCourierSecret(steadfastKey) &&
+      !this.isDemoCourierSecret(steadfastSecret);
+    if (!validCreds) {
+      return 'disconnected';
+    }
+    if (this.courierApiConfig.status === 'error' || this.courierApiConfig.last_error) {
+      return 'error';
+    }
+    return 'live_connected';
+  }
+
   public listCourierProviders(): CourierProviderDescriptor[] {
     if (this.courierPricingAgreements.size === 0) {
       this.seedDefaultCourierPricingAgreements();
     }
     const steadfastKey = this.getCourierPlaintextSecret('api_key').trim();
     const steadfastSecret = this.getCourierPlaintextSecret('secret_key').trim();
-    const steadfastConfigured = Boolean(steadfastKey && steadfastSecret);
+    const steadfastConfigured =
+      Boolean(steadfastKey && steadfastSecret) &&
+      !this.isDemoCourierSecret(steadfastKey) &&
+      !this.isDemoCourierSecret(steadfastSecret);
+    const connState = this.computeCourierConnectionState();
+    const pathaoEnabled = this.isCourierProviderEnabled('pathao');
+    const carrybeeEnabled = this.isCourierProviderEnabled('carrybee');
+
     return [
       {
         id: 'steadfast',
         name: 'Steadfast Courier',
         integration_mode: 'live_api',
+        enabled: true,
+        is_default: true,
+        coming_soon: false,
         api_configured: steadfastConfigured,
         supports_live_booking: true,
         supports_webhooks: true,
         active_agreement: this.resolveActivePricingAgreement('steadfast'),
-        status_note: this.courierApiConfig.is_live && steadfastConfigured
-          ? 'Live Steadfast API & webhooks active'
-          : 'Steadfast simulation mode active (enter live keys in Settings for production)',
+        status_note:
+          connState === 'live_connected'
+            ? 'Live Steadfast V1 API & webhooks active (Default Provider)'
+            : connState === 'error'
+            ? `Steadfast Live API error: ${this.courierApiConfig.last_error || 'Check connection health'}`
+            : connState === 'disconnected'
+            ? 'Live Mode selected — enter production Steadfast Api-Key & Secret-Key in Courier Settings'
+            : 'Steadfast Simulation Mode active (switch to Live Mode with production keys in Courier Settings)',
       },
       {
         id: 'pathao',
         name: 'Pathao Courier',
         integration_mode: 'manual_tariff_ready',
+        enabled: pathaoEnabled,
+        is_default: false,
+        coming_soon: !pathaoEnabled,
         api_configured: false,
         supports_live_booking: false,
         supports_webhooks: false,
         active_agreement: this.resolveActivePricingAgreement('pathao'),
-        status_note: 'Tariff & settlement ready; live API credentials not configured (use Manual Portal Booking)',
+        status_note: pathaoEnabled
+          ? 'Enabled for manual portal booking & tariff settlement; live Pathao API coming soon'
+          : 'Disabled by default (Coming Soon — Owner can enable in Courier Settings)',
       },
       {
         id: 'carrybee',
         name: 'CarryBee Courier',
         integration_mode: 'manual_tariff_ready',
+        enabled: carrybeeEnabled,
+        is_default: false,
+        coming_soon: !carrybeeEnabled,
         api_configured: false,
         supports_live_booking: false,
         supports_webhooks: false,
         active_agreement: this.resolveActivePricingAgreement('carrybee'),
-        status_note: 'Tariff & settlement ready; live API credentials not configured (use Manual Portal Booking)',
+        status_note: carrybeeEnabled
+          ? 'Enabled for manual portal booking & tariff settlement; live CarryBee API coming soon'
+          : 'Disabled by default (Coming Soon — Owner can enable in Courier Settings)',
       },
     ];
   }
@@ -3725,6 +3836,19 @@ export class MirageDB {
     else if (rawStatus.includes('rto') || rawStatus === 'returned') bookingStatus = 'rto';
     else if (rawStatus === 'in_review' || rawStatus === 'pending') bookingStatus = 'booked';
 
+    const nowIso = new Date().toISOString();
+    const initialTrackingEvent: CourierTrackingEvent = {
+      id: `TRK-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      timestamp: nowIso,
+      status: bookingStatus,
+      carrier_status: params.carrier_status || 'in_review',
+      message: params.manual
+        ? `Manual ${providerLabel} portal booking recorded (CID: ${consignmentIdStr}, Tracking: ${tracking})`
+        : `Booked with ${providerLabel} (Consignment #${consignmentIdStr}, Tracking: ${tracking})`,
+      source: params.manual ? 'manual' : 'booking',
+      actor_name: params.actor_name,
+    };
+
     const bookingId = `BK-${order.id}`;
     const booking: CourierBooking = {
       id: bookingId,
@@ -3739,16 +3863,18 @@ export class MirageDB {
       pricing_agreement_id: breakdown.agreement_id,
       charge_breakdown: snapshottedBreakdown,
       status: bookingStatus,
+      carrier_status_raw: params.carrier_status || 'in_review',
       cod_amount: codForTariff,
       delivery_charge: customerCharge,
       estimated_charge: estimatedCharge,
       actual_charge: actualCharge,
       variance,
       courier_charge_source: chargeSource,
-      charge_synced_at: hasActual ? new Date().toISOString() : undefined,
+      charge_synced_at: hasActual ? nowIso : undefined,
+      last_synced_at: nowIso,
       charge_history: hasActual ? [{
         id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        timestamp: new Date().toISOString(),
+        timestamp: nowIso,
         source: params.manual ? 'manual' : 'steadfast_api',
         previous_charge: null,
         new_charge: actualCharge!,
@@ -3758,16 +3884,18 @@ export class MirageDB {
           ? `Initial confirmed charge entered from ${providerLabel} portal`
           : `Initial confirmed charge from ${providerLabel} booking response`
       }] : [],
+      tracking_history: [initialTrackingEvent],
       customer_delivery_charge: customerCharge,
       actual_courier_cost: actualCharge,
       package_weight_grams: order.package_weight_grams || 500,
       destination_zone: breakdown.zone,
       delivery_zone: breakdown.zone,
-      booked_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      booked_at: nowIso,
+      created_at: nowIso,
+      updated_at: nowIso,
       payout_status: 'pending',
-      payout_amount: params.merchant_payout !== undefined ? params.merchant_payout : (actualCharge !== null ? order.total - actualCharge : order.total),
+      payout_amount: params.merchant_payout !== undefined ? params.merchant_payout : (actualCharge !== null ? codForTariff - actualCharge : codForTariff),
+      outstanding_amount: actualCharge !== null ? Math.max(0, codForTariff - actualCharge) : codForTariff,
       notes: params.notes,
     };
     this.courierBookings.set(bookingId, booking);
@@ -4075,7 +4203,11 @@ export class MirageDB {
   public syncCourierStatus(params: {
     booking_id: string;
     new_status: CourierBookingStatus;
+    carrier_status_raw?: string;
+    tracking_message?: string;
+    source?: 'booking' | 'webhook' | 'api_poll' | 'manual';
     actual_charge_override?: number;
+    actual_cod_collected?: number;
     actor_id: string;
     actor_name: string;
     notes?: string;
@@ -4086,6 +4218,14 @@ export class MirageDB {
     const order = this.orders.get(booking.order_id);
     if (!order) throw new Error('Order not found for booking');
 
+    const nowIso = new Date().toISOString();
+    const prevStatus = booking.status;
+    const prevRawStatus = booking.carrier_status_raw;
+
+    if (params.actual_cod_collected !== undefined && params.actual_cod_collected !== null && Number.isFinite(Number(params.actual_cod_collected))) {
+      booking.actual_cod_collected = Number(params.actual_cod_collected);
+    }
+
     if (params.actual_charge_override !== undefined && params.actual_charge_override !== null) {
       const overrideVal = Number(params.actual_charge_override);
       if (!isNaN(overrideVal) && overrideVal > 0) {
@@ -4094,11 +4234,11 @@ export class MirageDB {
             // Guard: don't overwrite manual entry, flag conflict
             booking.pending_api_conflict = {
               api_charge: overrideVal,
-              fetched_at: new Date().toISOString(),
+              fetched_at: nowIso,
               note: `Status sync reported ৳${overrideVal} (manual charge is ৳${booking.actual_charge})`
             };
           } else {
-            booking.charge_synced_at = new Date().toISOString();
+            booking.charge_synced_at = nowIso;
             booking.pending_api_conflict = null;
           }
         } else {
@@ -4107,31 +4247,78 @@ export class MirageDB {
           booking.actual_courier_cost = overrideVal;
           booking.variance = booking.delivery_charge - overrideVal;
           booking.courier_charge_source = 'steadfast_api';
-          booking.charge_synced_at = new Date().toISOString();
+          booking.charge_synced_at = nowIso;
           booking.pending_api_conflict = null;
+          if (booking.charge_breakdown) {
+            booking.charge_breakdown.confirmed_total = overrideVal;
+          }
 
-          booking.charge_history = booking.charge_history || [];
-          booking.charge_history.push({
-            id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            timestamp: new Date().toISOString(),
-            source: 'steadfast_api',
-            previous_charge: prevCharge,
-            new_charge: overrideVal,
-            actor_id: params.actor_id,
-            actor_name: params.actor_name,
-            notes: 'Confirmed charge updated via courier status sync'
-          });
+          if (prevCharge !== overrideVal) {
+            booking.charge_history = booking.charge_history || [];
+            booking.charge_history.push({
+              id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              timestamp: nowIso,
+              source: 'steadfast_api',
+              previous_charge: prevCharge,
+              new_charge: overrideVal,
+              actor_id: params.actor_id,
+              actor_name: params.actor_name,
+              notes: 'Confirmed charge updated via courier status sync'
+            });
+          }
 
           if (order) {
             order.actual_courier_charge = overrideVal;
             order.courier_charge_source = 'steadfast_api';
+            if (order.courier_charge_breakdown) {
+              order.courier_charge_breakdown.confirmed_total = overrideVal;
+            }
           }
         }
       }
     }
 
     booking.status = params.new_status;
+    if (params.carrier_status_raw) {
+      booking.carrier_status_raw = params.carrier_status_raw;
+    }
+    booking.last_synced_at = nowIso;
+    booking.updated_at = nowIso;
     if (params.notes) booking.notes = params.notes;
+
+    if (booking.payout_status !== 'reconciled') {
+      const codBasis = booking.actual_cod_collected ?? booking.cod_amount;
+      booking.outstanding_amount =
+        params.new_status === 'rto' || params.new_status === 'cancelled'
+          ? 0
+          : Math.max(0, codBasis - (booking.actual_charge ?? 0));
+    } else {
+      booking.outstanding_amount = 0;
+    }
+
+    const nextCarrierStatus = params.carrier_status_raw || params.new_status;
+    const msg = params.tracking_message || params.notes || '';
+    const lastHist = booking.tracking_history?.[0];
+    const changedHistory =
+      !lastHist ||
+      prevStatus !== params.new_status ||
+      prevRawStatus !== nextCarrierStatus ||
+      (msg && lastHist.message !== msg);
+    if (changedHistory) {
+      booking.tracking_history = booking.tracking_history || [];
+      booking.tracking_history.unshift({
+        id: `TRK-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        timestamp: nowIso,
+        status: params.new_status,
+        carrier_status: nextCarrierStatus,
+        message: msg || `Status transitioned to ${nextCarrierStatus}`,
+        source: params.source || 'manual',
+        actor_name: params.actor_name,
+      });
+      if (booking.tracking_history.length > 50) {
+        booking.tracking_history.pop();
+      }
+    }
 
     if (params.new_status === 'delivered') {
       // Idempotency guard (Section 32.3 / 35.6): a repeated "delivered"
@@ -4302,7 +4489,10 @@ export class MirageDB {
 
     booking.payout_status = discrepancy !== 0 ? 'discrepancy' : 'reconciled';
     booking.payout_amount = netPayout;
+    booking.updated_at = new Date().toISOString();
+    booking.settled_at = booking.updated_at;
     if (params.notes) booking.notes = params.notes;
+    this.courierAnalyticsCache.clear();
 
     // Post Double-Entry Journal for Steadfast Payout (Section 15.0 & 15.2)
     const journalLines: { account_id: string; debit: number; credit: number; line_desc?: string }[] = [];
@@ -4487,6 +4677,16 @@ export class MirageDB {
     let totalCustomerDeliveryCharged = 0;
     let totalActualCourierCharges = 0;
     let deliveryChargedForConfirmed = 0;
+    let totalBaseFee = 0;
+    let totalWeightSurcharge = 0;
+    let totalCodFee = 0;
+    let totalVatFee = 0;
+    let totalReturnFee = 0;
+    let totalAdjustments = 0;
+    let expectedNetPayout = 0;
+    let actualReceivedPayout = 0;
+    let outstandingPayout = 0;
+    let settlementDiscrepancy = 0;
     let reconciledCount = 0;
     let pendingCount = 0;
     let discrepancyCount = 0;
@@ -4503,8 +4703,36 @@ export class MirageDB {
         pendingActualCount++;
       }
 
-      if (b.status === 'delivered') {
-        totalCodCollected += b.cod_amount;
+      if (b.charge_breakdown) {
+        totalBaseFee += Number(b.charge_breakdown.base_fee || 0);
+        totalWeightSurcharge += Number(b.charge_breakdown.weight_surcharge || 0);
+        totalCodFee += Number(b.charge_breakdown.cod_fee || 0);
+        totalVatFee += Number(b.charge_breakdown.vat_fee || 0);
+        totalReturnFee += Number(b.charge_breakdown.return_fee || 0);
+        totalAdjustments += Number(b.charge_breakdown.discount_or_adjustment || 0);
+      }
+
+      const collectedCod =
+        b.actual_cod_collected !== undefined && b.actual_cod_collected !== null
+          ? Number(b.actual_cod_collected)
+          : b.status === 'delivered'
+          ? b.cod_amount
+          : 0;
+      if (b.status === 'delivered' || (b.actual_cod_collected !== undefined && b.actual_cod_collected > 0)) {
+        totalCodCollected += collectedCod;
+        const confirmedFee = b.actual_charge ?? 0;
+        const bookingExpectedNet = collectedCod - confirmedFee;
+        expectedNetPayout += bookingExpectedNet;
+
+        if (b.payout_status === 'reconciled' || b.payout_status === 'discrepancy') {
+          const received = b.payout_amount !== undefined && b.payout_amount !== null ? Number(b.payout_amount) : bookingExpectedNet;
+          actualReceivedPayout += received;
+          if (!b.settlement_batch_id) {
+            settlementDiscrepancy += received - bookingExpectedNet;
+          }
+        } else {
+          outstandingPayout += Math.max(0, bookingExpectedNet);
+        }
       }
 
       if (b.payout_status === 'reconciled') {
@@ -4516,18 +4744,417 @@ export class MirageDB {
       }
     }
 
+    for (const batch of this.settlementBatches.values()) {
+      if (batch.status === 'posted') {
+        settlementDiscrepancy += Number(batch.discrepancy_amount || 0);
+      }
+    }
+
     return {
       total_courier_orders: bookings.length,
       total_cod_expected: totalCodExpected,
       total_cod_collected: totalCodCollected,
       total_customer_delivery_charged: totalCustomerDeliveryCharged,
       total_actual_courier_charges: totalActualCourierCharges,
+      total_base_fee: Math.round(totalBaseFee * 100) / 100,
+      total_weight_surcharge: Math.round(totalWeightSurcharge * 100) / 100,
+      total_cod_fee: Math.round(totalCodFee * 100) / 100,
+      total_vat_fee: Math.round(totalVatFee * 100) / 100,
+      total_return_fee: Math.round(totalReturnFee * 100) / 100,
+      total_adjustments: Math.round(totalAdjustments * 100) / 100,
+      expected_net_payout: Math.round(expectedNetPayout * 100) / 100,
+      actual_received_payout: Math.round(actualReceivedPayout * 100) / 100,
+      outstanding_payout: Math.round(outstandingPayout * 100) / 100,
+      settlement_discrepancy: Math.round(settlementDiscrepancy * 100) / 100,
       net_delivery_variance: deliveryChargedForConfirmed - totalActualCourierCharges,
       reconciled_count: reconciledCount,
       pending_count: pendingCount,
       discrepancy_count: discrepancyCount,
       pending_actual_charge_count: pendingActualCount,
     };
+  }
+
+  private courierAnalyticsCache = new Map<
+    string,
+    { cachedAt: number; version: string; data: import('../src/types').CourierOverviewAnalyticsResponse }
+  >();
+  private readonly COURIER_ANALYTICS_CACHE_TTL_MS = 30_000;
+
+  private formatShortChartDate(dateStr: string): string {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+    return dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
+  }
+
+  public getCourierAnalytics(params?: {
+    range?: string;
+    from?: string;
+    to?: string;
+    provider?: string;
+  }): import('../src/types').CourierOverviewAnalyticsResponse {
+    const today = this.toDhakaDateStr(new Date());
+    const rawRange = String(params?.range || '30d').toLowerCase().trim();
+    const range: import('../src/types').CourierAnalyticsRange =
+      rawRange === '7d' || rawRange === '30d' || rawRange === '90d' || rawRange === 'custom'
+        ? rawRange
+        : '30d';
+
+    let from: string;
+    let to: string;
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (range === '7d') {
+      to = today;
+      from = this.addCalendarDays(today, -6);
+    } else if (range === '90d') {
+      to = today;
+      from = this.addCalendarDays(today, -89);
+    } else if (range === 'custom' && isoDateRe.test(String(params?.from || '')) && isoDateRe.test(String(params?.to || ''))) {
+      from = String(params!.from);
+      to = String(params!.to);
+      if (from > to) {
+        const tmp = from;
+        from = to;
+        to = tmp;
+      }
+      // Cap custom window to 366 days for responsive aggregation
+      if (this.diffCalendarDays(from, to) > 365) {
+        from = this.addCalendarDays(to, -365);
+      }
+    } else {
+      to = today;
+      from = this.addCalendarDays(today, -29);
+    }
+
+    const rawProvider = String(params?.provider || 'all').toLowerCase().trim();
+    const provider: CourierProviderId | 'all' =
+      rawProvider === 'steadfast' || rawProvider === 'pathao' || rawProvider === 'carrybee'
+        ? rawProvider
+        : 'all';
+
+    // Compute lightweight freshness version from bookings + settlement batches (including payout/charge sums)
+    let maxBookingTs = '';
+    let bookingStateSig = 0;
+    for (const b of this.courierBookings.values()) {
+      const ts = b.settled_at || b.charge_entered_at || b.updated_at || b.booked_at || b.created_at || '';
+      if (ts > maxBookingTs) maxBookingTs = ts;
+      bookingStateSig += Number(b.payout_amount || 0) + Number(b.actual_charge || 0) + (b.payout_status === 'reconciled' ? 1 : b.payout_status === 'discrepancy' ? 2 : 0);
+    }
+    let maxBatchTs = '';
+    let postedBatchCount = 0;
+    for (const batch of this.settlementBatches.values()) {
+      const ts = batch.posted_at || batch.updated_at || batch.created_at || '';
+      if (ts > maxBatchTs) maxBatchTs = ts;
+      if (batch.status === 'posted') postedBatchCount += 1;
+    }
+    const version = `${this.courierBookings.size}|${maxBookingTs}|${bookingStateSig}|${this.settlementBatches.size}|${postedBatchCount}|${maxBatchTs}`;
+    const cacheKey = `${range}|${from}|${to}|${provider}`;
+    const cachedEntry = this.courierAnalyticsCache.get(cacheKey);
+    if (
+      cachedEntry &&
+      cachedEntry.version === version &&
+      Date.now() - cachedEntry.cachedAt < this.COURIER_ANALYTICS_CACHE_TTL_MS
+    ) {
+      return { ...cachedEntry.data, cached: true };
+    }
+
+    const daySpan = Math.max(1, this.diffCalendarDays(from, to) + 1);
+    const granularity: 'day' | 'week' = daySpan > 35 ? 'week' : 'day';
+
+    // Precompute batch payout attribution so posted batches distribute actual_bank_payout accurately
+    // and draft/unsettled batches contribute 0 to actual received payout.
+    const batchActualByBookingId = new Map<string, number>();
+    const postedBatchIdSet = new Set<string>();
+    for (const batch of this.settlementBatches.values()) {
+      if (batch.status !== 'posted') continue;
+      postedBatchIdSet.add(batch.id);
+      const batchActual = Number(batch.actual_bank_payout || 0);
+      const calcTotal = Number(batch.net_calculated_payout || 0);
+      const items = Array.isArray(batch.items) ? batch.items : [];
+      if (items.length === 0) continue;
+      if (calcTotal > 0) {
+        let allocated = 0;
+        items.forEach((item, idx) => {
+          if (idx === items.length - 1) {
+            batchActualByBookingId.set(item.booking_id, Math.round((batchActual - allocated) * 100) / 100);
+          } else {
+            const share = Math.round((batchActual * (Number(item.net_payout || 0) / calcTotal)) * 100) / 100;
+            allocated += share;
+            batchActualByBookingId.set(item.booking_id, share);
+          }
+        });
+      } else {
+        const perItem = Math.round((batchActual / items.length) * 100) / 100;
+        items.forEach((item, idx) => {
+          batchActualByBookingId.set(
+            item.booking_id,
+            idx === items.length - 1 ? Math.round((batchActual - perItem * (items.length - 1)) * 100) / 100 : perItem
+          );
+        });
+      }
+    }
+
+    const bookings = Array.from(this.courierBookings.values()).filter((b) => {
+      if (provider === 'all') return true;
+      return (b.courier_provider || 'steadfast') === provider;
+    });
+
+    // Helper for bucket assignment ('day' or 7-day 'week' aligned from `from`)
+    const getBucketInfo = (dateStr: string): { key: string; label: string } => {
+      if (granularity === 'day') {
+        return { key: dateStr, label: this.formatShortChartDate(dateStr) };
+      }
+      const offset = Math.max(0, this.diffCalendarDays(from, dateStr));
+      const weekIdx = Math.floor(offset / 7);
+      const bucketStart = this.addCalendarDays(from, weekIdx * 7);
+      const rawEnd = this.addCalendarDays(bucketStart, 6);
+      const bucketEnd = rawEnd > to ? to : rawEnd;
+      return {
+        key: bucketStart,
+        label:
+          bucketStart === bucketEnd
+            ? this.formatShortChartDate(bucketStart)
+            : `${this.formatShortChartDate(bucketStart)}–${this.formatShortChartDate(bucketEnd)}`,
+      };
+    };
+
+    // Build contiguous daily skeleton for Chart 1 and bucket skeletons for Charts 2 & 4
+    const dailyMap = new Map<
+      string,
+      { date: string; label: string; booked: number; delivered: number; in_transit: number; rto: number }
+    >();
+    const settlementMap = new Map<
+      string,
+      { bucket_key: string; label: string; expected_net_payout: number; actual_received_payout: number; outstanding_payout: number; settled_count: number }
+    >();
+    const chargeMap = new Map<
+      string,
+      { bucket_key: string; label: string; customer_delivery_charge: number; actual_courier_charge: number; variance: number; confirmed_count: number }
+    >();
+
+    for (let i = 0; i < daySpan; i++) {
+      const d = this.addCalendarDays(from, i);
+      dailyMap.set(d, {
+        date: d,
+        label: this.formatShortChartDate(d),
+        booked: 0,
+        delivered: 0,
+        in_transit: 0,
+        rto: 0,
+      });
+      const bInfo = getBucketInfo(d);
+      if (!settlementMap.has(bInfo.key)) {
+        settlementMap.set(bInfo.key, {
+          bucket_key: bInfo.key,
+          label: bInfo.label,
+          expected_net_payout: 0,
+          actual_received_payout: 0,
+          outstanding_payout: 0,
+          settled_count: 0,
+        });
+      }
+      if (!chargeMap.has(bInfo.key)) {
+        chargeMap.set(bInfo.key, {
+          bucket_key: bInfo.key,
+          label: bInfo.label,
+          customer_delivery_charge: 0,
+          actual_courier_charge: 0,
+          variance: 0,
+          confirmed_count: 0,
+        });
+      }
+    }
+
+    let hasAnyShipmentActivity = false;
+    let hasAnySettlementActivity = false;
+    let bookedStatusCount = 0;
+    let inTransitStatusCount = 0;
+    let deliveredStatusCount = 0;
+    let rtoStatusCount = 0;
+    let cancelledStatusCount = 0;
+
+    let totalExpectedNetPayout = 0;
+    let totalActualReceivedPayout = 0;
+    let totalOutstandingPayout = 0;
+
+    let confirmedChargeShipments = 0;
+    let pendingChargeShipments = 0;
+    let customerChargeConfirmed = 0;
+    let actualChargeConfirmed = 0;
+
+    for (const b of bookings) {
+      const bookedDate = this.toDhakaDateStr(b.booked_at || b.created_at);
+      const inBookedRange = bookedDate >= from && bookedDate <= to;
+
+      if (inBookedRange) {
+        hasAnyShipmentActivity = true;
+        const dPoint = dailyMap.get(bookedDate);
+        if (dPoint) dPoint.booked += 1;
+
+        if (b.status === 'booked') bookedStatusCount += 1;
+        else if (b.status === 'in_transit') inTransitStatusCount += 1;
+        else if (b.status === 'delivered') deliveredStatusCount += 1;
+        else if (b.status === 'rto') rtoStatusCount += 1;
+        else if (b.status === 'cancelled') cancelledStatusCount += 1;
+      }
+
+      if (b.status === 'delivered') {
+        const delDate = this.toDhakaDateStr(b.delivered_at || b.updated_at || b.booked_at || b.created_at);
+        if (delDate >= from && delDate <= to) {
+          hasAnyShipmentActivity = true;
+          const dPoint = dailyMap.get(delDate);
+          if (dPoint) dPoint.delivered += 1;
+        }
+      } else if (b.status === 'in_transit') {
+        const transitDate = this.toDhakaDateStr(b.updated_at || b.booked_at || b.created_at);
+        if (transitDate >= from && transitDate <= to) {
+          hasAnyShipmentActivity = true;
+          const dPoint = dailyMap.get(transitDate);
+          if (dPoint) dPoint.in_transit += 1;
+        }
+      } else if (b.status === 'rto') {
+        const rtoDate = this.toDhakaDateStr(b.updated_at || b.booked_at || b.created_at);
+        if (rtoDate >= from && rtoDate <= to) {
+          hasAnyShipmentActivity = true;
+          const dPoint = dailyMap.get(rtoDate);
+          if (dPoint) dPoint.rto += 1;
+        }
+      }
+
+      // Chart 2: COD & Settlement Performance (strictly exclude unsettled amounts from actual received payout)
+      const collectedCod =
+        b.actual_cod_collected !== undefined && b.actual_cod_collected !== null
+          ? Number(b.actual_cod_collected)
+          : b.status === 'delivered'
+          ? Number(b.cod_amount || 0)
+          : 0;
+      const isCodEligible =
+        b.status === 'delivered' || (b.actual_cod_collected !== undefined && b.actual_cod_collected !== null && b.actual_cod_collected > 0);
+      if (isCodEligible) {
+        const settleDate = this.toDhakaDateStr(b.delivered_at || b.settled_at || b.updated_at || b.booked_at || b.created_at);
+        if (settleDate >= from && settleDate <= to) {
+          hasAnySettlementActivity = true;
+          // Do not treat estimated charge as confirmed actual charge
+          const confirmedFee = b.actual_charge !== null && b.actual_charge !== undefined ? Number(b.actual_charge) : 0;
+          const expectedNet = collectedCod - confirmedFee;
+
+          // Determine strictly settled actual payout (never include pending/draft/unsettled amounts)
+          let actualReceived = 0;
+          let isSettled = false;
+          if (b.settlement_batch_id) {
+            if (postedBatchIdSet.has(b.settlement_batch_id)) {
+              isSettled = true;
+              actualReceived = batchActualByBookingId.get(b.id) ?? Number(b.payout_amount ?? 0);
+            }
+          } else if (b.payout_status === 'reconciled' || b.payout_status === 'discrepancy') {
+            isSettled = true;
+            actualReceived = Number(b.payout_amount ?? 0);
+          }
+
+          const outstanding = isSettled ? 0 : Math.max(0, expectedNet);
+          totalExpectedNetPayout += expectedNet;
+          totalActualReceivedPayout += actualReceived;
+          totalOutstandingPayout += outstanding;
+
+          const bInfo = getBucketInfo(settleDate);
+          const sBucket = settlementMap.get(bInfo.key);
+          if (sBucket) {
+            sBucket.expected_net_payout = Math.round((sBucket.expected_net_payout + expectedNet) * 100) / 100;
+            sBucket.actual_received_payout = Math.round((sBucket.actual_received_payout + actualReceived) * 100) / 100;
+            sBucket.outstanding_payout = Math.round((sBucket.outstanding_payout + outstanding) * 100) / 100;
+            if (isSettled) sBucket.settled_count += 1;
+          }
+        }
+      }
+
+      // Chart 4: Courier Charge Analysis (strictly confirmed actual_charge only; never treat estimated_charge as confirmed)
+      const chargeDate = this.toDhakaDateStr(b.charge_entered_at || b.delivered_at || b.booked_at || b.created_at);
+      if (chargeDate >= from && chargeDate <= to) {
+        if (b.actual_charge !== null && b.actual_charge !== undefined) {
+          confirmedChargeShipments += 1;
+          const custFee = Number(b.delivery_charge || 0);
+          const actualFee = Number(b.actual_charge);
+          customerChargeConfirmed += custFee;
+          actualChargeConfirmed += actualFee;
+
+          const bInfo = getBucketInfo(chargeDate);
+          const cBucket = chargeMap.get(bInfo.key);
+          if (cBucket) {
+            cBucket.customer_delivery_charge = Math.round((cBucket.customer_delivery_charge + custFee) * 100) / 100;
+            cBucket.actual_courier_charge = Math.round((cBucket.actual_courier_charge + actualFee) * 100) / 100;
+            cBucket.variance = Math.round((cBucket.customer_delivery_charge - cBucket.actual_courier_charge) * 100) / 100;
+            cBucket.confirmed_count += 1;
+          }
+        } else if (b.status !== 'cancelled') {
+          pendingChargeShipments += 1;
+        }
+      }
+    }
+
+    const totalShipments =
+      bookedStatusCount + inTransitStatusCount + deliveredStatusCount + rtoStatusCount + cancelledStatusCount;
+
+    const statusDefs: Array<{
+      status: import('../src/types').CourierAnalyticsStatusSlice['status'];
+      label: string;
+      count: number;
+      color: string;
+    }> = [
+      { status: 'booked', label: 'Booked', count: bookedStatusCount, color: '#3b82f6' },
+      { status: 'in_transit', label: 'In Transit', count: inTransitStatusCount, color: '#f59e0b' },
+      { status: 'delivered', label: 'Delivered', count: deliveredStatusCount, color: '#10b981' },
+      { status: 'rto', label: 'RTO', count: rtoStatusCount, color: '#ef4444' },
+      { status: 'cancelled', label: 'Cancelled', count: cancelledStatusCount, color: '#64748b' },
+    ];
+
+    const statusDistribution: import('../src/types').CourierAnalyticsStatusSlice[] =
+      totalShipments > 0
+        ? statusDefs.map((s) => ({
+            ...s,
+            percentage: Math.round((s.count / totalShipments) * 1000) / 10,
+          }))
+        : [];
+
+    const result: import('../src/types').CourierOverviewAnalyticsResponse = {
+      range,
+      from,
+      to,
+      granularity,
+      provider,
+      cached: false,
+      generated_at: new Date().toISOString(),
+      totals: {
+        total_shipments: totalShipments,
+        booked_count: bookedStatusCount,
+        delivered_count: deliveredStatusCount,
+        in_transit_count: inTransitStatusCount,
+        rto_count: rtoStatusCount,
+        cancelled_count: cancelledStatusCount,
+        expected_net_payout: Math.round(totalExpectedNetPayout * 100) / 100,
+        actual_received_payout: Math.round(totalActualReceivedPayout * 100) / 100,
+        outstanding_payout: Math.round(totalOutstandingPayout * 100) / 100,
+        confirmed_charge_shipments: confirmedChargeShipments,
+        pending_charge_shipments: pendingChargeShipments,
+        customer_delivery_charge_confirmed: Math.round(customerChargeConfirmed * 100) / 100,
+        actual_courier_charge_confirmed: Math.round(actualChargeConfirmed * 100) / 100,
+        net_charge_variance: Math.round((customerChargeConfirmed - actualChargeConfirmed) * 100) / 100,
+      },
+      daily_shipments: hasAnyShipmentActivity ? Array.from(dailyMap.values()) : [],
+      settlement_performance: hasAnySettlementActivity ? Array.from(settlementMap.values()) : [],
+      status_distribution: statusDistribution,
+      charge_analysis: confirmedChargeShipments > 0 ? Array.from(chargeMap.values()) : [],
+    };
+
+    this.courierAnalyticsCache.set(cacheKey, {
+      cachedAt: Date.now(),
+      version,
+      data: result,
+    });
+    if (this.courierAnalyticsCache.size > 40) {
+      const oldestKey = this.courierAnalyticsCache.keys().next().value;
+      if (oldestKey) this.courierAnalyticsCache.delete(oldestKey);
+    }
+
+    return result;
   }
 
   // --- COURIER SETTLEMENT & RECONCILIATION BATCHES (Section 12.1, 15.0, 15.2, 15.6) ---
@@ -5503,9 +6130,10 @@ export class MirageDB {
 
   // --- PHASE 4: STEADFAST COURIER WEBHOOKS & AUTOMATED API SYNC (Section 11, 12, 40.4) ---
 
-  // 1. Process Inbound Steadfast Webhook Payload
-  public processSteadfastWebhook(payload: any, secretOrToken?: string): {
+  // 1. Process Inbound Steadfast Webhook Payload (Idempotent)
+  public processSteadfastWebhook(payload: any, _secretOrToken?: string): {
     success: boolean;
+    duplicate?: boolean;
     log: CourierWebhookLog;
     booking?: CourierBooking;
   } {
@@ -5519,44 +6147,90 @@ export class MirageDB {
 
     const rawStatus = String(payload.status || payload.delivery_status || '').toLowerCase().trim();
     const eventType = String(payload.notification_type || payload.event || 'status_update').trim();
+    const trackingMessage = String(payload.tracking_message || payload.notes || '').trim();
 
-    // Map Steadfast courier status strings to ERP lifecycle statuses
+    // Map Steadfast parcel statuses to ERP lifecycle statuses
     let mappedStatus: CourierBookingStatus = 'in_transit';
-    if (rawStatus.includes('deliver') || rawStatus === 'successful' || rawStatus === 'complete') {
+    if (
+      rawStatus === 'delivered' ||
+      rawStatus === 'partial_delivered' ||
+      rawStatus === 'successful' ||
+      rawStatus === 'complete'
+    ) {
       mappedStatus = 'delivered';
-    } else if (rawStatus.includes('rto') || rawStatus.includes('return') || rawStatus === 'returned_to_hub') {
+    } else if (
+      rawStatus.includes('rto') ||
+      rawStatus === 'returned' ||
+      rawStatus === 'returned_to_hub' ||
+      rawStatus === 'return'
+    ) {
       mappedStatus = 'rto';
-    } else if (rawStatus.includes('cancel')) {
+    } else if (rawStatus === 'cancelled') {
       mappedStatus = 'cancelled';
-    } else if (rawStatus.includes('transit') || rawStatus.includes('picked') || rawStatus.includes('processing')) {
+    } else if (rawStatus === 'in_review' || rawStatus === 'pending') {
+      mappedStatus = 'booked';
+    } else {
+      // delivered_approval_pending, partial_delivered_approval_pending, cancelled_approval_pending, hold, in_transit, etc.
       mappedStatus = 'in_transit';
     }
 
     // Locate matching booking in database
-    let booking = Array.from(this.courierBookings.values()).find(
-      b => b.consignment_no === consignmentNo ||
-           b.booking_id === consignmentNo ||
-           b.order_id === consignmentNo ||
-           b.invoice_number === consignmentNo ||
-           (payload.invoice && b.invoice_number === String(payload.invoice)) ||
-           (payload.tracking_code && b.consignment_no === String(payload.tracking_code))
+    const booking = Array.from(this.courierBookings.values()).find(
+      (b) =>
+        b.consignment_no === consignmentNo ||
+        b.booking_id === consignmentNo ||
+        b.order_id === consignmentNo ||
+        b.invoice_number === consignmentNo ||
+        (payload.invoice && b.invoice_number === String(payload.invoice)) ||
+        (payload.tracking_code && b.consignment_no === String(payload.tracking_code))
     );
+
+    const incomingChargeRaw =
+      payload.delivery_charge !== undefined || payload.delivery_fee !== undefined || payload.actual_charge !== undefined
+        ? Number(payload.actual_charge ?? payload.delivery_charge ?? payload.delivery_fee)
+        : undefined;
+    const incomingCharge = incomingChargeRaw !== undefined && Number.isFinite(incomingChargeRaw) && incomingChargeRaw > 0
+      ? incomingChargeRaw
+      : undefined;
+
+    const incomingCodRaw = payload.cod_amount !== undefined && payload.cod_amount !== null ? Number(payload.cod_amount) : undefined;
+    const incomingCod = incomingCodRaw !== undefined && Number.isFinite(incomingCodRaw) && incomingCodRaw >= 0
+      ? incomingCodRaw
+      : undefined;
 
     let processingStatus: 'success' | 'ignored' | 'error' = 'success';
     let processingNotes = '';
+    let isDuplicate = false;
 
     if (!booking) {
       processingStatus = 'ignored';
       processingNotes = `Consignment reference "${consignmentNo}" was not found in active bookings table.`;
     } else {
-      try {
-        // If carrier reported actual delivery fee in webhook, process with conflict protection
-        if (payload.delivery_charge !== undefined || payload.delivery_fee !== undefined || payload.actual_charge !== undefined) {
-          const incomingCharge = Number(payload.actual_charge ?? payload.delivery_charge ?? payload.delivery_fee);
-          if (!isNaN(incomingCharge) && incomingCharge > 0) {
+      // Idempotency check: detect repeated webhook / identical poll where booking state already reflects this payload
+      const sameStatus = booking.status === mappedStatus && (booking.carrier_status_raw || '') === rawStatus;
+      const sameCharge =
+        incomingCharge === undefined ||
+        booking.actual_charge === incomingCharge ||
+        (booking.pending_api_conflict && booking.pending_api_conflict.api_charge === incomingCharge);
+      const sameCod = incomingCod === undefined || (booking.actual_cod_collected ?? booking.cod_amount) === incomingCod;
+      const recentIdenticalWebhook = this.courierWebhookLogs.slice(0, 40).some(
+        (l) =>
+          l.processing_status === 'success' &&
+          (l.consignment_no === booking.consignment_no || l.invoice_number === booking.invoice_number) &&
+          l.courier_status.toLowerCase() === (payload.status || 'unknown').toLowerCase() &&
+          l.event_type === eventType
+      );
+
+      if (sameStatus && sameCharge && sameCod && (recentIdenticalWebhook || eventType === 'status_poll_sync')) {
+        isDuplicate = true;
+        booking.last_synced_at = new Date().toISOString();
+        processingStatus = 'ignored';
+        processingNotes = `Duplicate/unchanged ${eventType} event for ${booking.consignment_no} (${rawStatus}) ignored idempotently.`;
+      } else {
+        try {
+          if (incomingCharge !== undefined) {
             if (booking.courier_charge_source === 'manual' && booking.actual_charge !== null && booking.actual_charge !== undefined) {
               if (booking.actual_charge !== incomingCharge) {
-                // DO NOT overwrite manual charge! Record pending conflict for staff review
                 booking.pending_api_conflict = {
                   api_charge: incomingCharge,
                   fetched_at: new Date().toISOString(),
@@ -5570,7 +6244,7 @@ export class MirageDB {
                   message: `Steadfast reported ৳${incomingCharge} for ${booking.consignment_no}, but manual charge is ৳${booking.actual_charge}. Review and resolve in Courier Reconciliation.`,
                   ref_type: 'courier_booking',
                   ref_id: booking.id,
-                  action_url: '/courier/bookings',
+                  action_url: '/courier/charge-reconciliation',
                   read: false,
                   created_at: new Date().toISOString(),
                 });
@@ -5587,7 +6261,6 @@ export class MirageDB {
                 booking.pending_api_conflict = null;
               }
             } else {
-              // API source or previously pending — safely apply confirmed API charge
               const prevCharge = booking.actual_charge;
               booking.actual_charge = incomingCharge;
               booking.actual_courier_cost = incomingCharge;
@@ -5595,42 +6268,57 @@ export class MirageDB {
               booking.courier_charge_source = 'steadfast_api';
               booking.charge_synced_at = new Date().toISOString();
               booking.pending_api_conflict = null;
+              if (booking.charge_breakdown) {
+                booking.charge_breakdown.confirmed_total = incomingCharge;
+              }
 
-              booking.charge_history = booking.charge_history || [];
-              booking.charge_history.push({
-                id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-                timestamp: new Date().toISOString(),
-                source: 'steadfast_api',
-                previous_charge: prevCharge,
-                new_charge: incomingCharge,
-                actor_id: 'webhook_steadfast',
-                actor_name: 'Steadfast Webhook Bot',
-                notes: `Confirmed actual charge received via Steadfast webhook (${rawStatus})`,
-              });
+              if (prevCharge !== incomingCharge) {
+                booking.charge_history = booking.charge_history || [];
+                booking.charge_history.push({
+                  id: `CHG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                  timestamp: new Date().toISOString(),
+                  source: 'steadfast_api',
+                  previous_charge: prevCharge,
+                  new_charge: incomingCharge,
+                  actor_id: 'webhook_steadfast',
+                  actor_name: 'Steadfast Webhook Bot',
+                  notes: `Confirmed actual charge received via Steadfast (${rawStatus})`,
+                });
+              }
 
               const order = this.orders.get(booking.order_id);
               if (order) {
                 order.actual_courier_charge = incomingCharge;
                 order.courier_charge_source = 'steadfast_api';
+                if (order.courier_charge_breakdown) {
+                  order.courier_charge_breakdown.confirmed_total = incomingCharge;
+                }
                 order.updated_at = new Date().toISOString();
               }
             }
           }
+
+          // Never assume expected COD equals actual COD when carrier reports partial/adjusted cod_amount
+          const actualCodFromPayload =
+            mappedStatus === 'delivered' && incomingCod !== undefined ? incomingCod : undefined;
+
+          this.syncCourierStatus({
+            booking_id: booking.id,
+            new_status: mappedStatus,
+            carrier_status_raw: rawStatus || mappedStatus,
+            tracking_message: trackingMessage || undefined,
+            source: eventType === 'status_poll_sync' ? 'api_poll' : 'webhook',
+            actual_cod_collected: actualCodFromPayload,
+            actor_id: 'webhook_steadfast',
+            actor_name: eventType === 'status_poll_sync' ? 'Steadfast Sync Worker' : 'Steadfast Webhook Bot',
+            notes: trackingMessage || `Updated via ${eventType} (${rawStatus})`,
+          });
+
+          processingNotes = `Successfully updated booking ${booking.consignment_no} to "${mappedStatus}".`;
+        } catch (err: any) {
+          processingStatus = 'error';
+          processingNotes = `Failed applying webhook transition: ${err.message}`;
         }
-
-        // Apply status transition & accounting journal automation
-        this.syncCourierStatus({
-          booking_id: booking.id,
-          new_status: mappedStatus,
-          actor_id: 'webhook_steadfast',
-          actor_name: 'Steadfast Webhook Bot',
-          notes: payload.notes || `Updated via automated webhook (${rawStatus})`,
-        });
-
-        processingNotes = `Successfully updated booking ${booking.consignment_no} to "${mappedStatus}". Revenue/COGS recognized if delivered.`;
-      } catch (err: any) {
-        processingStatus = 'error';
-        processingNotes = `Failed applying webhook transition: ${err.message}`;
       }
     }
 
@@ -5640,8 +6328,8 @@ export class MirageDB {
       event_type: eventType,
       consignment_no: consignmentNo || 'UNKNOWN',
       tracking_code: payload.tracking_code || booking?.consignment_no,
-      invoice_number: booking?.invoice_number,
-      courier_status: payload.status || 'unknown',
+      invoice_number: booking?.invoice_number || payload.invoice,
+      courier_status: payload.status || payload.delivery_status || 'unknown',
       mapped_order_status: (booking ? mappedStatus : 'in_transit') as any,
       raw_payload: JSON.stringify(payload, null, 2),
       processing_status: processingStatus,
@@ -5649,46 +6337,50 @@ export class MirageDB {
       received_at: new Date().toISOString(),
     };
 
-    this.courierWebhookLogs.unshift(logEntry);
-
-    // Keep max 200 webhook logs in memory
-    if (this.courierWebhookLogs.length > 200) {
-      this.courierWebhookLogs.pop();
+    // Only keep logs for real inbound webhooks or poll events that actually changed state
+    if (!isDuplicate || eventType !== 'status_poll_sync') {
+      this.courierWebhookLogs.unshift(logEntry);
+      if (this.courierWebhookLogs.length > 200) {
+        this.courierWebhookLogs.pop();
+      }
     }
 
-    this.notifications.unshift({
-      id: `NOTIF-${Date.now()}`,
-      type: 'system',
-      message: `Steadfast Webhook: Consignment ${consignmentNo || 'Event'} transitioned to ${mappedStatus}`,
-      ref_type: 'courier_booking',
-      ref_id: booking?.id,
-      read: false,
-      created_at: new Date().toISOString(),
-    });
+    if (!isDuplicate && processingStatus === 'success') {
+      this.notifications.unshift({
+        id: `NOTIF-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+        type: mappedStatus === 'rto' ? 'rto_alert' : 'system',
+        priority: mappedStatus === 'rto' ? 'warning' : 'info',
+        message: `Steadfast: Consignment ${consignmentNo || booking?.consignment_no} transitioned to ${mappedStatus}`,
+        ref_type: 'courier_booking',
+        ref_id: booking?.id,
+        action_url: mappedStatus === 'rto' ? '/courier/rto' : '/courier/bookings',
+        read: false,
+        created_at: new Date().toISOString(),
+      });
+    }
 
     return {
       success: processingStatus === 'success',
+      duplicate: isDuplicate,
       log: logEntry,
       booking,
     };
   }
 
-  // 2. Batch Sync All Active Bookings from Steadfast API Gateway
+  // 2. Batch Sync All Active Bookings from Steadfast API Gateway (Simulation fallback helper)
   public syncAllCourierBookingsFromApi(actor_id = 'usr_mgr', actor_name = 'Courier Sync Bot'): {
     total_checked: number;
     updated_count: number;
     logs: CourierWebhookLog[];
   } {
     const activeBookings = Array.from(this.courierBookings.values()).filter(
-      b => b.status === 'booked' || b.status === 'in_transit'
+      (b) => b.status === 'booked' || b.status === 'in_transit'
     );
 
     let updatedCount = 0;
     const generatedLogs: CourierWebhookLog[] = [];
 
     for (const booking of activeBookings) {
-      // Simulate real-world carrier poll responses
-      // If booking was in_transit, transition to delivered with actual charge reconciliation
       if (booking.status === 'in_transit') {
         const simPayload = {
           notification_type: 'status_poll_sync',
@@ -5750,7 +6442,7 @@ export class MirageDB {
     actual_charge?: number;
     cod_amount?: number;
     notes?: string;
-  }): { success: boolean; log: CourierWebhookLog; booking?: CourierBooking } {
+  }): { success: boolean; duplicate?: boolean; log: CourierWebhookLog; booking?: CourierBooking } {
     const payload = {
       notification_type: params.event_type || 'delivery_status_update',
       consignment_id: params.consignment_no,
@@ -5765,24 +6457,106 @@ export class MirageDB {
     return this.processSteadfastWebhook(payload);
   }
 
-  // 4. Update Courier API Configuration
+  // 4. Record / Upsert Steadfast Return Request
+  public recordCourierReturnRequest(params: {
+    id?: string;
+    steadfast_return_id?: number | string;
+    consignment_id?: string | number;
+    invoice?: string;
+    tracking_code?: string;
+    reason?: string;
+    status: string;
+    source: 'live_api' | 'simulation';
+    raw_payload?: string;
+    actor_id?: string;
+    actor_name?: string;
+  }): CourierReturnRequest {
+    const nowIso = new Date().toISOString();
+    const existing = Array.from(this.courierReturnRequests.values()).find(
+      (r) =>
+        (params.steadfast_return_id && String(r.steadfast_return_id) === String(params.steadfast_return_id)) ||
+        (params.id && r.id === params.id)
+    );
+    const id = existing?.id || params.id || `CRR-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const record: CourierReturnRequest = {
+      id,
+      steadfast_return_id: params.steadfast_return_id ?? existing?.steadfast_return_id,
+      consignment_id: params.consignment_id ?? existing?.consignment_id,
+      invoice: params.invoice ?? existing?.invoice,
+      tracking_code: params.tracking_code ?? existing?.tracking_code,
+      reason: params.reason ?? existing?.reason,
+      status: params.status || existing?.status || 'pending',
+      source: params.source,
+      raw_payload: params.raw_payload ?? existing?.raw_payload,
+      created_by_id: existing?.created_by_id || params.actor_id,
+      created_by_name: existing?.created_by_name || params.actor_name,
+      created_at: existing?.created_at || nowIso,
+      updated_at: nowIso,
+    };
+    this.courierReturnRequests.set(id, record);
+    return record;
+  }
+
+  // 5. Update Courier API Configuration (never overwrite saved secrets with masked placeholders)
   public updateCourierApiConfig(params: Partial<CourierApiConfig>, actor_id = 'usr_owner', actor_name = 'Sobuj Sehk'): CourierApiConfig {
-    // Encrypt secrets at rest (Section 39.1) \u2014 never store plaintext keys.
-    if (params.api_key !== undefined) this.courierApiConfig.api_key = encryptSecret(params.api_key);
-    if (params.secret_key !== undefined) this.courierApiConfig.secret_key = encryptSecret(params.secret_key);
-    if (params.webhook_secret !== undefined) this.courierApiConfig.webhook_secret = encryptSecret(params.webhook_secret);
+    const applySecretUpdate = (
+      incoming: string | undefined,
+      currentEncrypted: string
+    ): string => {
+      if (incoming === undefined) return currentEncrypted;
+      const trimmed = String(incoming).trim();
+      // Ignore masked values returned by getCourierApiConfig() so editing other settings never wipes secrets
+      if (trimmed.includes('••••')) {
+        return currentEncrypted;
+      }
+      if (trimmed === '') {
+        return '';
+      }
+      return encryptSecret(trimmed);
+    };
+
+    this.courierApiConfig.api_key = applySecretUpdate(params.api_key, this.courierApiConfig.api_key);
+    this.courierApiConfig.secret_key = applySecretUpdate(params.secret_key, this.courierApiConfig.secret_key);
+    this.courierApiConfig.webhook_secret = applySecretUpdate(params.webhook_secret, this.courierApiConfig.webhook_secret);
+
+    // Ensure plaintext secrets are never mirrored into general CompanySettings
+    this.settings.courier_api_key = '';
+    this.settings.courier_secret_key = '';
+
     if (params.base_url !== undefined) {
-      let bUrl = params.base_url.trim();
+      let bUrl = String(params.base_url).trim();
       if (bUrl.includes('127.0.0.1:4000') || bUrl.includes('localhost:4000') || !bUrl.startsWith('http')) {
         bUrl = 'https://portal.steadfast.com.bd/api/v1';
       }
-      this.courierApiConfig.base_url = bUrl;
-      this.settings.courier_base_url = bUrl;
+      this.courierApiConfig.base_url = bUrl.replace(/\/+$/, '');
+      this.settings.courier_base_url = this.courierApiConfig.base_url;
     }
-    if (params.auto_sync_enabled !== undefined) this.courierApiConfig.auto_sync_enabled = params.auto_sync_enabled;
-    if (params.auto_sync_interval_minutes !== undefined) this.courierApiConfig.auto_sync_interval_minutes = params.auto_sync_interval_minutes;
+    if (params.webhook_enabled !== undefined) this.courierApiConfig.webhook_enabled = Boolean(params.webhook_enabled);
+    if (params.auto_sync_enabled !== undefined) this.courierApiConfig.auto_sync_enabled = Boolean(params.auto_sync_enabled);
+    if (params.auto_sync_interval_minutes !== undefined) {
+      const interval = Number(params.auto_sync_interval_minutes);
+      if (Number.isFinite(interval) && interval >= 5) {
+        this.courierApiConfig.auto_sync_interval_minutes = Math.min(1440, Math.floor(interval));
+      }
+    }
     if (params.is_live !== undefined) this.courierApiConfig.is_live = Boolean(params.is_live);
     if (params.status !== undefined) this.courierApiConfig.status = params.status;
+    if (params.enabled_providers && typeof params.enabled_providers === 'object') {
+      this.courierApiConfig.enabled_providers = {
+        steadfast: true,
+        pathao: Boolean(params.enabled_providers.pathao),
+        carrybee: Boolean(params.enabled_providers.carrybee),
+      };
+    }
+
+    this.courierApiConfig.last_error = undefined;
+    this.courierApiConfig.connection_state = this.computeCourierConnectionState();
+    this.courierApiConfig.status =
+      this.courierApiConfig.connection_state === 'disconnected'
+        ? 'unconfigured'
+        : this.courierApiConfig.connection_state === 'error'
+        ? 'error'
+        : 'connected';
 
     this.logAudit(
       actor_id,
@@ -5790,13 +6564,14 @@ export class MirageDB {
       'courier_api_config_updated',
       'courier_config',
       'steadfast',
-      `Updated Steadfast Courier API credentials and webhook secrets`
+      `Updated Steadfast Courier API configuration (mode: ${this.courierApiConfig.is_live ? 'Live' : 'Simulation'})`
     );
+    this.persistToDisk();
 
-    return this.courierApiConfig;
+    return this.getCourierApiConfig();
   }
 
-  // Decrypt a courier secret in-memory only (Section 39.1) \u2014 this is the only
+  // Decrypt a courier secret in-memory only (Section 39.1) — this is the only
   // place a plaintext secret is materialized, for an actual API call.
   public getCourierPlaintextSecret(field: 'api_key' | 'secret_key' | 'webhook_secret'): string {
     return decryptSecret(this.courierApiConfig[field]);
@@ -5805,11 +6580,26 @@ export class MirageDB {
   // Returns the stored courier config with secrets masked so plaintext never
   // leaves the server (Settings UI and any consumer).
   public getCourierApiConfig(): CourierApiConfig {
+    const plainApi = decryptSecret(this.courierApiConfig.api_key).trim();
+    const plainSecret = decryptSecret(this.courierApiConfig.secret_key).trim();
+    const plainWebhook = decryptSecret(this.courierApiConfig.webhook_secret).trim();
+    const connState = this.computeCourierConnectionState();
+
     return {
       ...this.courierApiConfig,
-      api_key: this.courierApiConfig.api_key ? maskSecret(decryptSecret(this.courierApiConfig.api_key)) : '',
-      secret_key: this.courierApiConfig.secret_key ? maskSecret(decryptSecret(this.courierApiConfig.secret_key)) : '',
-      webhook_secret: this.courierApiConfig.webhook_secret ? maskSecret(decryptSecret(this.courierApiConfig.webhook_secret)) : '',
+      api_key: plainApi ? maskSecret(plainApi) : '',
+      secret_key: plainSecret ? maskSecret(plainSecret) : '',
+      webhook_secret: plainWebhook ? maskSecret(plainWebhook) : '',
+      has_api_key: Boolean(plainApi),
+      has_secret_key: Boolean(plainSecret),
+      has_webhook_secret: Boolean(plainWebhook),
+      using_demo_credentials: this.isDemoCourierSecret(plainApi) || this.isDemoCourierSecret(plainSecret),
+      connection_state: connState,
+      enabled_providers: {
+        steadfast: true,
+        pathao: Boolean(this.courierApiConfig.enabled_providers?.pathao),
+        carrybee: Boolean(this.courierApiConfig.enabled_providers?.carrybee),
+      },
     };
   }
 
@@ -12842,199 +13632,6 @@ export class MirageDB {
     return {
       summary,
       products: pagedProducts,
-      total,
-      page: safePage,
-      page_size: pageSize,
-      total_pages: totalPages,
-    };
-  }
-
-  public getProductStockHistory(productId: string, params?: {
-    warehouse_id?: string;
-    movement_reason?: string;
-    date_from?: string;
-    date_to?: string;
-    search?: string;
-    sort_order?: 'asc' | 'desc';
-    page?: number;
-    page_size?: number;
-  }): ProductStockHistoryResponse {
-    const prod = this.products.get(productId);
-    if (!prod) {
-      throw new Error(`Product not found: ${productId}`);
-    }
-
-    const warehouseId = String(params?.warehouse_id || 'all').trim();
-    const movementReason = String(params?.movement_reason || 'all').trim();
-    const dateFrom = String(params?.date_from || '').trim();
-    const dateTo = String(params?.date_to || '').trim();
-    const search = String(params?.search || '').trim().toLowerCase();
-    const sortOrder: 'asc' | 'desc' = params?.sort_order === 'asc' ? 'asc' : 'desc';
-    const page = Math.max(1, Number(params?.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(params?.page_size) || 25));
-
-    // Filter movements for this product and warehouse first so running balance is true for that scope
-    const productMovements = this.stockMovements.filter(m => {
-      if (m.product_id !== productId) return false;
-      if (warehouseId && warehouseId !== 'all' && m.warehouse_id !== warehouseId) return false;
-      return true;
-    });
-
-    // Compute chronological running balance oldest-first BEFORE applying display/date/type filters
-    const sortedChronological = [...productMovements].sort(
-      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-    );
-
-    let runningBalance = 0;
-    const movementsWithBalance: ProductStockHistoryMovement[] = sortedChronological.map(m => {
-      const prevQty = runningBalance;
-      const newQty = runningBalance + m.quantity_delta;
-      runningBalance = newQty;
-      const resolved = resolveStockMovementEntity(m, this);
-
-      return {
-        id: m.id,
-        movement_reason: m.movement_reason,
-        reason_label: formatMovementReasonLabel(m.movement_reason),
-        quantity_delta: m.quantity_delta,
-        previous_quantity: prevQty,
-        new_quantity: newQty,
-        created_at: m.created_at,
-        reference_id: m.reference_id || '-',
-        reference_number: resolved.reference_number,
-        warehouse_id: m.warehouse_id,
-        warehouse_name: m.warehouse_name,
-        unit_cost: m.unit_cost,
-        total_cost: m.total_cost,
-        customer_name: resolved.customer_name,
-        supplier_name: resolved.supplier_name,
-        party_name: resolved.party_name,
-        party_type: resolved.party_type,
-        actor_name: m.created_by_name || null,
-        notes: m.notes,
-      };
-    });
-
-    // Calculate Summary Block across full product/warehouse ledger so inflow - outflow === current_stock
-    let totalPurchase = 0;
-    let openingStock = 0;
-    let totalSellReturn = 0;
-    let stockTransfersIn = 0;
-    let positiveAdjustments = 0;
-
-    let totalSold = 0;
-    let totalStockAdjustment = 0;
-    let totalPurchaseReturn = 0;
-    let stockTransfersOut = 0;
-
-    for (const m of sortedChronological) {
-      const reason = m.movement_reason;
-      const delta = m.quantity_delta;
-
-      if (reason === 'PURCHASE' || reason === 'PO_RECEIVING') {
-        totalPurchase += delta;
-      } else if (reason === 'OPENING_BALANCE') {
-        openingStock += delta;
-      } else if (reason === 'RETURN' || reason === 'RETURN_RESTOCK') {
-        totalSellReturn += delta;
-      } else if (reason === 'TRANSFER' && delta > 0) {
-        stockTransfersIn += delta;
-      } else if (reason === 'SALE') {
-        totalSold += Math.abs(delta);
-      } else if (reason === 'PURCHASE_RETURN') {
-        totalPurchaseReturn += Math.abs(delta);
-      } else if (reason === 'TRANSFER' && delta < 0) {
-        stockTransfersOut += Math.abs(delta);
-      } else if (['ADJUSTMENT', 'DAMAGE', 'LOSS', 'DAMAGED_WRITE_OFF', 'TESTER_CONVERSION', 'MARKETING_SAMPLE', 'GIFT'].includes(reason)) {
-        if (delta > 0) {
-          positiveAdjustments += delta;
-        } else if (delta < 0) {
-          totalStockAdjustment += Math.abs(delta);
-        }
-      } else if (delta > 0) {
-        positiveAdjustments += delta;
-      } else if (delta < 0) {
-        totalStockAdjustment += Math.abs(delta);
-      }
-    }
-
-    const currentStock = runningBalance;
-
-    const summary: ProductStockHistorySummary = {
-      total_purchase: totalPurchase,
-      opening_stock: openingStock,
-      total_sell_return: totalSellReturn,
-      stock_transfers_in: stockTransfersIn,
-      total_sold: totalSold,
-      total_stock_adjustment: totalStockAdjustment,
-      positive_adjustments: positiveAdjustments,
-      total_purchase_return: totalPurchaseReturn,
-      stock_transfers_out: stockTransfersOut,
-      current_stock: currentStock,
-      total_inflow: totalPurchase + openingStock + totalSellReturn + stockTransfersIn + positiveAdjustments,
-      total_outflow: totalSold + totalStockAdjustment + totalPurchaseReturn + stockTransfersOut,
-    };
-
-    // Apply optional display filters AFTER computing running balance
-    const dhakaFmt = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Dhaka',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-
-    const filtered = movementsWithBalance.filter(m => {
-      if (movementReason && movementReason !== 'all' && m.movement_reason !== movementReason) {
-        return false;
-      }
-      if (dateFrom || dateTo) {
-        const d = new Date(m.created_at);
-        const mDate = Number.isNaN(d.getTime()) ? m.created_at.slice(0, 10) : dhakaFmt.format(d);
-        if (dateFrom && mDate < dateFrom) return false;
-        if (dateTo && mDate > dateTo) return false;
-      }
-      if (search) {
-        const haystack = [
-          m.reference_number || '',
-          m.reference_id || '',
-          m.party_name || '',
-          m.actor_name || '',
-          m.reason_label || '',
-          m.warehouse_name || '',
-          m.notes || '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(search)) return false;
-      }
-      return true;
-    });
-
-    const ordered = sortOrder === 'desc' ? [...filtered].reverse() : filtered;
-
-    // Paginated movement list
-    const total = ordered.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const safePage = Math.min(page, totalPages);
-    const pagedMovements = ordered.slice((safePage - 1) * pageSize, safePage * pageSize);
-
-    return {
-      product: {
-        id: prod.id,
-        sku: prod.sku,
-        name: prod.name,
-        display_name: prod.display_name,
-        brand: prod.brand,
-        concentration: prod.concentration,
-        size_variant: prod.size_variant,
-        category_name: prod.category_name,
-        selling_price: prod.selling_price,
-        avg_cost: prod.avg_cost,
-        current_stock: currentStock,
-      },
-      warehouse_id: warehouseId,
-      summary,
-      movements: pagedMovements,
       total,
       page: safePage,
       page_size: pageSize,

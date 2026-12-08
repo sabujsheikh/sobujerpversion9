@@ -527,7 +527,7 @@ export const CustomerItemHistoryView: React.FC = () => {
         </div>
 
         {/* Date Range */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <input
             type="date"
             value={dateFrom}
@@ -678,7 +678,7 @@ export const CustomerItemHistoryView: React.FC = () => {
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 z-20 bg-[var(--surface-sunken)] shadow-xs">
                 <tr className="border-b border-[var(--border)] text-[11px] font-medium text-[var(--text-muted)]">
-                  <th className="sticky left-0 z-30 bg-[var(--surface-sunken)] py-2 px-3 whitespace-nowrap border-r border-[var(--border)]">
+                  <th className="md:sticky md:left-0 z-30 bg-[var(--surface-sunken)] py-2 px-3 whitespace-nowrap border-r border-[var(--border)]">
                     Date
                   </th>
                   {!hiddenCols.invoice && <th className="py-2 px-3 whitespace-nowrap">Invoice</th>}
@@ -717,7 +717,7 @@ export const CustomerItemHistoryView: React.FC = () => {
                             : 'odd:bg-[var(--card)] even:bg-[var(--surface-sunken)]/40 hover:bg-[var(--surface-hover)]'
                         }`}
                       >
-                        <td className="sticky left-0 z-10 bg-inherit py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)] tabular-nums text-[var(--text-muted)]">
+                        <td className="md:sticky md:left-0 z-10 bg-inherit py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)] tabular-nums text-[var(--text-muted)]">
                           {row.sale_date ? row.sale_date.slice(0, 10) : '-'}
                         </td>
                         {!hiddenCols.invoice && (
@@ -807,7 +807,7 @@ export const CustomerItemHistoryView: React.FC = () => {
               <thead className="sticky top-0 z-20 bg-[var(--surface-sunken)] shadow-xs">
                 <tr className="border-b border-[var(--border)] text-[11px] font-medium text-[var(--text-muted)]">
                   {!hiddenCols.sku && (
-                    <th className="sticky left-0 z-30 bg-[var(--surface-sunken)] py-2 px-3 whitespace-nowrap border-r border-[var(--border)]">
+                    <th className="md:sticky md:left-0 z-30 bg-[var(--surface-sunken)] py-2 px-3 whitespace-nowrap border-r border-[var(--border)]">
                       SKU
                     </th>
                   )}
@@ -846,7 +846,7 @@ export const CustomerItemHistoryView: React.FC = () => {
                         }`}
                       >
                         {!hiddenCols.sku && (
-                          <td className="sticky left-0 z-10 bg-inherit py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)] font-medium text-[var(--text-muted)]">
+                          <td className="md:sticky md:left-0 z-10 bg-inherit py-1.5 px-3 whitespace-nowrap border-r border-[var(--border)] font-medium text-[var(--text-muted)]">
                             {prod.sku}
                           </td>
                         )}

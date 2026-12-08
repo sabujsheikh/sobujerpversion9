@@ -44,6 +44,7 @@ import { PageHeader } from '../common/PageHeader';
 export const SettingsView: React.FC = () => {
   const {
     settings,
+    courierApiConfig,
     updateSettings,
     updateCourierApiConfig,
     testCourierApiConnection,
@@ -113,18 +114,20 @@ export const SettingsView: React.FC = () => {
       : 'custom'
   );
 
-  // Integrations state
-  const [courierApiKey, setCourierApiKey] = useState<string>(
-    settings?.courier_api_key || 'stdf_live_key_9981247'
-  );
-  const [courierSecretKey, setCourierSecretKey] = useState<string>(
-    settings?.courier_secret_key || 'sec_live_mirage_88419'
-  );
+  // Integrations state (never preload hardcoded fake keys)
+  const [courierApiKey, setCourierApiKey] = useState<string>('');
+  const [courierSecretKey, setCourierSecretKey] = useState<string>('');
   const [courierBaseUrl, setCourierBaseUrl] = useState<string>(
-    settings?.courier_base_url || 'https://portal.steadfast.com.bd/api/v1'
+    courierApiConfig?.base_url || 'https://portal.steadfast.com.bd/api/v1'
   );
   const [isTestingApi, setIsTestingApi] = useState<boolean>(false);
   const [apiTestResult, setApiTestResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (courierApiConfig?.base_url) {
+      setCourierBaseUrl(courierApiConfig.base_url);
+    }
+  }, [courierApiConfig?.base_url]);
 
   // Notification Preferences
   const [inAppNotifs, setInAppNotifs] = useState<boolean>(true);
@@ -314,11 +317,20 @@ export const SettingsView: React.FC = () => {
     e.preventDefault();
     setIsSaving(true);
     try {
-      await updateCourierApiConfig({
-        api_key: courierApiKey,
-        secret_key: courierSecretKey,
-        base_url: courierBaseUrl,
-      });
+      const payload: Record<string, any> = {
+        base_url: courierBaseUrl.trim() || 'https://portal.steadfast.com.bd/api/v1',
+      };
+      const cleanKey = courierApiKey.trim();
+      const cleanSecret = courierSecretKey.trim();
+      if (cleanKey && !cleanKey.includes('••••')) {
+        payload.api_key = cleanKey;
+      }
+      if (cleanSecret && !cleanSecret.includes('••••')) {
+        payload.secret_key = cleanSecret;
+      }
+      await updateCourierApiConfig(payload);
+      setCourierApiKey('');
+      setCourierSecretKey('');
       setIsSaved(true);
       setTimeout(() => setIsSaved(false), 2000);
     } finally {
@@ -1159,8 +1171,8 @@ export const SettingsView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden text-[12px]">
-                <table className="w-full text-left">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto text-[12px]">
+                <table className="w-full min-w-[420px] text-left">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[10px] text-[var(--text-secondary)] uppercase font-bold">
                     <tr>
                       <th className="p-2.5">User</th>
@@ -1272,9 +1284,15 @@ export const SettingsView: React.FC = () => {
                     Steadfast API Key
                   </label>
                   <input
-                    type="text"
+                    type="password"
+                    autoComplete="off"
                     value={courierApiKey}
                     onChange={(e) => setCourierApiKey(e.target.value)}
+                    placeholder={
+                      courierApiConfig?.has_api_key
+                        ? `Saved (${courierApiConfig.api_key}) — leave blank to keep existing`
+                        : 'Enter Steadfast Api-Key'
+                    }
                     className="w-full px-3 py-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl font-mono text-[12px] text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)]"
                   />
                 </div>
@@ -1285,8 +1303,14 @@ export const SettingsView: React.FC = () => {
                   </label>
                   <input
                     type="password"
+                    autoComplete="off"
                     value={courierSecretKey}
                     onChange={(e) => setCourierSecretKey(e.target.value)}
+                    placeholder={
+                      courierApiConfig?.has_secret_key
+                        ? `Saved (${courierApiConfig.secret_key}) — leave blank to keep existing`
+                        : 'Enter Steadfast Secret-Key'
+                    }
                     className="w-full px-3 py-2 bg-[var(--surface-sunken)] border border-[var(--border)] rounded-xl font-mono text-[12px] text-[var(--text)] focus:ring-1 focus:ring-[var(--accent)]"
                   />
                 </div>

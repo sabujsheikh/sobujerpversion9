@@ -341,7 +341,7 @@ export const LocationsView: React.FC = () => {
         </div>
 
         {/* Search */}
-        <div className="relative w-72">
+        <div className="relative w-full sm:w-72">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
           <input
             type="text"

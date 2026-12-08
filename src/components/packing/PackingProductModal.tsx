@@ -400,8 +400,8 @@ export const PackingProductModal: React.FC<PackingProductModalProps> = ({
             <WarehouseIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>Warehouse Locations &amp; Stock</span>
           </div>
-          <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-            <table className="w-full text-xs">
+          <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+            <table className="w-full min-w-[480px] text-xs">
               <thead>
                 <tr className="bg-[var(--surface-sunken)] text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] text-left">
                   <th className="px-3 py-2">Warehouse</th>

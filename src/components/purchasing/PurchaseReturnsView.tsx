@@ -376,9 +376,9 @@ export const PurchaseReturnsView: React.FC = () => {
 
       {/* --- MODAL: Create Purchase Return --- */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <RotateCcw className="w-5 h-5 text-[var(--status-amber)]" />
                 <h3 className="text-sm font-bold text-[var(--text)]">Record Purchase Return to Supplier</h3>
@@ -388,7 +388,7 @@ export const PurchaseReturnsView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleCreateReturnSubmit} className="p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <form onSubmit={handleCreateReturnSubmit} className="p-4 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto">
               {errorMsg && (
                 <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] rounded-xl text-[var(--status-red)] text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -478,9 +478,9 @@ export const PurchaseReturnsView: React.FC = () => {
               </div>
 
               <div className="space-y-3 pt-3 border-t border-[var(--border)]">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-bold text-[var(--text)] uppercase tracking-wider">Perfumes to Return</h4>
-                  <div className="w-72 relative">
+                  <div className="w-full sm:w-72 relative">
                     <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
@@ -518,8 +518,8 @@ export const PurchaseReturnsView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                  <table className="dense-table">
+                <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                  <table className="dense-table w-full min-w-[540px]">
                     <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] font-bold uppercase">
                       <tr>
                         <th className="py-2.5 px-3">Perfume</th>
@@ -632,9 +632,9 @@ export const PurchaseReturnsView: React.FC = () => {
 
       {/* --- MODAL: Detail View --- */}
       {showDetailModal && selectedReturn && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <RotateCcw className="w-5 h-5 text-[var(--status-amber)]" />
                 <div>
@@ -647,7 +647,7 @@ export const PurchaseReturnsView: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-4 max-h-[85dvh] overflow-y-auto">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] text-xs">
                 <div>
                   <p className="text-[11px] text-[var(--text-muted)] font-medium">Supplier</p>
@@ -674,8 +674,8 @@ export const PurchaseReturnsView: React.FC = () => {
                 </div>
               )}
 
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                <table className="dense-table">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                <table className="dense-table w-full min-w-[500px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] font-bold uppercase">
                     <tr>
                       <th className="py-2.5 px-3">Product</th>

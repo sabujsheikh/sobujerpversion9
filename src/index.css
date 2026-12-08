@@ -20,6 +20,7 @@
  * the whole app subtree — the reason the old font setting never visibly
  * changed anything. */
 @theme {
+  --breakpoint-xs: 420px;
   --font-sans: var(--app-font-family, 'Inter', system-ui, -apple-system, sans-serif);
   --font-serif: 'Playfair Display', Georgia, Cambria, 'Times New Roman', Times, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -136,6 +137,11 @@
 
 html, body {
   height: 100%;
+  overflow-x: clip;
+}
+
+.safe-area-pb {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
 }
 
 body {
@@ -273,8 +279,13 @@ caption {
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  white-space: nowrap;
   user-select: none;
+}
+
+@layer components {
+  .dense-table th {
+    white-space: nowrap;
+  }
 }
 
 .dense-table td {
@@ -413,7 +424,6 @@ caption {
   border: 1px solid var(--border);
   color: var(--text);
   font-size: 12px;
-  padding: 5px 9px;
   border-radius: 8px;
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
@@ -429,10 +439,21 @@ caption {
   border: 1px solid var(--border);
   color: var(--text);
   font-size: 12px;
-  padding: 5px 8px;
   border-radius: 8px;
   outline: none;
   cursor: pointer;
+}
+
+@layer components {
+  .erp-input {
+    padding: 6px 10px;
+    line-height: 1.4;
+  }
+
+  .erp-select {
+    padding: 6px 9px;
+    line-height: 1.4;
+  }
 }
 
 .erp-btn-primary {
@@ -491,6 +512,38 @@ caption {
 
 .erp-btn-danger:hover {
   background-color: color-mix(in srgb, var(--status-red) 18%, transparent);
+}
+
+/* Mobile-friendly touch sizing & iOS auto-zoom prevention (< 768px) */
+@media (max-width: 767px) {
+  .erp-input,
+  .erp-select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  @layer components {
+    .erp-input,
+    .erp-select {
+      padding: 7px 10px;
+    }
+  }
+
+  .erp-btn-primary,
+  .erp-btn-secondary,
+  .erp-btn-danger {
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .dense-table th {
+    padding: 9px 10px;
+  }
+
+  .dense-table td {
+    padding: 8px 10px;
+  }
 }
 
 /* Custom Minimal Scrollbar */
@@ -664,6 +717,16 @@ caption {
 .mirage-drawerbody { padding: 20px 22px 24px; overflow: auto; }
 .mirage-close { border: 0; background: #f5f5f3; font-size: 18px; color: #666; width: 32px; height: 32px; border-radius: 7px; cursor: pointer; display: grid; place-items: center; }
 .mirage-close:hover { background: #ececea; color: #222; }
+@media (max-width: 640px) {
+  .mirage-drawer { padding: 10px; }
+  .mirage-drawerpanel { width: 100%; max-width: 720px; max-height: calc(100dvh - 20px); }
+  .mirage-drawerhead { height: auto; min-height: 54px; padding: 10px 14px; }
+  .mirage-drawerbody { padding: 14px 14px 20px; }
+  .mirage-close { width: 40px; height: 40px; }
+  .mirage-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .mirage-tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .mirage-tab { white-space: nowrap; flex-shrink: 0; }
+}
 
 /* Alerts, Timeline & Profile */
 .mirage-inlineAlert { padding: 10px 11px; border-radius: 7px; font-size: 10px; line-height: 1.4; margin-bottom: 12px; }
@@ -1651,10 +1714,25 @@ caption {
   .v3-owner-dash .v3-twocol,
   .v3-owner-dash .v3-threecol,
   .v3-owner-dash .v3-fourcol { grid-template-columns: 1fr; }
-  .v3-owner-dash .v3-donutrow { justify-content: flex-start; }
+  .v3-owner-dash .v3-donutrow { justify-content: flex-start; flex-wrap: wrap; }
   .v3-owner-dash .v3-alertgrid { grid-template-columns: 1fr; }
-  .v3-owner-dash .v3-sectionhead { align-items: flex-start; }
-  .v3-owner-dash .v3-sectionhead p { max-width: 90%; }
+  .v3-owner-dash .v3-sectionhead { align-items: flex-start; flex-wrap: wrap; }
+  .v3-owner-dash .v3-sectionhead p { max-width: 100%; }
+}
+
+@media (max-width: 480px) {
+  .v3-owner-dash h1 { font-size: 20px; }
+  .v3-owner-dash .v3-kpi { padding: 11px 12px; min-height: 90px; }
+  .v3-owner-dash .v3-kvalue { font-size: 17px; margin: 5px 0 3px; }
+  .v3-owner-dash .v3-barrow { grid-template-columns: 74px minmax(42px, 1fr) 72px; gap: 6px; }
+  .v3-owner-dash .v3-custom-popover {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    top: 50%;
+    transform: translateY(-50%);
+  }
 }
 
 @media print {

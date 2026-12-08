@@ -451,8 +451,8 @@ export const OrderWorkspaceModal: React.FC<OrderWorkspaceModalProps> = ({
         {/* Items Table */}
         <div>
           <div className="text-xs font-semibold text-[var(--text)] mb-1.5 uppercase">Items Ordered</div>
-          <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs">
-            <table className="dense-table">
+          <div className="border border-[var(--border)] rounded-lg overflow-x-auto text-xs">
+            <table className="dense-table min-w-[460px]">
               <thead>
                 <tr>
                   <th>Perfume Item</th>
@@ -490,8 +490,8 @@ export const OrderWorkspaceModal: React.FC<OrderWorkspaceModalProps> = ({
               <Gift className="w-3.5 h-3.5" />
               <span>Free Testers / Samples Included ({order.testers.length} items)</span>
             </div>
-            <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs bg-[var(--surface)]">
-              <table className="dense-table">
+            <div className="border border-[var(--border)] rounded-lg overflow-x-auto text-xs bg-[var(--surface)]">
+              <table className="dense-table min-w-[400px]">
                 <thead>
                   <tr>
                     <th>Sample Fragrance</th>
@@ -771,8 +771,8 @@ export const OrderWorkspaceModal: React.FC<OrderWorkspaceModalProps> = ({
 
           {/* Transactions Table */}
           {payments.length > 0 && (
-            <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs">
-              <table className="dense-table">
+            <div className="border border-[var(--border)] rounded-lg overflow-x-auto text-xs">
+              <table className="dense-table min-w-[480px]">
                 <thead>
                   <tr>
                     <th>Type / Method</th>

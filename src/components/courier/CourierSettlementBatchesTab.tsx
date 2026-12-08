@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
-import { apiFetch } from '../../lib/fetchAuth';
+import { apiFetch, parseJsonResponse, tryParseJsonResponse } from '../../lib/fetchAuth';
 import { CourierSettlementBatch, SettlementBatchItem, CourierBooking, CourierProviderId } from '../../types';
 import { COURIER_PROVIDER_LABELS } from '../../lib/orderFinancials';
 import { Modal } from '../common/Modal';
@@ -46,14 +46,21 @@ function getCarrierLabel(carrier?: string): string {
 }
 
 export const CourierSettlementBatchesTab: React.FC = () => {
-  const { courierBookings, accounts, refreshAll } = useApp();
+  const { courierBookings, courierApiConfig, accounts, refreshAll } = useApp();
   const { currentUser, can } = useAuth();
+
+  const enabledProviders = courierApiConfig?.enabled_providers || {
+    steadfast: true,
+    pathao: false,
+    carrybee: false,
+  };
 
   const [batches, setBatches] = useState<CourierSettlementBatch[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'posted'>('all');
-  const [carrierFilter, setCarrierFilter] = useState<'all' | CourierProviderId | 'other'>('all');
+  const [carrierFilter, setCarrierFilter] = useState<'all' | CourierProviderId | 'other'>('steadfast');
+  const [tabFeedback, setTabFeedback] = useState<string | null>(null);
 
   // New / Edit Batch Modal
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
@@ -81,8 +88,8 @@ export const CourierSettlementBatchesTab: React.FC = () => {
     try {
       setLoading(true);
       const res = await apiFetch('/api/courier/settlement-batches');
-      if (res.ok) {
-        const data = await res.json();
+      const data = await tryParseJsonResponse<CourierSettlementBatch[]>(res);
+      if (Array.isArray(data)) {
         setBatches(data);
       }
     } catch (err) {
@@ -93,8 +100,9 @@ export const CourierSettlementBatchesTab: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!currentUser) return;
     fetchBatches();
-  }, []);
+  }, [currentUser]);
 
   // Initialize Default Dates
   const initDefaultDates = () => {
@@ -365,10 +373,7 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         body: JSON.stringify(payload),
       });
 
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Failed to save batch');
-      }
+      await parseJsonResponse(res, 'Failed to save batch');
 
       await fetchBatches();
       await refreshAll();
@@ -448,12 +453,10 @@ export const CourierSettlementBatchesTab: React.FC = () => {
           body: JSON.stringify(payload),
         });
 
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error || 'Failed to save batch prior to posting');
-        }
-
-        const savedBatch = await res.json();
+        const savedBatch = await parseJsonResponse<CourierSettlementBatch>(
+          res,
+          'Failed to save batch prior to posting'
+        );
         targetId = savedBatch.id;
       }
 
@@ -472,15 +475,12 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         }),
       });
 
-      if (!postRes.ok) {
-        const err = await postRes.json();
-        throw new Error(err.error || 'Failed to post settlement batch');
-      }
+      await parseJsonResponse(postRes, 'Failed to post settlement batch');
 
       await fetchBatches();
       await refreshAll();
       setIsBatchModalOpen(false);
-      alert('Settlement batch posted successfully! Journal entry created.');
+      setTabFeedback('Settlement batch posted successfully! Double-entry journal created.');
     } catch (err: any) {
       setFormError(err.message || 'Error posting batch');
     } finally {
@@ -531,12 +531,20 @@ export const CourierSettlementBatchesTab: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-[var(--text)] flex items-center gap-2">
             <Layers className="w-5 h-5 text-[var(--accent)]" />
-            Multi-Courier Settlement &amp; Reconciliation Batches
+            Steadfast &amp; Courier Settlement Batches
           </h2>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5 max-w-2xl">
-            Reconcile Steadfast, Pathao, and CarryBee COD disbursements item-by-item with fee breakdowns,
+            Reconcile Steadfast COD disbursements item-by-item with itemized fee breakdowns,
             post settlements to General Ledger, and route confirmed variances to Account 6035.
           </p>
+          {tabFeedback && (
+            <div className="mt-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-between gap-2">
+              <span>{tabFeedback}</span>
+              <button type="button" onClick={() => setTabFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -666,9 +674,14 @@ export const CourierSettlementBatchesTab: React.FC = () => {
             className="px-2.5 py-1.5 text-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
           >
             <option value="all">All Carriers</option>
-            {SETTLEMENT_CARRIER_OPTIONS.map((c) => (
-              <option key={c.id} value={c.id}>{c.label}</option>
-            ))}
+            {SETTLEMENT_CARRIER_OPTIONS.map((c) => {
+              const isFutureDisabled = c.id !== 'steadfast' && c.id !== 'other' && !enabledProviders[c.id as CourierProviderId];
+              return (
+                <option key={c.id} value={c.id}>
+                  {c.label}{isFutureDisabled ? ' (Disabled)' : ''}
+                </option>
+              );
+            })}
           </select>
 
           <div className="relative flex-1 sm:w-64">
@@ -850,9 +863,14 @@ export const CourierSettlementBatchesTab: React.FC = () => {
                   }}
                   className="w-full px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-60"
                 >
-                  {SETTLEMENT_CARRIER_OPTIONS.map((c) => (
-                    <option key={c.id} value={c.id}>{c.label}</option>
-                  ))}
+                  {SETTLEMENT_CARRIER_OPTIONS.map((c) => {
+                    const isFutureDisabled = c.id !== 'steadfast' && c.id !== 'other' && !enabledProviders[c.id as CourierProviderId];
+                    return (
+                      <option key={c.id} value={c.id} disabled={isFutureDisabled}>
+                        {c.label}{isFutureDisabled ? ' (Coming Soon)' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -1347,8 +1365,8 @@ export const CourierSettlementBatchesTab: React.FC = () => {
               <div className="p-2 bg-[var(--surface-sunken)] font-bold text-xs text-[var(--text)]">
                 Itemized Consignment Detail
               </div>
-              <div className="max-h-64 overflow-y-auto">
-                <table className="dense-table w-full text-xs">
+              <div className="max-h-64 overflow-auto">
+                <table className="dense-table w-full min-w-[680px] text-xs">
                   <thead>
                     <tr>
                       <th>Consignment #</th>

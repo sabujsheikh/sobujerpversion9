@@ -166,8 +166,8 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside
-      className={`relative flex flex-col bg-[var(--sidebar-bg)] text-[var(--sidebar-text)] transition-all duration-200 z-20 select-none ${
-        collapsed ? 'w-16' : 'w-64'
+      className={`relative flex-col bg-[var(--sidebar-bg)] text-[var(--sidebar-text)] transition-all duration-200 z-20 select-none ${
+        collapsed ? 'hidden md:flex md:w-16' : 'flex w-full md:w-64'
       } shrink-0 h-full`}
       id="main-sidebar"
     >
@@ -190,7 +190,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="p-1.5 text-[#c7d3e0] hover:text-white rounded-lg hover:bg-[var(--sidebar-hover)] cursor-pointer transition-colors"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 text-[#c7d3e0] hover:text-white rounded-lg hover:bg-[var(--sidebar-hover)] cursor-pointer transition-colors"
             aria-label="Close navigation menu"
           >
             <X className="w-5 h-5" />
@@ -199,7 +199,7 @@ export const Sidebar: React.FC = () => {
       )}
 
       {/* Nav List */}
-      <div className="flex-1 overflow-y-auto py-3 px-2.5 space-y-1 scrollbar-thin">
+      <div className="flex-1 overflow-y-auto py-3 px-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-1 scrollbar-thin">
         {NAV_CONFIG.map(item => {
           if (!hasAnyCap(item.requiredCapabilities)) {
             return null;
@@ -460,7 +460,7 @@ export const Sidebar: React.FC = () => {
                         }}
                         aria-current={childActive ? 'page' : undefined}
                         title={child.label}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        className={`w-full text-left px-2.5 py-2 md:py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           childActive
                             ? 'bg-[var(--sidebar-active)] text-[var(--sidebar-active-text)] font-semibold shadow-[inset_3px_0_0_var(--sidebar-gold,#f0c66c)]'
                             : 'text-[#c7d3e0]/85 hover:text-white hover:bg-[var(--sidebar-hover)]'

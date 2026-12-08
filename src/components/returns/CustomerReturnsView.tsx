@@ -33,7 +33,7 @@ import {
   Order,
 } from '../../types';
 
-export const CustomerReturnsView: React.FC = () => {
+export const CustomerReturnsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const {
     customerReturns,
     returnsSummary,
@@ -306,13 +306,16 @@ export const CustomerReturnsView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 erp-page-workspace" id="returns-management-view">
+    <div className={embedded ? 'space-y-4' : 'space-y-6 erp-page-workspace'} id="returns-management-view">
       {/* Page Header */}
-      <PageHeader
-        eyebrow="Orders / Returns"
-        title="Returns & RTO Tracking"
-        desc="Courier return-to-origin scanning, customer refunds, damaged stock loss, and restocking"
-        actions={
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)] border border-[var(--border)] rounded-xl p-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--text)]">Warehouse Return Intake &amp; RTO Restocking</h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Log physically returned parcels, restock good items, route testers/write-offs, and record return courier fees.
+            </p>
+          </div>
           <button
             onClick={() => setShowIntakeModal(true)}
             className="erp-btn-primary"
@@ -320,8 +323,23 @@ export const CustomerReturnsView: React.FC = () => {
             <Plus className="w-3.5 h-3.5" />
             <span>Process Return / RTO</span>
           </button>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          eyebrow="Orders / Returns"
+          title="Returns & RTO Tracking"
+          desc="Courier return-to-origin scanning, customer refunds, damaged stock loss, and restocking"
+          actions={
+            <button
+              onClick={() => setShowIntakeModal(true)}
+              className="erp-btn-primary"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Process Return / RTO</span>
+            </button>
+          }
+        />
+      )}
 
       {/* KPI Cards: Returns, RTO, and Condition Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -581,9 +599,9 @@ export const CustomerReturnsView: React.FC = () => {
 
       {/* --- MODAL: Process Return / Physical Scan-Back Intake --- */}
       {showIntakeModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <Barcode className="w-5 h-5 text-[var(--accent)]" />
                 <div>
@@ -596,7 +614,7 @@ export const CustomerReturnsView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitReturn} className="p-6 space-y-5 max-h-[85vh] overflow-y-auto text-xs">
+            <form onSubmit={handleSubmitReturn} className="p-4 sm:p-6 space-y-5 max-h-[88dvh] overflow-y-auto text-xs">
               {errorMsg && (
                 <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] rounded-xl text-[var(--status-red)] flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -609,7 +627,7 @@ export const CustomerReturnsView: React.FC = () => {
                 <label className="block font-bold text-[var(--text)]">
                   Scan Printed Return Barcode or Type Invoice # (e.g. INV-2026-1001, STF-882910)
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
                     <Barcode className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
                     <input
@@ -707,8 +725,8 @@ export const CustomerReturnsView: React.FC = () => {
                       Physical Perfume Inspection & Condition Triage (Section 35.2)
                     </h4>
 
-                    <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                      <table className="w-full text-left">
+                    <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                      <table className="w-full min-w-[640px] text-left">
                         <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
                           <tr>
                             <th className="py-2.5 px-3">Perfume Unit</th>
@@ -917,9 +935,9 @@ export const CustomerReturnsView: React.FC = () => {
 
       {/* --- MODAL: Return Slip & Inspection Detail Viewer --- */}
       {showDetailModal && selectedReturn && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150 text-xs">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-[var(--accent)]" />
                 <div>
@@ -932,7 +950,7 @@ export const CustomerReturnsView: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-5 max-h-[85dvh] overflow-y-auto">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)]">
                 <div>
                   <p className="text-[10px] text-[var(--text-muted)]">Customer</p>
@@ -953,8 +971,8 @@ export const CustomerReturnsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                <table className="w-full text-left">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                <table className="w-full min-w-[540px] text-left">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] uppercase tracking-wider font-semibold">
                     <tr>
                       <th className="py-2.5 px-3">Perfume Bottle</th>
@@ -996,12 +1014,12 @@ export const CustomerReturnsView: React.FC = () => {
               </div>
 
               {selectedReturn.refund_amount > 0 && (
-                <div className="p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] flex items-center justify-between">
+                <div className="p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Disbursed Refund</span>
                     <p className="text-base font-black text-[var(--status-red)]">&#2547;{selectedReturn.refund_amount.toLocaleString()}</p>
                   </div>
-                  <div className="text-right">
+                  <div className="sm:text-right">
                     <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Payment Channel</span>
                     <p className="font-bold text-[var(--text)] uppercase">{selectedReturn.refund_method} ({selectedReturn.refund_account_name})</p>
                   </div>

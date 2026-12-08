@@ -820,8 +820,8 @@ export const SalesPaymentsAccountingView: React.FC = () => {
             {/* Line Items */}
             <div className="space-y-2">
               <div className="font-bold text-xs uppercase tracking-wider text-[var(--text-muted)]">Order Line Items</div>
-              <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                <table className="w-full text-left text-xs">
+              <div className="border border-[var(--border)] rounded-lg overflow-x-auto">
+                <table className="w-full min-w-[460px] text-left text-xs">
                   <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] text-[10px] uppercase font-bold border-b border-[var(--border)]">
                     <tr>
                       <th className="p-2.5">Product SKU / Name</th>
@@ -850,8 +850,8 @@ export const SalesPaymentsAccountingView: React.FC = () => {
             {/* Payment History */}
             <div className="space-y-2">
               <div className="font-bold text-xs uppercase tracking-wider text-[var(--text-muted)]">Payment History & Accounts</div>
-              <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                <table className="w-full text-left text-xs">
+              <div className="border border-[var(--border)] rounded-lg overflow-x-auto">
+                <table className="w-full min-w-[500px] text-left text-xs">
                   <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] text-[10px] uppercase font-bold border-b border-[var(--border)]">
                     <tr>
                       <th className="p-2.5">Method</th>
@@ -916,8 +916,8 @@ export const SalesPaymentsAccountingView: React.FC = () => {
 
       {/* Customer Financial History Modal */}
       {selectedCustomer && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-2xl max-h-[85vh] overflow-y-auto shadow-2xl p-6 space-y-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-2xl max-h-[88dvh] overflow-y-auto shadow-2xl p-4 sm:p-6 space-y-5 sm:space-y-6">
             <div className="flex items-center justify-between border-b border-[var(--border)] pb-4">
               <div>
                 <h3 className="text-base font-bold text-[var(--text)]">Customer 360 Financial History</h3>
@@ -931,7 +931,7 @@ export const SalesPaymentsAccountingView: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="bg-[var(--surface-sunken)] p-3 rounded-lg border border-[var(--border)]">
                 <div className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Total Orders</div>
                 <div className="text-lg font-bold font-mono mt-0.5">{selectedCustomer.order_count}</div>
@@ -948,8 +948,8 @@ export const SalesPaymentsAccountingView: React.FC = () => {
 
             <div className="space-y-2">
               <div className="font-bold text-xs uppercase tracking-wider text-[var(--text-muted)]">Order & Payment History</div>
-              <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                <table className="w-full text-left text-xs">
+              <div className="border border-[var(--border)] rounded-lg overflow-x-auto">
+                <table className="w-full min-w-[460px] text-left text-xs">
                   <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] text-[10px] uppercase font-bold border-b border-[var(--border)]">
                     <tr>
                       <th className="p-2.5">Invoice #</th>

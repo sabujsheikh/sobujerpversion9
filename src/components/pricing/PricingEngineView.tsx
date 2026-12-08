@@ -1266,7 +1266,7 @@ export const PricingEngineView: React.FC = () => {
                 </select>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-[var(--text)] mb-1">Min Floor (%)</label>
                   <input
@@ -2234,7 +2234,7 @@ const ProductFormModal: React.FC<{
                       </button>
                     </div>
                     {bundleComponents.map((comp, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-stretch sm:items-center">
                         <select
                           value={comp.component_product_id}
                           onChange={(e) => {
@@ -2249,7 +2249,7 @@ const ProductFormModal: React.FC<{
                               )
                             );
                           }}
-                          className={`${inputCls} col-span-8`}
+                          className={`${inputCls} sm:col-span-8`}
                         >
                           {products
                             .filter((p) => !p.is_bundle && p.id !== initialProduct?.id)
@@ -2259,28 +2259,30 @@ const ProductFormModal: React.FC<{
                               </option>
                             ))}
                         </select>
-                        <input
-                          type="number"
-                          min="1"
-                          value={comp.quantity}
-                          onChange={(e) =>
-                            setBundleComponents((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, quantity: Math.max(1, Number(e.target.value) || 1) } : row
+                        <div className="flex items-center gap-2 sm:contents">
+                          <input
+                            type="number"
+                            min="1"
+                            value={comp.quantity}
+                            onChange={(e) =>
+                              setBundleComponents((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? { ...row, quantity: Math.max(1, Number(e.target.value) || 1) } : row
+                                )
                               )
-                            )
-                          }
-                          className={`${inputCls} col-span-3`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBundleComponents((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="col-span-1 p-1 text-[var(--status-red)] cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                            }
+                            className={`${inputCls} flex-1 sm:col-span-3`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBundleComponents((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="sm:col-span-1 p-2 sm:p-1 text-[var(--status-red)] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

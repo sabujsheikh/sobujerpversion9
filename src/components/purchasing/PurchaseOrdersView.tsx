@@ -474,9 +474,9 @@ export const PurchaseOrdersView: React.FC = () => {
 
       {/* --- MODAL: Create Purchase Order (Multi-line + Landed Cost Allocation) --- */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <Package className="w-5 h-5 text-[var(--accent)]" />
                 <h3 className="text-sm font-bold text-[var(--text)]">Create New Purchase Order</h3>
@@ -486,7 +486,7 @@ export const PurchaseOrdersView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleCreatePOSubmit} className="p-6 space-y-5 max-h-[85vh] overflow-y-auto">
+            <form onSubmit={handleCreatePOSubmit} className="p-4 sm:p-6 space-y-5 max-h-[88dvh] overflow-y-auto">
               {errorMsg && (
                 <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] rounded-xl text-[var(--status-red)] text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -565,9 +565,9 @@ export const PurchaseOrdersView: React.FC = () => {
 
               {/* Perfume Line Item Picker */}
               <div className="space-y-3 pt-3 border-t border-[var(--border)]">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-bold text-[var(--text)] uppercase tracking-wider">Perfume Catalog Line Items</h4>
-                  <div className="w-72 relative">
+                  <div className="w-full sm:w-72 relative">
                     <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
@@ -606,8 +606,8 @@ export const PurchaseOrdersView: React.FC = () => {
                 )}
 
                 {/* Items Table */}
-                <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                  <table className="dense-table">
+                <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                  <table className="dense-table w-full min-w-[660px]">
                     <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] font-bold uppercase">
                       <tr>
                         <th className="py-2.5 px-3">Perfume / SKU</th>
@@ -784,9 +784,9 @@ export const PurchaseOrdersView: React.FC = () => {
 
       {/* --- MODAL: Receive Goods (Shipment Inward) --- */}
       {showReceiveModal && receivingPO && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <Truck className="w-5 h-5 text-[var(--accent)]" />
                 <div>
@@ -803,7 +803,7 @@ export const PurchaseOrdersView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleReceiveSubmit} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+            <form onSubmit={handleReceiveSubmit} className="p-4 sm:p-6 space-y-4 max-h-[85dvh] overflow-y-auto">
               {errorMsg && (
                 <div className="p-3 bg-[color-mix(in_srgb,var(--status-red)_10%,transparent)] border border-[color-mix(in_srgb,var(--status-red)_30%,transparent)] rounded-xl text-[var(--status-red)] text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -815,8 +815,8 @@ export const PurchaseOrdersView: React.FC = () => {
                 Enter the physical quantity of bottles verified and received into inventory:
               </p>
 
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                <table className="dense-table">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                <table className="dense-table w-full min-w-[520px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] font-bold uppercase">
                     <tr>
                       <th className="py-2.5 px-3">Perfume Name</th>
@@ -902,9 +902,9 @@ export const PurchaseOrdersView: React.FC = () => {
 
       {/* --- MODAL: PO Details / Printable View --- */}
       {showDetailModal && selectedPO && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--surface-sunken)]">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-[var(--accent)]" />
                 <div>
@@ -917,7 +917,7 @@ export const PurchaseOrdersView: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-5 max-h-[85dvh] overflow-y-auto">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] text-xs">
                 <div>
                   <p className="text-[11px] text-[var(--text-muted)] font-medium">Supplier</p>
@@ -937,8 +937,8 @@ export const PurchaseOrdersView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                <table className="dense-table">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                <table className="dense-table w-full min-w-[580px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[var(--text-muted)] font-bold uppercase">
                     <tr>
                       <th className="py-2.5 px-3">Product</th>
@@ -967,14 +967,14 @@ export const PurchaseOrdersView: React.FC = () => {
                 </table>
               </div>
 
-              <div className="p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] flex items-center justify-between text-xs">
+              <div className="p-4 bg-[var(--surface-sunken)] rounded-xl border border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
                   <p className="text-[var(--text-muted)]">
                     Air Freight: <strong>&#2547;{(selectedPO.freight_total_bdt || 0).toLocaleString()}</strong> &#8226; Customs Duty: <strong>&#2547;{(selectedPO.customs_duty_total_bdt || 0).toLocaleString()}</strong>
                   </p>
                   {selectedPO.notes && <p className="text-[11px] text-[var(--text-muted)] mt-1 italic">Notes: {selectedPO.notes}</p>}
                 </div>
-                <div className="text-right">
+                <div className="sm:text-right">
                   <p className="text-[11px] text-[var(--text-muted)] uppercase font-bold">Grand Total Landed Cost</p>
                   <p className="text-xl font-black text-[var(--status-green)] mt-0.5">&#2547;{selectedPO.total_amount_bdt.toLocaleString()}</p>
                 </div>

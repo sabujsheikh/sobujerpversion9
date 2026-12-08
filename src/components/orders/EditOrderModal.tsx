@@ -464,7 +464,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => setOrderTiming('today')}
@@ -705,8 +705,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
             </div>
 
             {/* Line Items Table */}
-            <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--surface)]">
-              <table className="w-full text-left">
+            <div className="border border-[var(--border)] rounded-xl overflow-x-auto bg-[var(--surface)]">
+              <table className="w-full min-w-[480px] text-left">
                 <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[10px] text-[var(--text-secondary)] uppercase font-bold">
                   <tr>
                     <th className="p-2.5">Item</th>

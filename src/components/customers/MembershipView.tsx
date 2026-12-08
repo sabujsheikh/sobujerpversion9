@@ -360,10 +360,10 @@ export const MembershipView: React.FC = () => {
       )}
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Enrolled Members</div>
-          <div className="mt-1 text-2xl font-bold text-[var(--text)] tabular-nums">
+          <div className="mt-1 text-lg sm:text-2xl font-bold text-[var(--text)] tabular-nums">
             {summary?.total_members ?? members.length}
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
@@ -371,9 +371,9 @@ export const MembershipView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Tier Breakdown</div>
-          <div className="mt-1 text-xl font-bold text-[var(--text)] tabular-nums">
+          <div className="mt-1 text-base sm:text-xl font-bold text-[var(--text)] tabular-nums">
             {summary?.platinum_count ?? 0} Platinum · {summary?.gold_count ?? 0} Gold
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
@@ -381,9 +381,9 @@ export const MembershipView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Active Points Liability</div>
-          <div className="mt-1 text-2xl font-bold text-[var(--accent)] tabular-nums">
+          <div className="mt-1 text-lg sm:text-2xl font-bold text-[var(--accent)] tabular-nums">
             {(summary?.total_active_points ?? 0).toLocaleString()} pts
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
@@ -391,9 +391,9 @@ export const MembershipView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
+        <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 sm:p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Member Retail Spend</div>
-          <div className="mt-1 text-2xl font-bold text-[var(--text)] tabular-nums">
+          <div className="mt-1 text-lg sm:text-2xl font-bold text-[var(--text)] tabular-nums">
             &#2547;{Math.round(summary?.member_revenue_total ?? 0).toLocaleString()}
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
@@ -403,50 +403,50 @@ export const MembershipView: React.FC = () => {
       </div>
 
       {/* Navigation Tabs + Search */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5">
-        <div className="flex items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 sm:p-2.5">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab('members')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
               activeTab === 'members'
                 ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
             }`}
           >
-            <Award className="w-3.5 h-3.5" />
+            <Award className="w-3.5 h-3.5 shrink-0" />
             Members ({members.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('ledger')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
               activeTab === 'ledger'
                 ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
             }`}
           >
-            <Coins className="w-3.5 h-3.5" />
+            <Coins className="w-3.5 h-3.5 shrink-0" />
             Points Ledger ({transactions.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('rules')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
               activeTab === 'rules'
                 ? 'bg-[var(--surface)] text-[var(--text)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
             }`}
           >
-            <Sliders className="w-3.5 h-3.5" />
+            <Sliders className="w-3.5 h-3.5 shrink-0" />
             Tier Rules &amp; Perks
           </button>
         </div>
 
         {activeTab !== 'rules' && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {activeTab === 'members' && (
-              <div className="flex items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg">
                 {(['all', 'silver', 'gold', 'platinum'] as const).map((tf) => (
                   <button
                     key={tf}
@@ -463,14 +463,14 @@ export const MembershipView: React.FC = () => {
                 ))}
               </div>
             )}
-            <div className="relative">
+            <div className="relative w-full sm:w-56">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search name, phone, MSC-ID..."
-                className="pl-8 pr-3 py-1.5 w-56 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+                className="pl-8 pr-3 py-1.5 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
           </div>
@@ -945,7 +945,7 @@ export const MembershipView: React.FC = () => {
           size="md"
         >
           <form onSubmit={handleEnrollSubmit} className="space-y-4">
-            <div className="flex items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--surface-sunken)] rounded-lg w-full sm:w-fit">
               <button
                 type="button"
                 onClick={() => setEnrollMode('existing')}

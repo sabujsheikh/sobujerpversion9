@@ -10,7 +10,7 @@ import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 
 export const MobileBottomNav: React.FC = () => {
-  const { activePath, setActivePath, toggleSidebar, orders } = useApp();
+  const { activePath, setActivePath, sidebarOpen, setSidebarOpen, toggleSidebar, orders } = useApp();
   const { tier } = useAuth();
 
   // Active counts
@@ -21,18 +21,23 @@ export const MobileBottomNav: React.FC = () => {
 
   const isPackingStaff = tier === 4;
 
+  const navigateMobile = (path: string) => {
+    setSidebarOpen(false);
+    setActivePath(path);
+  };
+
   return (
     <nav
       id="mobile-bottom-nav"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--surface)] border-t border-[var(--border)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] px-2 py-1 flex items-center justify-around select-none safe-area-pb"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--surface)] border-t border-[var(--border)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] px-1.5 pt-1 flex items-center justify-around select-none safe-area-pb"
       aria-label="Mobile Bottom Navigation"
     >
       {/* 1. Today's Queue */}
       <button
         type="button"
-        onClick={() => setActivePath('/orders/today')}
-        className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[56px] ${
-          activePath === '/orders/today'
+        onClick={() => navigateMobile('/orders/today')}
+        className={`flex flex-col items-center justify-center min-h-[46px] py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[58px] ${
+          activePath.startsWith('/orders/today')
             ? 'text-[var(--accent)] font-bold'
             : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
         }`}
@@ -51,8 +56,8 @@ export const MobileBottomNav: React.FC = () => {
       {/* 2. New Order (Messenger AI) */}
       <button
         type="button"
-        onClick={() => setActivePath('/orders/new')}
-        className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[56px] ${
+        onClick={() => navigateMobile('/orders/new')}
+        className={`flex flex-col items-center justify-center min-h-[46px] py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[58px] ${
           activePath === '/orders/new'
             ? 'text-[var(--accent)] font-bold'
             : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
@@ -67,8 +72,8 @@ export const MobileBottomNav: React.FC = () => {
       {/* 3. Walk-in POS */}
       <button
         type="button"
-        onClick={() => setActivePath('/orders/walk-in')}
-        className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[56px] ${
+        onClick={() => navigateMobile('/orders/walk-in')}
+        className={`flex flex-col items-center justify-center min-h-[46px] py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[58px] ${
           activePath === '/orders/walk-in'
             ? 'text-[var(--accent)] font-bold'
             : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
@@ -81,8 +86,8 @@ export const MobileBottomNav: React.FC = () => {
       {/* 4. Packing / Station */}
       <button
         type="button"
-        onClick={() => setActivePath(isPackingStaff ? '/packing' : '/inventory/products')}
-        className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[56px] ${
+        onClick={() => navigateMobile(isPackingStaff ? '/packing' : '/inventory/products')}
+        className={`flex flex-col items-center justify-center min-h-[46px] py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[58px] ${
           activePath === '/packing' || activePath === '/inventory/products'
             ? 'text-[var(--accent)] font-bold'
             : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
@@ -105,7 +110,12 @@ export const MobileBottomNav: React.FC = () => {
       <button
         type="button"
         onClick={toggleSidebar}
-        className="flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer min-w-[56px]"
+        aria-expanded={sidebarOpen}
+        className={`flex flex-col items-center justify-center min-h-[46px] py-1 px-2 rounded-lg transition-colors cursor-pointer min-w-[58px] ${
+          sidebarOpen
+            ? 'text-[var(--accent)] font-bold'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
+        }`}
         aria-label="Open ERP Navigation Menu"
       >
         <Menu className="w-5 h-5" />

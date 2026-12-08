@@ -1826,8 +1826,8 @@ export const OrdersList: React.FC<{
                 </h4>
               </div>
 
-              <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs max-h-56 overflow-y-auto">
-                <table className="dense-table">
+              <div className="border border-[var(--border)] rounded-lg overflow-x-auto overflow-y-auto text-xs max-h-56">
+                <table className="dense-table min-w-[480px]">
                   <thead>
                     <tr>
                       <th>Order / Date</th>
@@ -2072,8 +2072,8 @@ export const OrdersList: React.FC<{
             {/* Items Table */}
             <div>
               <div className="text-xs font-semibold text-[var(--text)] mb-1.5 uppercase">Items Ordered</div>
-              <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs">
-                <table className="dense-table">
+              <div className="border border-[var(--border)] rounded-lg overflow-x-auto text-xs">
+                <table className="dense-table min-w-[460px]">
                   <thead>
                     <tr>
                       <th>Perfume Item</th>
@@ -2159,8 +2159,8 @@ export const OrdersList: React.FC<{
                     </p>
                   )}
                   {payments.length > 0 && (
-                    <div className="border border-[var(--border)] rounded-lg overflow-hidden text-xs">
-                      <table className="dense-table">
+                    <div className="border border-[var(--border)] rounded-lg overflow-x-auto text-xs">
+                      <table className="dense-table min-w-[440px]">
                         <thead>
                           <tr>
                             <th>Method</th>

@@ -528,7 +528,7 @@ export const BatchesView: React.FC = () => {
         >
           <div className="space-y-4">
             {/* Modal Tabs */}
-            <div className="flex items-center gap-2 border-b border-[var(--border)] pb-2">
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] pb-2">
               <button
                 type="button"
                 onClick={() => setBatchTab('active')}
@@ -659,8 +659,8 @@ export const BatchesView: React.FC = () => {
                     No batch history recorded for this product.
                   </div>
                 ) : (
-                  <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-                    <table className="dense-table w-full">
+                  <div className="border border-[var(--border)] rounded-lg overflow-x-auto">
+                    <table className="dense-table w-full min-w-[680px]">
                       <thead>
                         <tr>
                           <th>Batch / Lot</th>
@@ -856,8 +856,8 @@ export const BatchesView: React.FC = () => {
                   No sales or order allocations recorded yet for this lot.
                 </div>
               ) : (
-                <div className="border border-[var(--border)] rounded-lg overflow-hidden max-h-40 overflow-y-auto">
-                  <table className="dense-table w-full">
+                <div className="border border-[var(--border)] rounded-lg overflow-x-auto overflow-y-auto max-h-40">
+                  <table className="dense-table w-full min-w-[480px]">
                     <thead>
                       <tr>
                         <th>Order</th>
@@ -917,8 +917,8 @@ export const BatchesView: React.FC = () => {
                   No stock movements explicitly referencing this lot.
                 </div>
               ) : (
-                <div className="border border-[var(--border)] rounded-lg overflow-hidden max-h-40 overflow-y-auto">
-                  <table className="dense-table w-full">
+                <div className="border border-[var(--border)] rounded-lg overflow-x-auto overflow-y-auto max-h-40">
+                  <table className="dense-table w-full min-w-[480px]">
                     <thead>
                       <tr>
                         <th>Date</th>

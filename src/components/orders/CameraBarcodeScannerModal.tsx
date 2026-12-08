@@ -4,6 +4,7 @@ import {
   BarcodeFormat,
   BinaryBitmap,
   DecodeHintType,
+  GlobalHistogramBinarizer,
   HybridBinarizer,
   MultiFormatReader,
   RGBLuminanceSource,
@@ -16,6 +17,9 @@ export const SUPPORTED_BARCODE_FORMATS = [
   'upc_a',
   'upc_e',
   'code_128',
+  'code_39',
+  'itf',
+  'qr_code',
 ] as const;
 
 /**
@@ -77,10 +81,48 @@ export function createZxingReader(): MultiFormatReader {
     BarcodeFormat.UPC_A,
     BarcodeFormat.UPC_E,
     BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+    BarcodeFormat.ITF,
+    BarcodeFormat.QR_CODE,
   ]);
   hints.set(DecodeHintType.TRY_HARDER, true);
   reader.setHints(hints);
   return reader;
+}
+
+function tryDecodeSourceWithZxing(
+  reader: MultiFormatReader,
+  source: RGBLuminanceSource,
+  useGlobalHistogram = false
+): string | null {
+  try {
+    const binarizer = useGlobalHistogram
+      ? new GlobalHistogramBinarizer(source)
+      : new HybridBinarizer(source);
+    const bitmap = new BinaryBitmap(binarizer);
+    const result = reader.decodeWithState(bitmap);
+    return result?.getText()?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    reader.reset();
+  }
+}
+
+function rotateLuminance90Clockwise(
+  luminances: Uint8ClampedArray,
+  width: number,
+  height: number
+): Uint8ClampedArray {
+  const rotated = new Uint8ClampedArray(width * height);
+  for (let y = 0; y < height; y++) {
+    const srcRowOffset = y * width;
+    const dstCol = height - 1 - y;
+    for (let x = 0; x < width; x++) {
+      rotated[x * height + dstCol] = luminances[srcRowOffset + x];
+    }
+  }
+  return rotated;
 }
 
 export function decodeRgbaFrameWithZxing(
@@ -98,16 +140,23 @@ export function decodeRgbaFrameWithZxing(
     const b = rgba[p + 2];
     luminances[i] = (r + (g << 1) + b) >> 2;
   }
-  try {
-    const source = new RGBLuminanceSource(luminances, width, height);
-    const bitmap = new BinaryBitmap(new HybridBinarizer(source));
-    const result = reader.decodeWithState(bitmap);
-    return result?.getText()?.trim() || null;
-  } catch {
-    return null;
-  } finally {
-    reader.reset();
-  }
+
+  const horizontalSource = new RGBLuminanceSource(luminances, width, height);
+  const horizontalHit = tryDecodeSourceWithZxing(reader, horizontalSource, false);
+  if (horizontalHit) return horizontalHit;
+
+  // RGBLuminanceSource in @zxing/library does not support rotation, so rotate 90deg
+  // to decode vertical barcodes held in portrait orientation on mobile phones.
+  const rotatedLuminances = rotateLuminance90Clockwise(luminances, width, height);
+  const rotatedSource = new RGBLuminanceSource(rotatedLuminances, height, width);
+  const rotatedHit = tryDecodeSourceWithZxing(reader, rotatedSource, false);
+  if (rotatedHit) return rotatedHit;
+
+  // Fallback binarizer for glossy/reflective perfume boxes under bright counter lights.
+  return (
+    tryDecodeSourceWithZxing(reader, horizontalSource, true) ||
+    tryDecodeSourceWithZxing(reader, rotatedSource, true)
+  );
 }
 
 interface NativeBarcodeDetectorLike {
@@ -133,6 +182,15 @@ async function createNativeDetectorIfSupported(): Promise<NativeBarcodeDetectorL
   } catch {
     return null;
   }
+}
+
+function isPermissionCameraError(err: any): boolean {
+  const name = err?.name || '';
+  return (
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    name === 'SecurityError'
+  );
 }
 
 export interface CameraBarcodeScannerModalProps {
@@ -234,6 +292,7 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
     let cancelled = false;
     let loopTimer: ReturnType<typeof setTimeout> | null = null;
     let zxingReader: MultiFormatReader | null = null;
+    let videoMetaHandler: (() => void) | null = null;
 
     setCameraState('starting');
     setCameraError('');
@@ -252,7 +311,8 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
         return;
       }
 
-      let stream: MediaStream;
+      let stream: MediaStream | null = null;
+      let lastErr: any = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
@@ -263,38 +323,45 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
           audio: false,
         });
       } catch (err: any) {
-        // Retry with simpler rear-camera constraint before failing
-        if (err?.name === 'OverconstrainedError') {
+        lastErr = err;
+        if (!isPermissionCameraError(err)) {
           try {
             stream = await navigator.mediaDevices.getUserMedia({
               video: { facingMode: 'environment' },
               audio: false,
             });
           } catch (fallbackErr: any) {
-            err = fallbackErr;
-            stream = null as unknown as MediaStream;
+            lastErr = fallbackErr;
+            if (!isPermissionCameraError(fallbackErr)) {
+              try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                  video: true,
+                  audio: false,
+                });
+              } catch (anyCamErr: any) {
+                lastErr = anyCamErr;
+              }
+            }
           }
-        } else {
-          stream = null as unknown as MediaStream;
         }
+      }
 
-        if (!stream) {
-          if (cancelled) return;
-          const name = err?.name || '';
-          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-            setCameraError(
-              'Camera permission was denied. Allow camera access in your browser settings and tap Retry.'
-            );
-          } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-            setCameraError('No camera was detected on this device.');
-          } else if (name === 'NotReadableError' || name === 'TrackStartError') {
-            setCameraError('Camera is currently in use by another app.');
-          } else {
-            setCameraError(err?.message || 'Unable to start camera.');
-          }
-          setCameraState('error');
-          return;
+      if (!stream) {
+        if (cancelled) return;
+        const name = lastErr?.name || '';
+        if (isPermissionCameraError(lastErr)) {
+          setCameraError(
+            'Camera permission was denied. Allow camera access in your browser settings and tap Retry.'
+          );
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setCameraError('No camera was detected on this device.');
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          setCameraError('Camera is currently in use by another app.');
+        } else {
+          setCameraError(lastErr?.message || 'Unable to start camera.');
         }
+        setCameraState('error');
+        return;
       }
 
       if (cancelled) {
@@ -308,8 +375,18 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
 
       if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
         try {
-          const caps = videoTrack.getCapabilities() as { torch?: boolean };
+          const caps = videoTrack.getCapabilities() as {
+            torch?: boolean;
+            focusMode?: string[];
+          };
           setTorchSupported(Boolean(caps?.torch));
+          if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+            void videoTrack
+              .applyConstraints({
+                advanced: [{ focusMode: 'continuous' }],
+              } as unknown as MediaTrackConstraints)
+              .catch(() => {});
+          }
         } catch {
           setTorchSupported(false);
         }
@@ -317,11 +394,25 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
 
       const videoEl = videoRef.current;
       if (videoEl) {
+        // Ensure inline muted attributes are set before attaching srcObject (required by iOS Safari)
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        videoEl.setAttribute('playsinline', 'true');
+        videoEl.setAttribute('webkit-playsinline', 'true');
+        videoEl.setAttribute('muted', 'true');
         videoEl.srcObject = stream;
+
+        videoMetaHandler = () => {
+          if (!cancelled && videoEl.paused) {
+            void videoEl.play().catch(() => {});
+          }
+        };
+        videoEl.addEventListener('loadedmetadata', videoMetaHandler);
+
         try {
           await videoEl.play();
         } catch {
-          // Autoplay promise may reject if closed mid-start
+          // Autoplay promise may reject before metadata arrives or if closed mid-start
         }
       }
 
@@ -330,7 +421,7 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
         return;
       }
 
-      const nativeDetector = await createNativeDetectorIfSupported();
+      let nativeDetector = await createNativeDetectorIfSupported();
       if (!nativeDetector) {
         zxingReader = createZxingReader();
       }
@@ -342,34 +433,64 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
 
       setCameraState('active');
 
+      let nativeFailureCount = 0;
+      let consecutiveNativeEmpty = 0;
+
+      const decodeWithZxingCanvas = (vid: HTMLVideoElement): string | null => {
+        if (!zxingReader) {
+          zxingReader = createZxingReader();
+        }
+        const canvas = canvasRef.current || document.createElement('canvas');
+        canvasRef.current = canvas;
+        const maxDim = Math.max(vid.videoWidth, vid.videoHeight);
+        const scale = maxDim > 960 ? 960 / maxDim : 1;
+        const targetW = Math.max(1, Math.round(vid.videoWidth * scale));
+        const targetH = Math.max(1, Math.round(vid.videoHeight * scale));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.drawImage(vid, 0, 0, targetW, targetH);
+        const imgData = ctx.getImageData(0, 0, targetW, targetH);
+        return decodeRgbaFrameWithZxing(zxingReader, imgData.data, targetW, targetH);
+      };
+
       const scanFrame = async () => {
         if (cancelled) return;
         const vid = videoRef.current;
         if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
           let detectedCode: string | null = null;
-          try {
-            if (nativeDetector) {
+          let nativeRan = false;
+
+          if (nativeDetector) {
+            nativeRan = true;
+            try {
               const results = await nativeDetector.detect(vid);
               const first = results.find(r => r.rawValue && r.rawValue.trim().length > 0);
               detectedCode = first?.rawValue?.trim() || null;
-            } else if (zxingReader) {
-              const canvas = canvasRef.current || document.createElement('canvas');
-              canvasRef.current = canvas;
-              const targetW = Math.min(720, vid.videoWidth);
-              const targetH = Math.round((vid.videoHeight / vid.videoWidth) * targetW);
-              if (canvas.width !== targetW || canvas.height !== targetH) {
-                canvas.width = targetW;
-                canvas.height = targetH;
+              nativeFailureCount = 0;
+              if (detectedCode) {
+                consecutiveNativeEmpty = 0;
+              } else {
+                consecutiveNativeEmpty += 1;
               }
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              if (ctx) {
-                ctx.drawImage(vid, 0, 0, targetW, targetH);
-                const imgData = ctx.getImageData(0, 0, targetW, targetH);
-                detectedCode = decodeRgbaFrameWithZxing(zxingReader, imgData.data, targetW, targetH);
+            } catch {
+              nativeFailureCount += 1;
+              if (nativeFailureCount >= 2) {
+                nativeDetector = null;
               }
+              detectedCode = decodeWithZxingCanvas(vid);
             }
-          } catch {
-            // Ignore transient frame decode errors and continue scanning
+          }
+
+          if (!detectedCode && (!nativeRan || consecutiveNativeEmpty >= 4)) {
+            try {
+              detectedCode = decodeWithZxingCanvas(vid);
+            } catch {
+              // Ignore transient frame decode errors and continue scanning
+            }
           }
 
           if (!cancelled) {
@@ -414,7 +535,9 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
     void startCamera();
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
+      // Only auto-close an already active camera stream when app backgrounds;
+      // mobile OS permission dialogs during startup can temporarily hide visibility.
+      if (document.visibilityState === 'hidden' && streamRef.current) {
         handleClose();
       }
     };
@@ -423,6 +546,9 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
     return () => {
       cancelled = true;
       if (loopTimer !== null) clearTimeout(loopTimer);
+      if (videoMetaHandler && videoRef.current) {
+        videoRef.current.removeEventListener('loadedmetadata', videoMetaHandler);
+      }
       document.removeEventListener('visibilitychange', handleVisibility);
       zxingReader?.reset();
       stopCameraResources();
@@ -433,12 +559,12 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-0 sm:p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
-      <div className="bg-[var(--surface)] text-[var(--text)] w-full h-full sm:h-auto sm:max-w-lg sm:rounded-xl border border-[var(--border)] shadow-2xl flex flex-col overflow-hidden">
+      <div className="bg-[var(--surface)] text-[var(--text)] w-full h-[100dvh] sm:h-auto sm:max-w-lg sm:rounded-xl border border-[var(--border)] shadow-2xl flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Camera className="w-4 h-4 text-[var(--accent)] shrink-0" />
@@ -509,7 +635,7 @@ export const CameraBarcodeScannerModal: React.FC<CameraBarcodeScannerModalProps>
           )}
         </div>
 
-        <div className="px-4 py-3 border-t border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-3">
+        <div className="px-4 py-3 border-t border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-3 safe-area-pb">
           <div className="min-w-0 flex-1">
             {lastFeedback ? (
               <div

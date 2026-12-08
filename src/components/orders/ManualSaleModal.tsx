@@ -551,8 +551,8 @@ export const ManualSaleModal: React.FC<ManualSaleModalProps> = ({
                 No products added. Select a product above to add to this transaction.
               </div>
             ) : (
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden">
-                <table className="w-full text-left text-[11px]">
+              <div className="border border-[var(--border)] rounded-xl overflow-x-auto">
+                <table className="w-full min-w-[540px] text-left text-[11px]">
                   <thead className="bg-[var(--surface-sunken)] border-b border-[var(--border)] text-[10px] text-[var(--text-secondary)] uppercase font-semibold">
                     <tr>
                       <th className="p-2">Product</th>

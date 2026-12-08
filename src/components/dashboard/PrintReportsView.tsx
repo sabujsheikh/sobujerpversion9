@@ -231,7 +231,7 @@ export const PrintReportsView: React.FC = () => {
         title={REPORT_TITLES[activeReport]}
         desc="Preview verified statement, export to Excel/CSV, or generate printable PDF"
         actions={
-          <div className="flex items-center gap-2 print:hidden">
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
             <button
               type="button"
               onClick={handleRefresh}
@@ -263,13 +263,13 @@ export const PrintReportsView: React.FC = () => {
 
       {/* PRINTABLE DOCUMENT CANVAS (Styled for both Screen & Clean Print/PDF) */}
       <div
-        className="bg-white text-slate-900 border border-slate-200 rounded-2xl p-8 shadow-sm space-y-6 max-w-5xl mx-auto font-sans"
+        className="bg-white text-slate-900 border border-slate-200 rounded-2xl p-4 sm:p-8 shadow-sm space-y-6 max-w-5xl mx-auto font-sans"
         id="printable-report-canvas"
       >
         {/* Company Header */}
-        <div className="flex justify-between items-start border-b-2 border-slate-900 pb-4">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 border-b-2 border-slate-900 pb-4">
           <div>
-            <h1 className="text-xl font-black tracking-tight text-slate-950">
+            <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-950">
               {settings?.business_name || 'MIRAGE PERFUME BANGLADESH'}
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
@@ -280,7 +280,7 @@ export const PrintReportsView: React.FC = () => {
             </span>
           </div>
 
-          <div className="text-right text-xs">
+          <div className="text-left sm:text-right text-xs shrink-0">
             <p className="font-bold text-slate-600">Generated Date:</p>
             <p className="font-num font-bold text-sm text-slate-950">{new Date().toLocaleString()}</p>
             <p className="text-[11px] text-slate-500 mt-1">Status: Verified from Double-Entry Ledger</p>
@@ -320,7 +320,8 @@ export const PrintReportsView: React.FC = () => {
             </div>
 
             {/* Orders Table */}
-            <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Invoice #</th>
@@ -376,6 +377,7 @@ export const PrintReportsView: React.FC = () => {
                 </tr>
               </tfoot>
             </table>
+            </div>
           </div>
         )}
 
@@ -390,7 +392,8 @@ export const PrintReportsView: React.FC = () => {
                 <p className="text-xs text-slate-500">Cross-channel order volume, channel collections, returns, cost & net cash balance</p>
               </div>
 
-              <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full min-w-[820px] text-left text-xs">
                 <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-700">
                   <tr>
                     <th className="py-2.5 px-2.5">Date</th>
@@ -439,6 +442,7 @@ export const PrintReportsView: React.FC = () => {
                   </tr>
                 </tfoot>
               </table>
+              </div>
             </div>
           ) : (
             <div className="py-12 text-center text-xs text-slate-500">
@@ -458,7 +462,8 @@ export const PrintReportsView: React.FC = () => {
                 <p className="text-xs text-slate-500">Official opening balances, cash/bank/MFS collections, disbursements & closing balances</p>
               </div>
 
-              <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full min-w-[660px] text-left text-xs">
                 <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-700">
                   <tr>
                     <th className="py-2.5 px-3">Account Name</th>
@@ -493,6 +498,7 @@ export const PrintReportsView: React.FC = () => {
                   </tr>
                 </tfoot>
               </table>
+              </div>
             </div>
           ) : (
             <div className="py-12 text-center text-xs text-slate-500">
@@ -511,7 +517,7 @@ export const PrintReportsView: React.FC = () => {
               <p className="text-xs text-slate-500">Warehouse stock on hand, weighted average landed costs, and replenishment triggers</p>
             </div>
 
-            <div className={`grid ${canViewCost ? 'grid-cols-3' : 'grid-cols-2'} gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs`}>
+            <div className={`grid ${canViewCost ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'} gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs`}>
               <div>
                 <span className="text-[10px] text-slate-500 uppercase font-bold">Total Stock on Hand</span>
                 <p className="text-base font-black text-slate-950 font-num">{totalStockOnHand} bottles</p>
@@ -528,7 +534,8 @@ export const PrintReportsView: React.FC = () => {
               </div>
             </div>
 
-            <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full min-w-[680px] text-left text-xs">
               <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">SKU & Barcode</th>
@@ -582,6 +589,7 @@ export const PrintReportsView: React.FC = () => {
                 </tr>
               </tfoot>
             </table>
+            </div>
           </div>
         )}
 
@@ -595,7 +603,7 @@ export const PrintReportsView: React.FC = () => {
               <p className="text-xs text-slate-500">Carrier dispatch volume, success rates, delivery charge variances, and RTO return charges</p>
             </div>
 
-            <div className="grid grid-cols-4 gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs">
               <div>
                 <span className="text-[10px] text-slate-500 uppercase font-bold">Total Consignments</span>
                 <p className="text-base font-black text-slate-950">{totalBookings} shipments</p>
@@ -616,7 +624,8 @@ export const PrintReportsView: React.FC = () => {
               </div>
             </div>
 
-            <table className="w-full text-left text-xs border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full min-w-[680px] text-left text-xs">
               <thead className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Consignment #</th>
@@ -650,6 +659,7 @@ export const PrintReportsView: React.FC = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
@@ -664,7 +674,7 @@ export const PrintReportsView: React.FC = () => {
               <p className="text-xs text-slate-500">Consolidated P&L, operational expense distribution, and balance sheet equilibrium</p>
             </div>
 
-            <div className="grid grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
               {/* P&L Column */}
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-2">
                 <h3 className="font-bold uppercase text-[11px] text-slate-900 border-b pb-1">Profit & Loss Summary</h3>
@@ -726,7 +736,7 @@ export const PrintReportsView: React.FC = () => {
         )}
 
         {/* Authorization Footer */}
-        <div className="pt-8 flex justify-between items-end border-t border-slate-200 text-xs text-slate-500">
+        <div className="pt-8 flex flex-wrap justify-between items-end gap-4 border-t border-slate-200 text-xs text-slate-500">
           <div>
             <p className="font-bold text-slate-700">Mirage Perfume ERP v2.0</p>
             <p className="text-[10px]">Confidential Internal Management Document</p>

@@ -727,8 +727,8 @@ export const JournalView: React.FC = () => {
             )}
 
             {/* Double-entry Debit and Credit Breakdown Table */}
-            <div className="border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden">
-              <table className="w-full text-left font-sans text-xs border-collapse">
+            <div className="border border-gray-200 dark:border-gray-800 rounded-lg overflow-x-auto">
+              <table className="w-full min-w-[460px] text-left font-sans text-xs border-collapse">
                 <thead className="bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 font-semibold text-[11px]">
                   <tr>
                     <th className="py-2 px-3">Account</th>
@@ -916,7 +916,7 @@ export const JournalView: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-gray-900 dark:text-gray-100 mb-1">
                     Date
@@ -970,8 +970,8 @@ export const JournalView: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden">
-                  <table className="w-full text-left font-sans text-xs border-collapse">
+                <div className="border border-gray-200 dark:border-gray-800 rounded-lg overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-left font-sans text-xs border-collapse">
                     <thead className="bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 text-[11px] font-semibold">
                       <tr>
                         <th className="py-2 px-2.5">Account</th>

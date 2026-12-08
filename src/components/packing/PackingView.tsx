@@ -57,6 +57,7 @@ export const PackingView: React.FC = () => {
     warehouses,
     packOrder,
     bookCourier,
+    bulkBookCourier,
     courierRetryQueue,
     retryCourierBooking,
     retryAllCourierBookings,
@@ -920,24 +921,28 @@ export const PackingView: React.FC = () => {
     if (unbooked.length === 0) return;
     setIsBatchBooking(true);
     setTrackErrorMsg(null);
-    let successCount = 0;
-    const failures: string[] = [];
-    for (const order of unbooked) {
-      try {
-        await bookCourier(order.id);
-        successCount++;
-      } catch (err: any) {
-        failures.push(`${order.invoice_number}: ${err.message || 'failed'}`);
+    try {
+      const res = await bulkBookCourier(unbooked.map(o => o.id));
+      const bookedCount = res.booked_count || 0;
+      const alreadyCount = res.already_booked_count || 0;
+      const failures = (res.results || [])
+        .filter((r: any) => r.status === 'error')
+        .map((r: any) => `${r.invoice || r.order_id}: ${r.error || 'failed'}`);
+      if (bookedCount > 0 || alreadyCount > 0) {
+        sound.playSuccessBeep();
+        setFlowMsg(
+          `Booked ${bookedCount} Steadfast consignment(s)${alreadyCount > 0 ? ` (${alreadyCount} already booked)` : ''}.`
+        );
       }
-    }
-    setIsBatchBooking(false);
-    if (successCount > 0) {
-      sound.playSuccessBeep();
-      setFlowMsg(`Booked ${successCount} Steadfast consignment(s).`);
-    }
-    if (failures.length > 0) {
+      if (failures.length > 0) {
+        sound.playErrorBuzzer();
+        setTrackErrorMsg(failures.join(' | '));
+      }
+    } catch (err: any) {
       sound.playErrorBuzzer();
-      setTrackErrorMsg(failures.join(' | '));
+      setTrackErrorMsg(err.message || 'Bulk Steadfast booking failed');
+    } finally {
+      setIsBatchBooking(false);
     }
   };
 

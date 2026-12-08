@@ -57,7 +57,9 @@ import {
   MembershipPointTransaction,
   MembershipSettings,
   CourierProviderDescriptor,
+  CourierProviderId,
   CourierPricingAgreement,
+  CourierReturnRequest,
   CustomerRfmBreakdown,
   OrderFinancialAdjustment,
 } from '../types';
@@ -215,6 +217,17 @@ export interface AppContextType {
   packOrder: (orderId: string, options?: { package_weight_grams?: number; box_size?: string; qa_notes?: string }) => Promise<Order>;
   // Packing \u2192 Steadfast booking \u2192 thermal label \u2192 verify \u2192 dispatch workflow
   bookCourier: (orderId: string, trackingCode?: string, actualCharge?: number) => Promise<Order>;
+  bulkBookCourier: (
+    orderIds: string[],
+    note?: string
+  ) => Promise<{
+    total_requested: number;
+    booked_count: number;
+    already_booked_count: number;
+    failed_count: number;
+    results: any[];
+    orders: Order[];
+  }>;
   retryCourierBooking: (orderId: string) => Promise<Order>;
   retryAllCourierBookings: () => Promise<{ succeeded: number; failed: number; errors: string[]; queue: CourierRetryEntry[] }>;
   manualBookCourier: (
@@ -253,17 +266,29 @@ export interface AppContextType {
     customerId: string
   ) => Promise<{ customer: Customer; rfm: CustomerRfmBreakdown; recent_orders: Order[] }>;
   fetchCourierProviders: () => Promise<CourierProviderDescriptor[]>;
+  toggleCourierProvider: (providerId: CourierProviderId, enabled: boolean) => Promise<any>;
   fetchCourierPricingAgreements: (provider?: string) => Promise<CourierPricingAgreement[]>;
   createCourierPricingAgreement: (data: any) => Promise<CourierPricingAgreement>;
   updateCourierPricingAgreement: (id: string, data: any) => Promise<CourierPricingAgreement>;
   cancelOrder: (orderId: string, reason: string, refundAccountId?: string) => Promise<Order>;
   syncCourierStatus: (bookingId: string, newStatus: CourierBookingStatus, actualChargeOverride?: number, notes?: string) => Promise<CourierBooking>;
+  refreshCourierBookingStatus: (bookingId: string, force?: boolean) => Promise<{ booking: CourierBooking; updated: boolean; status_result?: any }>;
   reconcileCourierPayout: (bookingId: string, actualPayout?: number, paymentAccountId?: string, notes?: string) => Promise<CourierBooking>;
   updateCourierActualChargeManual: (bookingId: string, actualCharge: number, notes?: string) => Promise<CourierBooking>;
   resolveCourierChargeConflict: (bookingId: string, resolution: 'accept_api' | 'keep_manual', notes?: string) => Promise<CourierBooking>;
   updateReturnCourierFeeManual: (returnId: string, feeLoss: number, notes?: string) => Promise<CustomerReturn>;
   calculateCourierCharge: (address: string, weightGrams?: number) => Promise<{ zone: string; actualFee: number }>;
   syncAllCourierBookings: () => Promise<any>;
+  fetchCourierHealth: (refreshBalance?: boolean) => Promise<any>;
+  fetchCourierReturnRequests: () => Promise<CourierReturnRequest[]>;
+  createCourierReturnRequest: (data: {
+    consignment_id?: string | number;
+    invoice?: string;
+    tracking_code?: string;
+    reason?: string;
+  }) => Promise<CourierReturnRequest>;
+  syncCourierReturnRequests: () => Promise<{ synced_count: number; items: CourierReturnRequest[] }>;
+  fetchCourierPayments: () => Promise<any>;
   simulateCourierWebhook: (data: any) => Promise<any>;
   updateCourierApiConfig: (data: any) => Promise<any>;
   testCourierApiConnection: () => Promise<any>;
@@ -526,7 +551,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  const isMobileViewport = () =>
+    typeof window !== 'undefined' && window.innerWidth < 768;
+
   const [sidebarOpen, setSidebarOpenState] = useState<boolean>(() => {
+    if (isMobileViewport()) return false;
     try {
       const saved = localStorage.getItem('mirage_sidebar_open');
       return saved !== null ? JSON.parse(saved) : true;
@@ -541,7 +570,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setSidebarOpen = useCallback((action: boolean | ((prev: boolean) => boolean)) => {
     setSidebarOpenState(prev => {
       const next = typeof action === 'function' ? action(prev) : action;
-      if (!isPosWorkspaceRef.current) {
+      if (!isPosWorkspaceRef.current && !isMobileViewport()) {
         try {
           localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
         } catch {}
@@ -553,13 +582,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleSidebar = useCallback(() => {
     setSidebarOpenState(prev => {
       const next = !prev;
-      if (!isPosWorkspaceRef.current) {
+      if (!isPosWorkspaceRef.current && !isMobileViewport()) {
         try {
           localStorage.setItem('mirage_sidebar_open', JSON.stringify(next));
         } catch {}
       }
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const handleViewportChange = (matchesMobile: boolean) => {
+      if (matchesMobile) {
+        setSidebarOpenState(false);
+      } else if (!isPosWorkspaceRef.current) {
+        try {
+          const saved = localStorage.getItem('mirage_sidebar_open');
+          setSidebarOpenState(saved !== null ? JSON.parse(saved) : true);
+        } catch {
+          setSidebarOpenState(true);
+        }
+      }
+    };
+    const onMediaChange = (e: MediaQueryListEvent) => handleViewportChange(e.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onMediaChange);
+      return () => mq.removeEventListener('change', onMediaChange);
+    }
+    mq.addListener?.(onMediaChange);
+    return () => mq.removeListener?.(onMediaChange);
   }, []);
 
   const prevActivePathRef = useRef<string>(activePath);
@@ -576,11 +629,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isPosWorkspaceMode && !wasPosWorkspace) {
       setSidebarOpenState(false);
     } else if (!isPosWorkspaceMode && wasPosWorkspace) {
-      try {
-        const saved = localStorage.getItem('mirage_sidebar_open');
-        setSidebarOpenState(saved !== null ? JSON.parse(saved) : true);
-      } catch {
-        setSidebarOpenState(true);
+      if (isMobileViewport()) {
+        setSidebarOpenState(false);
+      } else {
+        try {
+          const saved = localStorage.getItem('mirage_sidebar_open');
+          setSidebarOpenState(saved !== null ? JSON.parse(saved) : true);
+        } catch {
+          setSidebarOpenState(true);
+        }
       }
     }
   }, [activePath, isPosWorkspaceMode, setSidebarOpen]);
@@ -1561,6 +1618,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return result;
   };
 
+  const bulkBookCourier = async (
+    orderIds: string[],
+    note?: string
+  ): Promise<{
+    total_requested: number;
+    booked_count: number;
+    already_booked_count: number;
+    failed_count: number;
+    results: any[];
+    orders: Order[];
+  }> => {
+    const res = await authFetch('/api/orders/bulk-book-courier', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ order_ids: orderIds, provider: 'steadfast', note }),
+    });
+    const data = await parseJsonResponse<any>(res, 'Bulk Steadfast booking failed');
+    await fetchAllData();
+    return data;
+  };
+
   const retryCourierBooking = async (orderId: string): Promise<Order> => {
     const res = await authFetch(`/api/orders/${orderId}/retry-courier`, {
       method: 'POST',
@@ -2361,11 +2442,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to sync with Steadfast API');
-    }
-    const data = await res.json();
+    const data = await parseJsonResponse<any>(res, 'Failed to sync with Steadfast API');
     await fetchAllData();
     return data;
   };
@@ -2376,11 +2453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to simulate webhook');
-    }
-    const result = await res.json();
+    const result = await parseJsonResponse<any>(res, 'Failed to simulate webhook');
     await fetchAllData();
     return result;
   };
@@ -2396,21 +2469,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.error || 'Failed to update courier API config');
-    }
-    const config = await res.json();
+    const config = await parseJsonResponse<any>(res, 'Failed to update courier API config');
     await fetchAllData();
     return config;
   };
 
   const testCourierApiConnection = async (): Promise<any> => {
     const res = await authFetch('/api/courier/config/test', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || 'Courier API connection test failed');
+    const data = await parseJsonResponse<any>(res, 'Courier API connection test failed');
+    await fetchAllData();
+    return data;
+  };
+
+  const fetchCourierHealth = async (refreshBalance = false): Promise<any> => {
+    const res = await authFetch(`/api/courier/health${refreshBalance ? '?refresh_balance=1' : ''}`);
+    const data = await parseJsonResponse<any>(res, 'Failed to fetch courier health');
+    if (refreshBalance) {
+      await fetchAllData();
     }
+    return data;
+  };
+
+  const refreshCourierBookingStatus = async (
+    bookingId: string,
+    force = true
+  ): Promise<{ booking: CourierBooking; updated: boolean; status_result?: any }> => {
+    const res = await authFetch(`/api/courier/bookings/${encodeURIComponent(bookingId)}/refresh-status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force }),
+    });
+    const data = await parseJsonResponse<any>(res, 'Failed to refresh shipment tracking status');
+    await fetchAllData();
+    return data;
+  };
+
+  const fetchCourierReturnRequests = async (): Promise<CourierReturnRequest[]> => {
+    const res = await authFetch('/api/courier/return-requests');
+    return parseJsonResponse<CourierReturnRequest[]>(res, 'Failed to load courier return requests');
+  };
+
+  const createCourierReturnRequest = async (data: {
+    consignment_id?: string | number;
+    invoice?: string;
+    tracking_code?: string;
+    reason?: string;
+  }): Promise<CourierReturnRequest> => {
+    const res = await authFetch('/api/courier/return-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const created = await parseJsonResponse<CourierReturnRequest>(res, 'Failed to create Steadfast return request');
+    await fetchAllData();
+    return created;
+  };
+
+  const syncCourierReturnRequests = async (): Promise<{ synced_count: number; items: CourierReturnRequest[] }> => {
+    const res = await authFetch('/api/courier/return-requests/sync', { method: 'POST' });
+    return parseJsonResponse<{ synced_count: number; items: CourierReturnRequest[] }>(
+      res,
+      'Failed to sync return requests from Steadfast'
+    );
+  };
+
+  const fetchCourierPayments = async (): Promise<any> => {
+    const res = await authFetch('/api/courier/payments');
+    return parseJsonResponse<any>(res, 'Failed to fetch Steadfast payouts/payments');
+  };
+
+  const toggleCourierProvider = async (providerId: CourierProviderId, enabled: boolean): Promise<any> => {
+    const res = await authFetch(`/api/courier/providers/${encodeURIComponent(providerId)}/toggle`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    const data = await parseJsonResponse<any>(res, 'Failed to update courier provider status');
+    await fetchAllData();
     return data;
   };
 
@@ -3336,6 +3471,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateMembershipSettings,
         packOrder,
         bookCourier,
+        bulkBookCourier,
         courierRetryQueue,
         retryCourierBooking,
         retryAllCourierBookings,
@@ -3347,16 +3483,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createOrderFinancialAdjustment,
         fetchCustomerRfm,
         fetchCourierProviders,
+        toggleCourierProvider,
         fetchCourierPricingAgreements,
         createCourierPricingAgreement,
         updateCourierPricingAgreement,
         syncCourierStatus,
+        refreshCourierBookingStatus,
         reconcileCourierPayout,
         updateCourierActualChargeManual,
         resolveCourierChargeConflict,
         updateReturnCourierFeeManual,
         calculateCourierCharge,
         syncAllCourierBookings,
+        fetchCourierHealth,
+        fetchCourierReturnRequests,
+        createCourierReturnRequest,
+        syncCourierReturnRequests,
+        fetchCourierPayments,
         simulateCourierWebhook,
         updateCourierApiConfig,
         testCourierApiConnection,

@@ -33,7 +33,6 @@ import { StockTransferView } from './components/inventory/StockTransferView';
 import { StockCheckView } from './components/inventory/StockCheckView';
 import { FragranceNotesView } from './components/inventory/FragranceNotesView';
 import { StockReportView } from './components/inventory/StockReportView';
-import { ProductStockHistoryView } from './components/inventory/ProductStockHistoryView';
 import { SuppliersView } from './components/purchasing/SuppliersView';
 import { PurchaseOrdersView } from './components/purchasing/PurchaseOrdersView';
 import { PurchaseReturnsView } from './components/purchasing/PurchaseReturnsView';
@@ -153,7 +152,6 @@ const MainLayout: React.FC = () => {
       case '/orders/cancelled':
         return <CancelledOrdersView />;
       case '/orders/returns':
-      case '/courier/rto':
       case '/returns':
         return <CustomerReturnsView />;
       case '/packing':
@@ -162,9 +160,14 @@ const MainLayout: React.FC = () => {
       case '/operations/packaging':
         return <PackagingMaterialsView />;
       case '/courier':
+      case '/courier/overview':
       case '/courier/bookings':
       case '/courier/tracking':
+      case '/courier/settlements':
+      case '/courier/charge-reconciliation':
       case '/courier/reconciliation':
+      case '/courier/rto':
+      case '/courier/settings':
         return <CourierBookingsView />;
       case '/inventory':
       case '/inventory/products':
@@ -174,9 +177,6 @@ const MainLayout: React.FC = () => {
       case '/inventory/stock-report':
       case '/reports/stock':
         return <StockReportView />;
-      case '/inventory/stock-history':
-      case '/reports/stock-history':
-        return <ProductStockHistoryView />;
       case '/inventory/locations':
         return <LocationsView />;
       case '/inventory/batches':
@@ -350,7 +350,7 @@ const MainLayout: React.FC = () => {
   }
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)] font-sans antialiased transition-colors">
+    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] font-sans antialiased transition-colors">
       {/* Unified TopBar - ONE continuous header across the entire top of the application */}
       <TopBar />
 
@@ -370,7 +370,7 @@ const MainLayout: React.FC = () => {
           />
         )}
 
-        {/* Collapsible Sidebar: overlay-only in Cash Counter POS Workspace Mode; rail/expanded on normal ERP */}
+        {/* Collapsible Sidebar: overlay-only in Cash Counter POS Workspace Mode; slide-over drawer on mobile, rail/expanded on md+ */}
         <div
           data-testid="sidebar-container"
           data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
@@ -381,8 +381,8 @@ const MainLayout: React.FC = () => {
                 ? 'w-72 max-w-[85vw] sm:w-64 translate-x-0 fixed top-14 bottom-0 left-0 z-50 shadow-2xl'
                 : 'w-0 -translate-x-full fixed top-14 bottom-0 left-0 z-50 overflow-hidden pointer-events-none invisible'
               : sidebarOpen
-              ? 'h-full z-50 md:z-30 w-72 max-w-[85vw] translate-x-0 fixed top-0 bottom-0 left-0 shadow-2xl md:shadow-none md:static md:top-14 md:w-64'
-              : 'h-full z-50 md:z-30 w-0 -translate-x-full fixed top-0 bottom-0 left-0 md:translate-x-0 md:w-16 md:static md:top-14'
+              ? 'h-full z-50 md:z-30 w-72 max-w-[85vw] translate-x-0 fixed inset-y-0 left-0 shadow-2xl md:shadow-none md:static md:top-14 md:w-64'
+              : 'max-md:hidden h-full z-50 md:z-30 w-0 -translate-x-full fixed inset-y-0 left-0 overflow-hidden pointer-events-none invisible md:visible md:pointer-events-auto md:overflow-visible md:translate-x-0 md:w-16 md:static md:top-14'
           }`}
         >
           <Sidebar />
@@ -393,7 +393,9 @@ const MainLayout: React.FC = () => {
           data-testid="main-workspace-canvas"
           data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
           className={`flex-1 overflow-y-auto ${
-            isPosWorkspaceMode ? 'p-2 sm:p-4 pb-20 md:pb-4' : 'p-3 sm:p-6 pb-20 md:pb-6'
+            isPosWorkspaceMode
+              ? 'p-2 sm:p-4 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-4'
+              : 'p-3 sm:p-6 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6'
           } scrollbar-thin min-w-0 bg-[var(--bg)]`}
         >
           <ErrorBoundary key={activePath} onReset={() => setActivePath('/dashboard')}>

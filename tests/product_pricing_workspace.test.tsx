@@ -426,7 +426,12 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     // Sensitive data and toggles removed from shared Products page
     expect(container.textContent).not.toContain('Show Wholesale Prices');
     expect(container.textContent).not.toContain('Wholesale Price');
-    const headers = Array.from(container.querySelectorAll('th')).map((th) => th.textContent?.trim());
+    expect(container.textContent).not.toContain('Click row for details');
+    expect(container.textContent).not.toContain('Price Updated pinned & highlighted');
+    const searchInput = container.querySelector('input[placeholder*="Name, brand, SKU"]') as HTMLInputElement | null;
+    expect(searchInput?.className).toContain('pl-9');
+    const thEls = Array.from(container.querySelectorAll('th'));
+    const headers = thEls.map((th) => th.textContent?.trim());
     expect(headers).not.toContain('Cost');
     expect(headers).not.toContain('Wholesale');
     expect(headers).not.toContain('Margin');
@@ -434,6 +439,11 @@ describe('Product & Pricing Workspace UI & Navigation', () => {
     expect(headers).toContain('Main Store Available');
     expect(headers).toContain('Total Available');
     expect(headers).toContain('Retail Price');
+    for (const label of ['Shop Floor Available', 'Main Store Available', 'Total Available']) {
+      const th = thEls.find((el) => el.textContent?.trim() === label);
+      expect(th?.className).toContain('whitespace-normal');
+      expect(th?.querySelector('br')).not.toBeNull();
+    }
 
     // Recently repriced product (AMF002) is pinned first & shows Price Updated badge
     const rows = Array.from(container.querySelectorAll('tbody tr'));

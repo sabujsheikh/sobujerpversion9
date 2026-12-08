@@ -280,7 +280,7 @@ export const ReconciliationView: React.FC = () => {
       {/* Tab 1: Courier Reconciliation */}
       {activeTab === 'courier' && (
         <div className="pt-2">
-          <CourierBookingsView />
+          <CourierBookingsView embeddedMode initialSection="settlements" />
         </div>
       )}
 

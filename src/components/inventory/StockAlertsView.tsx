@@ -567,13 +567,13 @@ export const StockAlertsView: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3">
+            <div className="flex-1 overflow-auto p-3">
               {(movementsByProduct.get(inspectHistoryProduct.id) || []).length === 0 ? (
                 <div className="p-6 text-center text-xs text-[var(--text-muted)]">
                   No ledger movements found for this product.
                 </div>
               ) : (
-                <table className="w-full text-left text-xs">
+                <table className="w-full min-w-[480px] text-left text-xs">
                   <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] font-bold border-b border-[var(--border)]">
                     <tr>
                       <th className="py-1.5 px-2.5">Date</th>
@@ -617,7 +617,7 @@ export const StockAlertsView: React.FC = () => {
 
       {/* Drawer: Batch & Lot Inward */}
       {inspectBatchProduct && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-100">
             <div className="p-3 border-b border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between text-xs font-bold">
               <div className="flex items-center gap-2">
@@ -679,8 +679,8 @@ export const StockAlertsView: React.FC = () => {
 
       {/* Drawer: Impacted Orders */}
       {inspectOrdersProduct && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl w-full max-w-2xl max-h-[85dvh] flex flex-col shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-100">
             <div className="p-3 border-b border-[var(--border)] bg-[var(--surface-sunken)] flex items-center justify-between text-xs font-bold">
               <div className="flex items-center gap-2 text-blue-700 dark:text-blue-300">
                 <ShoppingBag className="w-4 h-4" />
@@ -693,8 +693,8 @@ export const StockAlertsView: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3">
-              <table className="w-full text-left text-xs font-mono">
+            <div className="flex-1 overflow-auto p-3">
+              <table className="w-full min-w-[460px] text-left text-xs font-mono">
                 <thead className="bg-[var(--surface-sunken)] text-[var(--text-muted)] border-b border-[var(--border)] font-bold">
                   <tr>
                     <th className="py-1.5 px-2.5">Invoice #</th>

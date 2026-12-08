@@ -534,8 +534,8 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
 
       {/* Add Branch Modal */}
       {showBranchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4">
+          <div className="bg-[var(--card)] rounded-lg shadow-xl w-full max-w-md border border-[var(--border)] max-h-[92dvh] overflow-y-auto">
             <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
               <h3 className="font-semibold text-sm text-[var(--text)]">Add Branch</h3>
               <button type="button" onClick={() => setShowBranchModal(false)} className="p-1 text-[var(--text-muted)]">
@@ -543,8 +543,8 @@ export const OrganizationTab: React.FC<OrganizationTabProps> = ({
               </button>
             </div>
             <form onSubmit={handleSaveBranch} className="p-5 space-y-3.5 text-xs">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
                   <label className="block text-[var(--text-secondary)] font-medium mb-1">Branch Name *</label>
                   <input
                     type="text"

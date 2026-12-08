@@ -95,6 +95,14 @@ describe('Sidebar single-active-accordion behavior', () => {
     expect(findParentNavGroupId('/inventory/stock-report')).toBe('inventory');
     expect(findParentNavGroupId('/accounting/daily-cash')).toBe('accounting');
     expect(findParentNavGroupId('/orders/daily-closing')).toBe('accounting');
+    expect(findParentNavGroupId('/courier/overview')).toBe('courier');
+    expect(findParentNavGroupId('/courier/bookings')).toBe('courier');
+    expect(findParentNavGroupId('/courier/settlements')).toBe('courier');
+    expect(findParentNavGroupId('/courier/charge-reconciliation')).toBe('courier');
+    expect(findParentNavGroupId('/courier/rto')).toBe('courier');
+    expect(findParentNavGroupId('/courier/settings')).toBe('courier');
+    expect(findParentNavGroupId('/courier/tracking')).toBe('courier');
+    expect(findParentNavGroupId('/courier/reconciliation')).toBe('courier');
   });
 
   it('keeps at most one expandable group open and collapses on standalone navigation', () => {

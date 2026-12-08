@@ -542,7 +542,7 @@ export const WalkInPOS: React.FC = () => {
       setTimeout(() => {
         const rowEl = cartItemRowRefs.current.get(prod.id);
         if (rowEl) {
-          rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          rowEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
         }
       }, 50);
       window.setTimeout(() => setLastAddedProductId(null), 3000);
@@ -1748,7 +1748,7 @@ export const WalkInPOS: React.FC = () => {
           <span className="block text-[12px] font-medium text-[var(--text-secondary)] mb-1">
             Payment method
           </span>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 xs:grid-cols-3 gap-2">
             {PAYMENT_OPTIONS.map(opt => {
               const active = paymentMethod === opt.value;
               return (
@@ -2032,7 +2032,7 @@ export const WalkInPOS: React.FC = () => {
       data-pos-workspace-mode={isPosWorkspaceMode ? 'true' : 'false'}
       className={`${
         isPosWorkspaceMode ? 'w-full max-w-none' : 'max-w-[1280px] mx-auto'
-      } px-3 pt-3 pb-[160px] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]`}
+      } px-3 pt-3 pb-[calc(10.5rem+env(safe-area-inset-bottom))] min-[901px]:p-4 text-[14px] leading-[1.45] text-[var(--text)]`}
       style={{ fontFamily: 'var(--font-sans)' }}
     >
       {/* Top Bar (.bar) */}
@@ -2282,6 +2282,9 @@ export const WalkInPOS: React.FC = () => {
                         </div>
 
                         <div className="[grid-area:p] @[580px]:[grid-area:auto] min-w-0">
+                          <span className="@[580px]:hidden block text-[10px] font-medium text-[var(--text-secondary)] mb-0.5">
+                            Price (৳)
+                          </span>
                           {wholesaleMode && (
                             <div className="flex mb-1">
                               <button
@@ -2322,6 +2325,9 @@ export const WalkInPOS: React.FC = () => {
                         </div>
 
                         <div className="[grid-area:d] @[580px]:[grid-area:auto] min-w-0">
+                          <span className="@[580px]:hidden block text-[10px] font-medium text-[var(--text-secondary)] mb-0.5">
+                            Discount (৳)
+                          </span>
                           <input
                             type="text"
                             inputMode="numeric"
@@ -2335,7 +2341,10 @@ export const WalkInPOS: React.FC = () => {
                           />
                         </div>
 
-                        <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
+                        <div className="[grid-area:t] @[580px]:[grid-area:auto] min-w-0 self-end @[580px]:self-center text-right font-semibold tabular-nums text-[var(--text)] whitespace-nowrap pb-1 @[580px]:pb-0">
+                          <span className="@[580px]:hidden block text-[10px] font-normal text-[var(--text-secondary)]">
+                            Line total
+                          </span>
                           {formatCurrency(lineTotal)}
                         </div>
 
@@ -2405,13 +2414,13 @@ export const WalkInPOS: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="[grid-area:p] @[580px]:[grid-area:auto] text-[13px] text-[var(--green)] font-medium">
+                      <div className="[grid-area:p] @[580px]:[grid-area:auto] text-[13px] text-[var(--green)] font-medium text-right @[580px]:text-left">
                         Free (৳0)
                       </div>
-                      <div className="[grid-area:d] @[580px]:[grid-area:auto] text-[var(--text-muted)] text-right">
+                      <div className="hidden @[580px]:block [grid-area:d] @[580px]:[grid-area:auto] text-[var(--text-muted)] text-right">
                         —
                       </div>
-                      <div className="[grid-area:t] @[580px]:[grid-area:auto] self-center text-right font-semibold tabular-nums text-[var(--green)] whitespace-nowrap">
+                      <div className="hidden @[580px]:block [grid-area:t] @[580px]:[grid-area:auto] self-center text-right font-semibold tabular-nums text-[var(--green)] whitespace-nowrap">
                         Free (৳0)
                       </div>
                       <button
@@ -2516,7 +2525,7 @@ export const WalkInPOS: React.FC = () => {
                       </ul>
                     </div>
 
-                    <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-3 tabular-nums">
+                    <div className="text-[12px] text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
                       <span>Total: <strong className="text-[var(--text)]">{formatCurrency(draftTotal)}</strong></span>
                       <span>Updated: {formatShortDate(d.updated_at || d.created_at)}</span>
                       <span style={{ color: left < 10 ? 'var(--status-red)' : 'inherit' }} className="font-medium">
@@ -2532,7 +2541,7 @@ export const WalkInPOS: React.FC = () => {
                           type="button"
                           disabled={isSubmitting}
                           onClick={() => handleReopenDraft(d)}
-                          className="h-[38px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
+                          className="min-h-[40px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
                         >
                           Resume / Edit
                         </button>
@@ -2548,7 +2557,7 @@ export const WalkInPOS: React.FC = () => {
                               showToast(err.message || 'Failed to send');
                             }
                           }}
-                          className="h-[38px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
+                          className="min-h-[40px] px-3.5 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] shadow-sm"
                         >
                           Send to counter
                         </button>
@@ -2558,7 +2567,7 @@ export const WalkInPOS: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleOpenCounter(d)}
-                        className="h-[38px] px-4 border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] rounded-lg text-[13px] font-semibold cursor-pointer shadow-sm"
+                        className="min-h-[40px] px-4 border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] rounded-lg text-[13px] font-semibold cursor-pointer shadow-sm"
                       >
                         Open at counter
                       </button>
@@ -2576,7 +2585,7 @@ export const WalkInPOS: React.FC = () => {
                             showToast(err.message || 'Failed to extend hold');
                           }
                         }}
-                        className="h-[38px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] tabular-nums"
+                        className="min-h-[40px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] tabular-nums"
                       >
                         +{holdMinutes} min
                       </button>
@@ -2593,7 +2602,7 @@ export const WalkInPOS: React.FC = () => {
                           showToast(err.message || 'Failed to cancel draft');
                         }
                       }}
-                      className="h-[38px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] text-[var(--status-red)]"
+                      className="min-h-[40px] px-3 border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] rounded-lg text-[13px] font-medium cursor-pointer hover:bg-[var(--surface-hover)] text-[var(--status-red)]"
                     >
                       Remove
                     </button>
@@ -2637,9 +2646,9 @@ export const WalkInPOS: React.FC = () => {
               return (
                 <div
                   key={line.product_id}
-                  className="flex justify-between items-center gap-2 py-3 border-b border-[var(--border)]"
+                  className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 py-3 border-b border-[var(--border)]"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div>
                       <b className="font-semibold text-[var(--text)]">{line.product_name}</b> ×{' '}
                       <span className="tabular-nums">{line.quantity}</span>
@@ -2651,7 +2660,7 @@ export const WalkInPOS: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex gap-1.5 items-center flex-wrap justify-end">
+                  <div className="flex gap-1.5 items-center flex-wrap justify-start sm:justify-end">
                     {line.removed ? (
                       <span className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block bg-[var(--surface-sunken)] text-[var(--text-secondary)]">
                         Removed: {line.removal_reason || 'Customer declined'}
@@ -2728,13 +2737,13 @@ export const WalkInPOS: React.FC = () => {
             {counterDraft.mismatches.map(mm => (
               <div
                 key={mm.id}
-                className="flex justify-between items-center gap-2 py-3 border-b border-[var(--border)]"
+                className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 py-3 border-b border-[var(--border)]"
               >
-                <div>
+                <div className="min-w-0">
                   <b className="font-semibold text-[var(--text)]">{mm.product_name}</b>
                   <div className="text-[12px] text-[var(--text-secondary)]">{mm.kind}</div>
                 </div>
-                <div className="flex gap-1.5 items-center flex-wrap justify-end">
+                <div className="flex gap-1.5 items-center flex-wrap justify-start sm:justify-end">
                   <span
                     className="text-[12px] px-2.5 py-[3px] rounded-lg inline-block"
                     style={{
@@ -2922,9 +2931,9 @@ export const WalkInPOS: React.FC = () => {
               </div>
             )}
 
-            <div className="px-4 py-2.5 bg-gray-900 text-white flex items-center justify-between gap-2 shrink-0 no-print">
+            <div className="px-3 sm:px-4 py-2.5 bg-gray-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
               <div className="text-xs font-bold text-gray-200">Invoice Preview</div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={isCapturingInvoice}
@@ -3033,7 +3042,7 @@ export const WalkInPOS: React.FC = () => {
                     Mirage Perfumes
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-4 text-[12px] pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-[12px] pt-1">
                   <div>
                     <div className="font-bold text-gray-600">From</div>
                     <div className="font-bold text-black">{settings?.business_name || 'Mirage Perfumes'}</div>
@@ -3056,7 +3065,8 @@ export const WalkInPOS: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <table className="w-full text-left text-[12px] border-collapse">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[440px] text-left text-[12px] border-collapse">
                   <thead>
                     <tr className="bg-black text-white font-bold">
                       <th className="py-2 px-2.5 text-left">Item</th>
@@ -3099,8 +3109,9 @@ export const WalkInPOS: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
+                </div>
                 <div className="flex justify-end">
-                  <div className="w-56 space-y-1 text-[12px] tabular-nums">
+                  <div className="w-full sm:w-56 space-y-1 text-[12px] tabular-nums">
                     <div className="flex justify-between">
                       <span>Subtotal</span>
                       <span>{activeTotals.gross.toLocaleString()} BDT</span>
