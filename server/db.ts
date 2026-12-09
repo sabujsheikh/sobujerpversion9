@@ -182,6 +182,13 @@ export const DEFAULT_MEMBERSHIP_SETTINGS: MembershipSettings = {
 };
 
 import * as packagingEngine from './packagingEngine';
+import {
+  migrateMarketIntelligenceData,
+  upsertMarketCompetitorPrice,
+  createMarketCompetitor,
+  updateMarketCompetitor,
+  deleteMarketCompetitor,
+} from './marketIntelligenceService';
 
 // ============================================================================
 // Secret-at-rest encryption & startup credential policy
@@ -516,6 +523,11 @@ export class MirageDB {
     } catch (err) {
       console.error('Failed to run verifyLedger on startup:', err);
     }
+    try {
+      migrateMarketIntelligenceData(this, { createBackup: Boolean(this.persistenceFilePath) });
+    } catch (err) {
+      console.error('Failed to migrate Market Intelligence state on startup:', err);
+    }
     if (this.persistenceFilePath && !fs.existsSync(this.persistenceFilePath)) {
       this.persistToDisk();
     }
@@ -583,6 +595,7 @@ export class MirageDB {
         payrollRecords: Array.from(this.payrollRecords.entries()),
         approvalRequests: Array.from(this.approvalRequests.entries()),
         competitorPrices: Array.from(this.competitorPrices.entries()),
+        competitors: Array.from(this.competitors.entries()),
         pricingRules: Array.from(this.pricingRules.entries()),
         pricingCampaigns: Array.from(this.pricingCampaigns.entries()),
         packagingMaterials: Array.from(this.packagingMaterials.entries()),
@@ -620,6 +633,7 @@ export class MirageDB {
         batches: this.batches,
         damagedStock: this.damagedStock,
         membershipTransactions: this.membershipTransactions,
+        trackedProductIds: Array.from(this.trackedProductIds.values()),
       },
       objects: {
         courierApiConfig: this.courierApiConfig,
@@ -696,6 +710,9 @@ export class MirageDB {
     restoreMap(this.payrollRecords, m.payrollRecords);
     restoreMap(this.approvalRequests, m.approvalRequests);
     restoreMap(this.competitorPrices, m.competitorPrices);
+    if (Array.isArray(m.competitors)) {
+      restoreMap(this.competitors, m.competitors);
+    }
     restoreMap(this.pricingRules, m.pricingRules);
     restoreMap(this.pricingCampaigns, m.pricingCampaigns);
     restoreMap(this.packagingMaterials, m.packagingMaterials);
@@ -772,6 +789,9 @@ export class MirageDB {
     if (Array.isArray(a.batches)) this.batches = a.batches;
     if (Array.isArray(a.damagedStock)) this.damagedStock = a.damagedStock;
     if (Array.isArray(a.membershipTransactions)) this.membershipTransactions = a.membershipTransactions;
+    if (Array.isArray(a.trackedProductIds)) {
+      this.trackedProductIds = new Set(a.trackedProductIds.filter((x: any) => typeof x === 'string'));
+    }
 
     const o = parsed.objects || {};
     if (o.courierApiConfig && typeof o.courierApiConfig === 'object') {
@@ -12351,88 +12371,45 @@ export class MirageDB {
   // --- Phase 9: Dynamic Pricing & Competitor Tracking (Section 22, 40.9) ---
 
   public recordCompetitorPrice(params: {
+    id?: string;
     product_id?: string | null;
+    tracked_product_id?: string | null;
+    competitor_id?: string;
     competitor_product_name?: string;
-    competitor_name: string;
-    competitor_price: number;
+    competitor_name?: string;
+    competitor_price?: number;
+    price?: number;
+    observation_date?: string;
     competitor_url?: string;
+    source_link?: string;
+    availability?: 'available' | 'out_of_stock';
     in_stock?: boolean;
+    match_status?: 'matched' | 'unmatched';
     notes?: string;
     actor_id: string;
     actor_name: string;
   }): CompetitorPriceRecord {
-    const rawProductId = typeof params.product_id === 'string' ? params.product_id.trim() : '';
-    const isExplicitUnmatched = !rawProductId || rawProductId.toLowerCase() === 'unmatched';
-    const prod = !isExplicitUnmatched ? this.products.get(rawProductId) : undefined;
-    if (!isExplicitUnmatched && !prod) {
-      throw new Error(`Product not found: ${rawProductId}`);
-    }
-
-    const compProductName = params.competitor_product_name?.trim() || prod?.display_name || 'Unmatched Product';
-    const id = `cp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const record: CompetitorPriceRecord = {
-      id,
-      product_id: prod ? prod.id : null,
-      product_name: prod ? prod.display_name : compProductName,
-      sku: prod ? prod.sku : 'UNMATCHED',
-      competitor_product_name: compProductName,
-      matching_status: prod ? 'matched' : 'unmatched',
-      competitor_name: params.competitor_name.trim(),
-      competitor_price: Number(params.competitor_price) || 0,
-      competitor_url: params.competitor_url?.trim(),
-      in_stock: params.in_stock !== false,
-      notes: params.notes?.trim(),
-      recorded_at: new Date().toISOString(),
-    };
-
-    this.competitorPrices.set(id, record);
-
-    this.logAudit(
-      params.actor_id,
-      params.actor_name,
-      'competitor_price_logged',
-      'competitor_price',
-      id,
-      `Logged competitor price for ${record.product_name}: \u09F3${record.competitor_price} (${record.competitor_name})`
-    );
-
-    return record;
+    return upsertMarketCompetitorPrice(this, params) as any;
   }
 
   public createCompetitor(name: string, actor_id: string, actor_name: string): Competitor {
-    const id = `comp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const competitor: Competitor = {
-      id,
-      name: name.trim(),
-      sort_order: this.competitors.size + 1,
-      is_active: true,
-    };
-    this.competitors.set(id, competitor);
-    this.logAudit(actor_id, actor_name, 'competitor_created', 'competitor', id, `Created market competitor: ${competitor.name}`);
-    return competitor;
+    return createMarketCompetitor(this, name, actor_id, actor_name);
   }
 
   public updateCompetitor(id: string, name: string, is_active: boolean, actor_id: string, actor_name: string): Competitor {
-    const comp = this.competitors.get(id);
-    if (!comp) throw new Error(`Competitor not found: ${id}`);
-    comp.name = name.trim();
-    comp.is_active = is_active;
-    this.logAudit(actor_id, actor_name, 'competitor_updated', 'competitor', id, `Updated market competitor: ${comp.name}`);
-    return comp;
+    return updateMarketCompetitor(this, id, { name, is_active }, actor_id, actor_name);
   }
 
   public deleteCompetitor(id: string, actor_id: string, actor_name: string): void {
-    const comp = this.competitors.get(id);
-    if (!comp) return;
-    this.competitors.delete(id);
-    this.logAudit(actor_id, actor_name, 'competitor_deleted', 'competitor', id, `Deleted market competitor: ${comp.name}`);
+    deleteMarketCompetitor(this, id, actor_id, actor_name);
   }
 
   public addTrackedProduct(product_id: string, actor_id: string, actor_name: string): void {
-    if (this.products.has(product_id)) {
-      this.trackedProductIds.add(product_id);
-      this.logAudit(actor_id, actor_name, 'tracked_product_added', 'product', product_id, `Added product to market intelligence tracking`);
+    if (!this.products.has(product_id)) {
+      throw new Error(`Product not found: ${product_id}`);
     }
+    this.trackedProductIds.add(product_id);
+    this.logAudit(actor_id, actor_name, 'tracked_product_added', 'product', product_id, `Added product to market intelligence tracking`);
   }
 
   public removeTrackedProduct(product_id: string, actor_id: string, actor_name: string): void {
@@ -12441,7 +12418,11 @@ export class MirageDB {
   }
 
   public updateMarketSettings(adjustment_percent: number, actor_id: string, actor_name: string): void {
-    this.settings.suggested_price_adjustment_percent = Number(adjustment_percent) || 0;
+    const parsed = Number(adjustment_percent);
+    if (!Number.isFinite(parsed)) {
+      throw new Error('Adjustment percentage must be a valid finite number.');
+    }
+    this.settings.suggested_price_adjustment_percent = parsed;
     this.logAudit(actor_id, actor_name, 'market_settings_updated', 'settings', 'market', `Updated suggested price adjustment percent to ${this.settings.suggested_price_adjustment_percent}%`);
   }
 

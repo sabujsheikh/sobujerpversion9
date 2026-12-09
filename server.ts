@@ -19,6 +19,16 @@ import { parseMessengerOrder } from './server/parser';
 import { getPaymentInboxDb } from './server/paymentInboxDb';
 import { createPaymentInboxRouter } from './server/paymentInboxRoutes';
 import {
+  getMarketIntelligenceWorkspace,
+  getSortedCompetitors,
+  getTrackedProductsList,
+  createMarketCompetitor,
+  updateMarketCompetitor,
+  reorderMarketCompetitors,
+  deleteMarketCompetitor,
+  upsertMarketCompetitorPrice,
+} from './server/marketIntelligenceService';
+import {
   User,
   UserRoleTier,
   Capability,
@@ -6805,15 +6815,47 @@ export function createApp() {
     }
   });
 
+  // Market Intelligence Workspace & Competitor Matrix API
+  app.get('/api/pricing/market-intelligence', (_req, res) => {
+    res.json(getMarketIntelligenceWorkspace(db));
+  });
+
   // Competitor Prices
-  app.get('/api/pricing/competitors', (req, res) => {
-    res.json(Array.from(db.competitorPrices.values()).sort((a, b) => b.recorded_at.localeCompare(a.recorded_at)));
+  app.get('/api/pricing/competitors', (_req, res) => {
+    res.json(
+      Array.from(db.competitorPrices.values()).sort((a, b) =>
+        String(b.recorded_at || '').localeCompare(String(a.recorded_at || ''))
+      )
+    );
   });
 
   app.post('/api/pricing/competitors', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const rec = db.recordCompetitorPrice({ ...req.body, actor_id: actor.id, actor_name: actor.name });
+      const rec = upsertMarketCompetitorPrice(db, {
+        ...req.body,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
+      broadcastEvent('competitor_price_logged', rec);
+      res.json(rec);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/pricing/competitors/:id', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      if (!db.competitorPrices.has(req.params.id)) {
+        return res.status(404).json({ error: 'Competitor price entry not found' });
+      }
+      const rec = upsertMarketCompetitorPrice(db, {
+        ...req.body,
+        id: req.params.id,
+        actor_id: actor.id,
+        actor_name: actor.name,
+      });
       broadcastEvent('competitor_price_logged', rec);
       res.json(rec);
     } catch (err: any) {
@@ -6825,23 +6867,35 @@ export function createApp() {
     try {
       const actor = getAuthenticatedActor(req);
       db.deleteCompetitorPrice(req.params.id, actor.id, actor.name);
+      broadcastEvent('competitor_price_deleted', { id: req.params.id });
       res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
   });
 
-  // Competitor Metadata Management (Add, Edit, Delete Competitors)
-  app.get('/api/pricing/competitors-meta', (req, res) => {
-    res.json(Array.from(db.competitors.values()).sort((a, b) => a.sort_order - b.sort_order));
+  // Competitor Metadata Management (Add, Rename, Deactivate, Reorder, Delete Competitors)
+  app.get('/api/pricing/competitors-meta', (_req, res) => {
+    res.json(getSortedCompetitors(db));
   });
 
   app.post('/api/pricing/competitors-meta', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const comp = db.createCompetitor(req.body.name, actor.id, actor.name);
+      const comp = createMarketCompetitor(db, req.body.name, actor.id, actor.name);
       broadcastEvent('competitor_meta_updated', comp);
       res.json(comp);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/pricing/competitors-meta/reorder', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const list = reorderMarketCompetitors(db, req.body.ordered_ids, actor.id, actor.name);
+      broadcastEvent('competitor_meta_updated', { reordered: true });
+      res.json(list);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -6850,7 +6904,17 @@ export function createApp() {
   app.put('/api/pricing/competitors-meta/:id', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      const comp = db.updateCompetitor(req.params.id, req.body.name, req.body.is_active !== false, actor.id, actor.name);
+      const comp = updateMarketCompetitor(
+        db,
+        req.params.id,
+        {
+          name: req.body.name,
+          is_active: req.body.is_active,
+          sort_order: req.body.sort_order,
+        },
+        actor.id,
+        actor.name
+      );
       broadcastEvent('competitor_meta_updated', comp);
       res.json(comp);
     } catch (err: any) {
@@ -6861,7 +6925,7 @@ export function createApp() {
   app.delete('/api/pricing/competitors-meta/:id', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
-      db.deleteCompetitor(req.params.id, actor.id, actor.name);
+      deleteMarketCompetitor(db, req.params.id, actor.id, actor.name);
       broadcastEvent('competitor_meta_deleted', { id: req.params.id });
       res.json({ success: true });
     } catch (err: any) {
@@ -6869,12 +6933,71 @@ export function createApp() {
     }
   });
 
+  // Tracked Products for Market Intelligence
+  app.get('/api/pricing/tracked-products', (_req, res) => {
+    res.json({
+      tracked_product_ids: Array.from(db.trackedProductIds.values()).filter((pid) =>
+        db.products.has(pid)
+      ),
+      items: getTrackedProductsList(db),
+    });
+  });
+
+  app.post('/api/pricing/tracked-products', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      const productId = String(req.body?.product_id || '').trim();
+      if (!productId) {
+        return res.status(400).json({ error: 'product_id is required' });
+      }
+      db.addTrackedProduct(productId, actor.id, actor.name);
+      broadcastEvent('market_tracked_product_updated', { product_id: productId });
+      res.json({
+        success: true,
+        product_id: productId,
+        tracked_product_ids: Array.from(db.trackedProductIds.values()).filter((pid) =>
+          db.products.has(pid)
+        ),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/pricing/tracked-products/:productId', (req, res) => {
+    try {
+      const actor = getAuthenticatedActor(req);
+      db.removeTrackedProduct(req.params.productId, actor.id, actor.name);
+      broadcastEvent('market_tracked_product_updated', { product_id: req.params.productId });
+      res.json({
+        success: true,
+        tracked_product_ids: Array.from(db.trackedProductIds.values()).filter((pid) =>
+          db.products.has(pid)
+        ),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Market Intelligence Global Settings
+  app.get('/api/pricing/market-settings', (_req, res) => {
+    res.json({
+      suggested_price_adjustment_percent: Number(db.settings?.suggested_price_adjustment_percent ?? 0),
+    });
+  });
+
   app.put('/api/pricing/market-settings', (req, res) => {
     try {
       const actor = getAuthenticatedActor(req);
       db.updateMarketSettings(req.body.suggested_price_adjustment_percent, actor.id, actor.name);
-      broadcastEvent('market_settings_updated', db.settings);
-      res.json(db.settings);
+      broadcastEvent('market_settings_updated', {
+        suggested_price_adjustment_percent: db.settings.suggested_price_adjustment_percent,
+      });
+      res.json({
+        suggested_price_adjustment_percent: Number(db.settings.suggested_price_adjustment_percent ?? 0),
+        settings: db.settings,
+      });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
